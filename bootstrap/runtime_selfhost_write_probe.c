@@ -6,6 +6,8 @@
 #include <unistd.h>
 
 typedef const uint8_t* Bytes;
+extern int64_t kernel_rt_case(Bytes, int64_t, int64_t, uint8_t*, int64_t);
+extern int64_t kernel_rt_trim(Bytes, int64_t, Bytes, int64_t, int64_t);
 extern int64_t kernel_rt_concat(Bytes, int64_t, Bytes, int64_t, uint8_t*, int64_t);
 extern int64_t kernel_rt_slice(Bytes, int64_t, int64_t, int64_t, int64_t, uint8_t*, int64_t);
 extern int64_t kernel_rt_bytes_slice(Bytes, int64_t, int64_t, int64_t, uint8_t*, int64_t);
@@ -42,6 +44,23 @@ int main(void) {
                     if (hex[2*i] != digits[src[i] >> 4] || hex[2*i+1] != digits[src[i] & 15]) return 8;
                 }
                 if (n && kernel_rt_hex(src, n, hex, 2 * n - 1) != -1) return 9;
+            }
+            if (kernel_rt_case(src, n, 0, dst, n) != n) return 16;
+            for (long i = 0; i < n; ++i) {
+                int x = src[i];
+                if (dst[i] != (x >= 97 && x <= 122 ? x - 32 : x)) return 17;
+            }
+            if (n && kernel_rt_case(src, n, 1, dst, n - 1) != -1) return 18;
+            if (kernel_rt_trim(src, n, src, 0, 0) != 0) return 19;
+            for (int side = 0; side < 2; ++side) {
+                if (kernel_rt_trim(src, n, src, n < 256 ? n : 256, side) != n) return 20;
+                long skipped = 0;
+                while (skipped < n) {
+                    int c = src[side ? n - skipped - 1 : skipped];
+                    if (c != 32 && (c < 9 || c > 13)) break;
+                    ++skipped;
+                }
+                if (kernel_rt_trim(src, n, NULL, -1, side) != skipped) return 21;
             }
             ++cases;
         }

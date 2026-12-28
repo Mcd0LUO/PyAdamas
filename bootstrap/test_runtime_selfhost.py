@@ -67,10 +67,21 @@ class RuntimePilot(unittest.TestCase):
 
     def test_writer_abi_requires_trailing_capacity(self):
         writers = {name: args for name, (_, _, args) in pilot.TEXT_ABI.items() if "w" in args}
-        self.assertEqual(set(writers), {"rt_concat", "rt_slice", "rt_bytes_slice", "rt_hex"})
+        self.assertEqual(set(writers), {"rt_concat", "rt_slice", "rt_bytes_slice", "rt_hex", "rt_case"})
         for args in writers.values():
             self.assertTrue(args.endswith("wi"))
             self.assertEqual(args.count("w"), 1)
+
+    def test_transform_bindings_require_both_dispatchers(self):
+        code = "0010 <pa_str_method>:\n  11: call 50 <kernel_rt_trim>\n"
+        with patch.object(pilot, "run", return_value=code), patch.object(pilot, "check_binding"):
+            with self.assertRaisesRegex(ValueError, "kernel_rt_trim.*pa_bytes_method"):
+                pilot.verify_calls(pilot.REFERENCE, {}, True)
+
+    def test_trim_set_is_borrowed(self):
+        source = "def rt_trim(s: ptr[u8], n: int, chars: ptr[u8], m: int, right: int) -> int:\n    chars[0] = 0\n    return 0"
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            pilot.check_source(source, {"pa_str_method": ("i", "piiii")}, {"rt_trim": "pa_str_method"})
 
     def test_reject_ambiguous_or_offset_fallback(self):
         public = "pa_str_method"

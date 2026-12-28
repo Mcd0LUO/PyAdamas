@@ -1,8 +1,11 @@
 /* R2: C owns allocation and publication. Only fresh outputs are writable. */
+#define PA_RC_NO_INLINE
 #include "rt_internal.h"
 #include <string.h>
 
 typedef const uint8_t* Bytes;
+extern int64_t kernel_rt_case(Bytes, int64_t, int64_t, uint8_t*, int64_t);
+extern int64_t kernel_rt_trim(Bytes, int64_t, Bytes, int64_t, int64_t);
 #define DATA(s) ((Bytes)(s)->data)
 #define MARK(fn, name) extern __typeof__(fn) pilot_##name __attribute__((alias(#fn)))
 
@@ -38,7 +41,41 @@ MARK(pa_str_cmp, rt_compare);
 
 enum { FIND = 12, RFIND, PREFIX, SUFFIX, COUNT, ASCII_ONLY = 34 };
 
+static PyAdamasStr* output(int64_t len);
+static PyAdamasStr* publish(PyAdamasStr* s, int64_t wrote, int64_t count);
+
+/* Match both method tables. Strip by a non-ASCII string set needs the
+   original code-point matcher; a binary set always denotes individual bytes. */
+static inline __attribute__((always_inline)) PyAdamasStr* transform(
+        PyAdamasStr* s, int64_t op, int64_t arg, int bytes) {
+    if (op == 0 || op == 1 || op == 21 || op == 22 || op == 36) {
+        if (op == 22 && !kernel_rt_classify(DATA(s), s->len, ASCII_ONLY)) return NULL;
+        PyAdamasStr* result = output(s->len);
+        int64_t wrote = kernel_rt_case(DATA(s), s->len, op, (uint8_t*)result->data, s->len);
+        return publish(result, wrote, bytes ? s->len : s->pub);
+    }
+    if (op < 2 || op > 7) return NULL;
+    PyAdamasStr* chars = (PyAdamasStr*)(uintptr_t)arg;
+    if (!bytes && chars && !kernel_rt_classify(DATA(chars), chars->len, ASCII_ONLY)) return NULL;
+    Bytes set = chars ? DATA(chars) : NULL;
+    int64_t length = chars ? chars->len : -1;
+    int64_t left = 0, right = 0;
+    if (op != 4 && op != 7) left = kernel_rt_trim(DATA(s), s->len, set, length, 0);
+    if (op != 3 && op != 6 && left < s->len)
+        right = kernel_rt_trim(DATA(s) + left, s->len - left, set, length, 1);
+    if (!left && !right) {
+        pa_rc_inc(s);
+        return s;
+    }
+    int64_t n = s->len - left - right;
+    PyAdamasStr* result = output(n);
+    if (n) memcpy((char*)result->data, s->data + left, (size_t)n);
+    return publish(result, n, bytes ? n : s->pub - left - right);
+}
+
 int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t start, int64_t end) {
+    PyAdamasStr* converted = transform(s, op, arg, 1);
+    if (converted) return (int64_t)converted;
     if (op == ASCII_ONLY) return kernel_rt_classify(DATA(s), s->len, op);
     if (op >= FIND && op <= COUNT) {
         PyAdamasStr* sub = (PyAdamasStr*)(uintptr_t)arg;
@@ -62,6 +99,8 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t start, 
 MARK(pa_bytes_method, rt_match);
 
 int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t start, int64_t end) {
+    PyAdamasStr* converted = transform(s, op, arg, 0);
+    if (converted) return (int64_t)converted;
     /* For ASCII only, byte offsets are already the public character offsets. */
     if ((op == FIND || op == RFIND || op == COUNT) && s->pub == s->len) {
         PyAdamasStr* sub = (PyAdamasStr*)(uintptr_t)arg;

@@ -61,8 +61,12 @@ TEXT_ABI = {
     "rt_slice": ("pa_str_slice", "ppiii", "piiiiwi"),
     "rt_bytes_slice": ("pa_bytes_slice", "ppiii", "piiiwi"),
     "rt_hex": ("pa_bytes_hex", "pp", "piwi"),
+    "rt_case": ("pa_str_method", "ipiiii", "piiwi"),
+    "rt_trim": ("pa_str_method", "ipiiii", "pipii"),
 }
 TEXT_KERNELS = {k: entry[0] for k, entry in TEXT_ABI.items()}
+# Additional private kernels share both existing method entry points.
+METHOD_KERNELS = ("rt_case", "rt_trim")
 FALLBACKS = ("pa_bytes_method", "pa_str_method", "pa_str_concat", "pa_str_slice", "pa_bytes_slice")
 POINTER_KERNELS = {"rt_fnv"} | {k for k, (_, _, args) in TEXT_ABI.items() if "p" in args}
 SOURCES = {SOURCE: KERNELS, MATH_SOURCE: MATH_KERNELS, HASH_SOURCE: HASH_KERNELS,
@@ -110,6 +114,10 @@ def check_contract():
                 sig = "iii"  # Backend machine call, checked by typed C probe and callers.
             else:
                 sig = runtime_entry(public).signature
+            if name in METHOD_KERNELS:
+                if rows.get(public) != (sig[0], sig[1:]) or runtime_entry("pa_bytes_method").signature != sig:
+                    raise ValueError(f"incompatible shared method ABI: {name}")
+                continue
             if (name not in TEXT_ABI and sig not in ("ii", "iii", "ff", "if")) or public in rows:
                 raise ValueError(f"duplicate or unexpected ABI for {public}: {sig}")
             rows[public] = (sig[0], sig[1:])
@@ -282,7 +290,7 @@ def build(work):
     aliases = {}
     for source, kernels in SOURCES.items():
         leaves.extend(compile_leaves(work, source, kernels, exports))
-        aliases.update({public: "pilot_" + name for name, public in kernels.items()})
+        aliases.update({public: "pilot_" + name for name, public in kernels.items() if name not in METHOD_KERNELS})
     one_symbol(exports, "pa_bytes_concat", ("T",))
     aliases["pa_bytes_concat"] = "pilot_rt_bytes_concat"
     bridge = work / "bridge.o"
@@ -295,7 +303,7 @@ def build(work):
     run("ld", "-r", "-o", bridge, *adapters)
     imports = {row[0] for row in symbols(bridge, "-u")}
     required = {"pa_raise_c", "dict_hash_value", "panic_c", "slice_bounds", "str_alloc_raw",
-                "str_cp_to_byte", "str_seal_n", "pa_rc_temp", "pa_rc_temp_take", "pa_env_str_fused"} | {"kernel_" + name for name in WRAPPED}
+                "str_cp_to_byte", "str_seal_n", "pa_rc_temp", "pa_rc_temp_take", "pa_env_str_fused", "pa_rc_inc"} | {"kernel_" + name for name in WRAPPED}
     required.update("original_" + p for p in FALLBACKS)
     if imports - {"memcpy", "__stack_chk_fail"} != required:
         raise ValueError(f"unexpected bridge dependencies: {imports}")
@@ -305,7 +313,8 @@ def build(work):
     run("objcopy", *reference_aliases(exports), *(f"--weaken-symbol={p}" for p in aliases), REFERENCE, base)
     candidate = work / "rt.o"
     run("ld", "-r", "-o", candidate, base, bridge, *leaves)
-    private = [prefix + name for name in sorted(WRAPPED) for prefix in ("kernel_", "pilot_")]
+    private = ["kernel_" + name for name in sorted(WRAPPED)]
+    private.extend("pilot_" + name for name in sorted(WRAPPED) if name not in METHOD_KERNELS)
     private.append("pilot_rt_bytes_concat")
     private.extend("original_" + p for p in FALLBACKS)
     run("objcopy", *(f"--localize-symbol={s}" for s in private), candidate)
@@ -397,6 +406,7 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
     kernels = {("kernel_" + name, public) for name, public in WRAPPED.items()} if candidate else set()
     if candidate:
         kernels.add(("kernel_rt_concat", "pa_bytes_concat"))
+        kernels.update(("kernel_" + name, "pa_bytes_method") for name in METHOD_KERNELS)
     origin = ""
     for line in code.splitlines():
         if line.endswith(">:"):
@@ -465,6 +475,7 @@ def verify_writers(work, candidate):
     probe_obj = work / "writers.o"
     exe = work / "writers"
     writers = ["kernel_" + k for k, (_, _, args) in TEXT_ABI.items() if "w" in args]
+    writers.append("kernel_rt_trim")  # exercise the borrowed set against guard pages
     run("objcopy", *("--globalize-symbol=" + k for k in writers), candidate, probe_obj)
     run("cc", "-std=gnu11", "bootstrap/runtime_selfhost_write_probe.c", probe_obj,
         "-lm", "-pthread", "-ldl", "-o", exe)
@@ -495,7 +506,7 @@ def verify(work, candidate, aliases):
              "math.gcd(value, other), math.lcm(value, other))", "", ""]
     for a, b in examples:
         lines.append(f"show({literal(a)}, {literal(b)})")
-    lines.extend(["check_hash()", "check_text()", "check_math()"])
+    lines.extend(["check_hash()", "check_text()", "check_transforms()", "check_math()"])
     caller.write_text("\n".join(lines) + "\n")
     reference_power_calls = set()
     native_outputs = {}
@@ -539,7 +550,8 @@ def verify(work, candidate, aliases):
                     or output.count("ord() expected a character, but string length differs\n") != 1
                     or not output.endswith("362880 3\n")):
                 raise ValueError(f"{label} {opt}: native differential failed")
-    return {"abi_inputs_per_runtime": len(values), "native_inputs_per_build": len(examples) + 12 + 24,
+    return {"abi_inputs_per_runtime": len(values), "native_inputs_per_build": len(examples) + 12 + 24 + 11,
+            "native_transform_inputs_per_build": 11,
             "guarded_writer_cases": writer_cases,
             "slice_oracle_cases_per_build": len(slice_oracle.splitlines()),
             "native_text_inputs_per_build": 24,
@@ -572,6 +584,7 @@ def main():
             raise ValueError("inputs changed during verification")
         result = {"verified": True, "target": "x86_64-sysv", "compiler": run(COMPILER, "--version").strip(),
                   "kernel_flags": ["-O2"], "symbols": aliases, "checks": checks,
+                  "kernels": [name for group in SOURCES.values() for name in group],
                   "sha256": {**hashes, "candidate": sha(candidate)}}
         pending = work / report.name
         pending.write_text(json.dumps(result, indent=2) + "\n")

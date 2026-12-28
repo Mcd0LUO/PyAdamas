@@ -76,6 +76,12 @@ Missing or ambiguous sections fail the build rather than calling a wrapper recur
   up to 32 bytes. Longer searches and Unicode indexing retain the C code.
 - ASCII classification handles digit, letter, space, upper, lower, alphanumeric
   and ASCII checks. Non-ASCII character classes can fall back to C.
+- Both method dispatchers use shared kernels for ASCII upper/lower, capitalize,
+  swapcase, ASCII-only title, and directional strip. Non-ASCII title and
+  non-ASCII string strip sets retain the native behavior. Byte sets can contain
+  NUL or high bytes. A negative set length selects default ASCII whitespace;
+  an explicit empty set strips nothing. Unchanged results retain the original
+  object. The report lists private kernels separately from public entry points.
 - `ord` decodes one scalar. `str_cp_encode` returns bytes through the existing C
   output buffer. The probe compares the encoded stream for every Unicode scalar
   against CPython and decodes it back. This is not a replacement for the codecs.

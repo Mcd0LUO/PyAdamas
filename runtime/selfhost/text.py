@@ -216,3 +216,48 @@ def rt_hex(data: ptr[u8], size: int, out: ptr[u8], capacity: int) -> int:
         out[i * 2 + 1] = low + (48 if low < 10 else 87)
         i += 1
     return size * 2
+
+
+# Method operation numbers follow pa_str_method. Preserve non-ASCII bytes.
+def rt_case(data: ptr[u8], size: int, op: int, out: ptr[u8], capacity: int) -> int:
+    if size < 0 or size > capacity:
+        return -1
+    i = 0
+    word = True
+    while i < size:
+        c: int = data[i]
+        lower = c >= 97 and c <= 122
+        upper = c >= 65 and c <= 90
+        if lower:
+            if op == 0 or op == 36 or (op == 21 and i == 0) or (op == 22 and word):
+                c -= 32
+        elif upper:
+            if op == 1 or op == 36 or (op == 21 and i != 0) or (op == 22 and not word):
+                c += 32
+        # As in the C title path, a UTF-8 code point clears word-start state.
+        word = c < 128 and not (lower or upper)
+        out[i] = c
+        i += 1
+    return size
+
+
+# Return the number of bytes removed at one end. A negative set length
+# denotes default ASCII whitespace, not an explicit empty set.
+def rt_trim(data: ptr[u8], size: int, chars: ptr[u8], length: int, right: int) -> int:
+    removed = 0
+    while removed < size:
+        pos = size - 1 - removed if right else removed
+        c = data[pos]
+        if length < 0:
+            if c != 32 and not (c >= 9 and c <= 13):
+                break
+        else:
+            j = 0
+            while j < length:
+                if c == chars[j]:
+                    break
+                j += 1
+            if j == length:
+                break
+        removed += 1
+    return removed

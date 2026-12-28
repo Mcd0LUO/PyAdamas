@@ -90,3 +90,29 @@ def check_text() -> None:
         print(ord("ab"))
     except TypeError as err:
         print(str(err))
+
+
+def case_text(s: str, chars: str) -> None:
+    print(repr(s.upper()), repr(s.lower()), repr(s.capitalize()), repr(s.title()), repr(s.swapcase()))
+    print(repr(s.strip()), repr(s.lstrip()), repr(s.rstrip()))
+    print(repr(s.strip(chars)), repr(s.lstrip(chars)), repr(s.rstrip(chars)))
+
+
+def case_bytes(s: bytes, chars: bytes) -> None:
+    print(s.upper().hex(), s.lower().hex(), s.capitalize().hex(), s.title().hex(), s.swapcase().hex())
+    print(s.strip().hex(), s.lstrip().hex(), s.rstrip().hex())
+    print(s.strip(chars).hex(), s.lstrip(chars).hex(), s.rstrip(chars).hex())
+
+
+def check_transforms() -> None:
+    case_text("", "")
+    case_text(" aBc-D9f\t", "")
+    case_text("\r\n\t  ", " \t")
+    case_text("xx界aBcß🙂YZxx", "x")
+    case_text("界界a\x00B界", "界")
+    case_text(" A\x00b  ", " \x00")
+    case_bytes(b"", b"")
+    case_bytes(b" aBc-D9f\t", b"")
+    case_bytes(b"\r\n\t  ", b"\t ")
+    case_bytes(b"\x00aBc\x00", b"\x00")
+    case_bytes(b"\x80ABC\x80", b"\x80")

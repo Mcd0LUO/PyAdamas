@@ -86,6 +86,16 @@ int main(int argc, char** argv) {
         pa_rc_dec(binary);
         pa_rc_dec(joined);
         pa_rc_dec(part);
+        /* Identity on a no-op strip transfers an extra reference, not a borrow. */
+        PyAdamasStr* unchanged = str_new_ascii("aB12", 4);
+        for (int binary_op = 0; binary_op <= 1; ++binary_op) {
+            int64_t value = binary_op ? pa_bytes_method(unchanged, 2, 0, 0, 0)
+                                      : pa_str_method(unchanged, 2, 0, 0, 0);
+            if ((PyAdamasStr*)(uintptr_t)value != unchanged ||
+                ((PyAdamasRc*)unchanged - 1)->rc != 2) return 13;
+            pa_rc_dec((void*)(uintptr_t)value);
+        }
+        pa_rc_dec(unchanged);
         return ferror(stdin) || !feof(stdin);
     }
     if (argc == 2 && !strcmp(argv[1], "--hash")) {
