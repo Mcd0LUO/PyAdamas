@@ -72,6 +72,12 @@ class RuntimePilot(unittest.TestCase):
             self.assertTrue(args.endswith("wi"))
             self.assertEqual(args.count("w"), 1)
 
+        word_writers = {name: args for name, (_, _, args) in pilot.CONTAINER_ABI.items() if "o" in args}
+        self.assertEqual(set(word_writers), {"rt_reverse_words"})
+        for args in word_writers.values():
+            self.assertTrue(args.endswith("oi"))
+            self.assertEqual(args.count("o"), 1)
+
     def test_replace_inputs_cannot_be_modified(self):
         source = pilot.TEXT_SOURCE.read_text()
         rows = {name: (sig[0], sig[1:]) for name, sig, _ in pilot.TEXT_ABI.values()}
@@ -106,6 +112,28 @@ class RuntimePilot(unittest.TestCase):
     def test_missing_kmp_bridge_is_rejected(self):
         with patch.object(pilot, "run", return_value=""), patch.object(pilot, "check_binding"):
             with self.assertRaisesRegex(ValueError, "kernel_rt_kmp"):
+                pilot.verify_calls(pilot.REFERENCE, {}, True)
+
+    def test_container_words_are_borrowed_and_write_only(self):
+        rows = {name: (sig[0], sig[1:]) for name, sig, _ in pilot.CONTAINER_ABI.values()}
+        source = pilot.CONTAINER_SOURCE.read_text()
+        pilot.check_source(source, rows, pilot.CONTAINER_KERNELS)
+        for before, after in (("out[i] = src[n - 1 - i]", "src[0] = 0"),
+                              ("out[i] = src[n - 1 - i]", "return out[0]"),
+                              ("total += 1", "data[0] = value"),
+                              ("out[i] = src[n - 1 - i]", "other = out")):
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                pilot.check_source(source.replace(before, after, 1), rows, pilot.CONTAINER_KERNELS)
+
+    def test_range_division_guard_is_scoped(self):
+        pilot.check_dependencies({"pa_panic_div0"}, "rt_range_contains")
+        for name in ("rt_range_sum", "rt_contains_i64", "rt_list_index"):
+            with self.assertRaises(ValueError):
+                pilot.check_dependencies({"pa_panic_div0"}, name)
+
+    def test_missing_container_bridge_is_rejected(self):
+        with patch.object(pilot, "run", return_value=""), patch.object(pilot, "check_binding"):
+            with self.assertRaisesRegex(ValueError, "kernel_rt_range_sum"):
                 pilot.verify_calls(pilot.REFERENCE, {}, True)
 
     def test_reject_ambiguous_or_offset_fallback(self):

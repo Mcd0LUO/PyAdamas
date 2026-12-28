@@ -16,6 +16,16 @@ extern int64_t kernel_rt_concat(Bytes, int64_t, Bytes, int64_t, uint8_t*, int64_
 extern int64_t kernel_rt_slice(Bytes, int64_t, int64_t, int64_t, int64_t, uint8_t*, int64_t);
 extern int64_t kernel_rt_bytes_slice(Bytes, int64_t, int64_t, int64_t, uint8_t*, int64_t);
 extern int64_t kernel_rt_hex(Bytes, int64_t, uint8_t*, int64_t);
+typedef const int64_t* Words;
+extern int64_t kernel_rt_contains_i64(Words, int64_t, int64_t);
+extern int64_t kernel_rt_contains_f64(Words, int64_t, int64_t);
+extern int64_t kernel_rt_list_index(Words, int64_t, int64_t, int64_t, int64_t);
+extern int64_t kernel_rt_list_count(Words, int64_t, int64_t);
+extern int64_t kernel_rt_reverse_words(Words, int64_t, int64_t*, int64_t);
+extern int64_t kernel_rt_range_contains(int64_t, int64_t, int64_t, int64_t, int64_t);
+extern int64_t kernel_rt_range_sum(int64_t, int64_t, int64_t, int64_t);
+extern int64_t kernel_rt_range_any(int64_t, int64_t, int64_t);
+extern int64_t kernel_rt_range_all(int64_t, int64_t, int64_t);
 
 int main(void) {
     long page = sysconf(_SC_PAGESIZE);
@@ -128,6 +138,42 @@ int main(void) {
         if (kernel_rt_run_end(input + page - 1, 1, 1, 0) != 1) return 34;
         ++cases;
     }
+    /* Guarded word scans keep their lengths; reversed output stays in bounds. */
+    for (int64_t n = 0; n <= 32; ++n) {
+        int64_t* src = (int64_t*)(input + page) - n;
+        int64_t want_count = 0, want_index = -1;
+        int64_t one_bits = 0x3ff8000000000000;
+        int want_one = 0;
+        for (int64_t i = 0; i < n; ++i) {
+            if (src[i] == 0) { if (want_index < 0) want_index = i; ++want_count; }
+            if (src[i] == one_bits) want_one = 1;
+        }
+        if (kernel_rt_contains_i64(src, n, 0) != (want_count > 0)) return 35;
+        if (kernel_rt_list_count(src, n, 0) != want_count) return 36;
+        if (kernel_rt_list_index(src, n, 0, 0, n) != want_index) return 37;
+        if (kernel_rt_contains_f64(src, n, one_bits) != want_one) return 38;
+        for (int edge = 0; edge < 2; ++edge) {
+            int64_t* dst = edge ? (int64_t*)(output + page) - n : (int64_t*)output;
+            memset(output, 0xa5, page);
+            if (kernel_rt_reverse_words(src, n, dst, n) != n) return 39;
+            for (int64_t i = 0; i < n; ++i) if (dst[i] != src[n - 1 - i]) return 40;
+            for (long i = 0; i < page; ++i)
+                if ((output + i < (uint8_t*)dst || output + i >= (uint8_t*)(dst + n)) &&
+                    output[i] != 0xa5) return 41;
+            if (n > 0) {
+                memset(output, 0xa5, page);
+                if (kernel_rt_reverse_words(src, n, dst, n - 1) != -1) return 42;
+                for (long i = 0; i < page; ++i) if (output[i] != 0xa5) return 43;
+            }
+            ++cases;
+        }
+    }
+    if (kernel_rt_reverse_words((Words)(input + page), -1, (int64_t*)output, 1) != -1) return 44;
+    if (kernel_rt_range_any(5, 2, -3) != 0 || kernel_rt_range_all(5, 2, -3) != 1 ||
+        kernel_rt_range_sum(5, 2, -3, 7) != 7 || kernel_rt_range_contains(0, 10, 2, 0, 4) != 0) return 45;
+    if (!kernel_rt_range_contains(1, 10, 2, 5, 5) || kernel_rt_range_contains(1, 10, 2, 5, 4) ||
+        kernel_rt_range_sum(1, 2, 5, 3) != 28 || !kernel_rt_range_any(1, 2, 5) ||
+        !kernel_rt_range_all(1, 2, 5) || kernel_rt_range_all(0, 2, 3)) return 46;
     if (munmap(mem, 5 * page)) return 15;
     printf("%lu\n", cases);
     return 0;

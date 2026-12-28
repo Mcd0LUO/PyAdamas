@@ -69,17 +69,36 @@ TEXT_ABI = {
     "rt_run_end": ("pa_str_method", "ipiiii", "piii"),
 }
 TEXT_KERNELS = {k: entry[0] for k, entry in TEXT_ABI.items()}
+CONTAINER_SOURCE = SOURCE.with_name("containers.py")
+CONTAINER_BRIDGE = ROOT / "bootstrap/runtime_selfhost_containers.c"
+# Public ABI followed by argument classes at the private kernel boundary.
+CONTAINER_ABI = {
+    "rt_contains_i64": ("pa_list_contains_i64", "ipi", "qii"),
+    "rt_contains_f64": ("pa_list_contains_f64", "ipf", "qii"),
+    "rt_list_index": ("pa_list_index", "ipiiii", "qiiii"),
+    "rt_list_count": ("pa_list_count", "ipii", "qii"),
+    "rt_reverse_words": ("pa_list_reversed", "pp", "qioi"),
+    "rt_range_contains": ("pa_range_contains", "ipi", "iiiii"),
+    "rt_range_sum": ("pa_range_sum_i64", "ipi", "iiii"),
+    "rt_range_any": ("pa_range_any", "ip", "iii"),
+    "rt_range_all": ("pa_range_all", "ip", "iii"),
+}
+CONTAINER_KERNELS = {k: entry[0] for k, entry in CONTAINER_ABI.items()}
 # Additional private kernels share both existing method entry points.
 SHARED_METHOD_KERNELS = ("rt_case", "rt_trim", "rt_replace", "rt_kmp", "rt_run_end")
 METHOD_KERNELS = (*SHARED_METHOD_KERNELS, "rt_cp_index")
-FALLBACKS = ("pa_bytes_method", "pa_str_method", "pa_str_concat", "pa_str_slice", "pa_bytes_slice")
+FALLBACKS = ("pa_bytes_method", "pa_str_method", "pa_str_concat", "pa_str_slice", "pa_bytes_slice",
+             "pa_list_index", "pa_list_count", "pa_list_reversed")
 POINTER_KERNELS = {"rt_fnv"} | {k for k, (_, _, args) in TEXT_ABI.items() if "p" in args}
+POINTER_KERNELS.update(k for k, (_, _, args) in CONTAINER_ABI.items() if "q" in args or "o" in args)
 SOURCES = {SOURCE: KERNELS, MATH_SOURCE: MATH_KERNELS, HASH_SOURCE: HASH_KERNELS,
-           TEXT_SOURCE: TEXT_KERNELS}
-WRAPPED = {"rt_factorial": "pa_math_factorial", "rt_isqrt": "pa_math_isqrt", **HASH_KERNELS, **TEXT_KERNELS}
+           TEXT_SOURCE: TEXT_KERNELS, CONTAINER_SOURCE: CONTAINER_KERNELS}
+WRAPPED = {"rt_factorial": "pa_math_factorial", "rt_isqrt": "pa_math_isqrt", **HASH_KERNELS,
+           **TEXT_KERNELS, **CONTAINER_KERNELS}
 GUARD = {"pa_stack_floor", "pa_recursion_guard"}
 CALL_GUARDS = {"rt_gcd": {"pa_panic_div0"},
                "rt_lcm": {"pa_panic_div0", "pa_panic_overflow"},
+               "rt_range_contains": {"pa_panic_div0"},
                **{name: {"pa_raise"} for name in POINTER_KERNELS}}
 
 
@@ -107,6 +126,10 @@ def check_contract():
                 sig = TEXT_ABI[name][1]
                 if public not in ("pa_str_eq", "pa_str_cmp", "str_cp_encode") and runtime_entry(public).signature != sig:
                     raise ValueError(f"unexpected text ABI for {public}")
+            elif name in CONTAINER_ABI:
+                sig = CONTAINER_ABI[name][1]
+                if runtime_entry(public).signature != sig:
+                    raise ValueError(f"unexpected container ABI for {public}")
             elif public.startswith("pa_math_"):
                 member = public.removeprefix("pa_math_")
                 prefix = f"math|{member}|{public}|"
@@ -124,7 +147,7 @@ def check_contract():
                         name in SHARED_METHOD_KERNELS and runtime_entry("pa_bytes_method").signature != sig):
                     raise ValueError(f"incompatible shared method ABI: {name}")
                 continue
-            if (name not in TEXT_ABI and sig not in ("ii", "iii", "ff", "if")) or public in rows:
+            if (name not in TEXT_ABI and name not in CONTAINER_ABI and sig not in ("ii", "iii", "ff", "if")) or public in rows:
                 raise ValueError(f"duplicate or unexpected ABI for {public}: {sig}")
             rows[public] = (sig[0], sig[1:])
     if runtime_entry("pa_bytes_concat").signature != "ppp":
@@ -139,12 +162,15 @@ def check_contract():
 def check_borrowed_bytes(f, params):
     if "w" in params and (params.count("w") != 1 or not params.endswith("wi")):
         raise ValueError("expected one output pointer followed by capacity")
+    if "o" in params and (params.count("o") != 1 or not params.endswith("oi")):
+        raise ValueError("expected one word output pointer followed by capacity")
     stores = {node.targets[0] for node in ast.walk(f)
               if isinstance(node, ast.Assign) and len(node.targets) == 1}
     if "s" in params and (f.name != "rt_kmp" or params != "pipiisi"):
         raise ValueError("unexpected mutable scratch storage")
-    pointers = {a.arg: t for a, t in zip(f.args.args, params) if t in "pws"}
+    pointers = {a.arg: t for a, t in zip(f.args.args, params) if t in "pqwso"}
     writes = 0
+    word_writes = 0
     for node in ast.walk(f):
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
             mode = pointers.get(node.value.id)
@@ -152,6 +178,10 @@ def check_borrowed_bytes(f, params):
                 if node not in stores or isinstance(node.slice, ast.Slice):
                     raise ValueError("output bytes are write-only")
                 writes += 1
+            elif mode == "o":
+                if node not in stores or isinstance(node.slice, ast.Slice):
+                    raise ValueError("output words are write-only")
+                word_writes += 1
             elif mode == "s":
                 if isinstance(node.slice, ast.Slice) or (node not in stores and not isinstance(node.ctx, ast.Load)):
                     raise ValueError("scratch permits only indexed word loads and stores")
@@ -163,17 +193,22 @@ def check_borrowed_bytes(f, params):
                     raise ValueError("borrowed pointer escaped")
     if "w" in params and not writes:
         raise ValueError("missing output store")
+    if "o" in params and not word_writes:
+        raise ValueError("missing output store")
 
 
 def check_source(source, rows, kernels=KERNELS):
     functions = ast.parse(source).body
     if [getattr(f, "name", None) for f in functions] != list(kernels):
         raise ValueError("unexpected module definition or initialization")
-    types = {"i": "int", "f": "float", "p": "ptr[u8]", "w": "ptr[u8]", "s": "ptr[int]"}
+    types = {"i": "int", "f": "float", "p": "ptr[u8]", "w": "ptr[u8]", "s": "ptr[int]",
+             "q": "ptr[int]", "o": "ptr[int]"}
     for f in functions:
         result, params = rows[kernels[f.name]]
         if f.name in TEXT_ABI:
             result, params = "i", TEXT_ABI[f.name][2]
+        elif f.name in CONTAINER_ABI:
+            result, params = "i", CONTAINER_ABI[f.name][2]
         elif f.name == "rt_fnv":
             if (result, params) != ("i", "ii"):
                 raise ValueError("invalid hash dispatch ABI")
@@ -187,7 +222,7 @@ def check_source(source, rows, kernels=KERNELS):
                 or any(not a.annotation or ast.unparse(a.annotation) != types[t]
                        for a, t in zip(args.args, params))):
             raise ValueError(f"unexpected scalar arguments: {f.name}")
-        if "p" in params:
+        if any(c in params for c in "pqwso"):
             check_borrowed_bytes(f, params)
 
 
@@ -306,7 +341,7 @@ def build(work):
     aliases["pa_bytes_concat"] = "pilot_rt_bytes_concat"
     bridge = work / "bridge.o"
     adapters = []
-    for source in (BRIDGE, HASH_BRIDGE, TEXT_BRIDGE):
+    for source in (BRIDGE, HASH_BRIDGE, TEXT_BRIDGE, CONTAINER_BRIDGE):
         obj = work / (source.stem + ".o")
         run("cc", "-std=gnu11", "-Iruntime", "-O2", "-fno-optimize-sibling-calls",
             "-c", source, "-o", obj)
@@ -499,6 +534,7 @@ def verify_writers(work, candidate):
     exe = work / "writers"
     writers = ["kernel_" + k for k, (_, _, args) in TEXT_ABI.items() if "w" in args]
     writers.extend(("kernel_rt_trim", "kernel_rt_kmp", "kernel_rt_run_end"))
+    writers.extend("kernel_" + name for name in CONTAINER_ABI)
     run("objcopy", *("--globalize-symbol=" + k for k in writers), candidate, probe_obj)
     run("cc", "-std=gnu11", "bootstrap/runtime_selfhost_write_probe.c", probe_obj,
         "-lm", "-pthread", "-ldl", "-o", exe)
@@ -519,6 +555,10 @@ def verify(work, candidate, aliases):
     sequence_oracle = run(sys.executable, "-B", sequences)
     if not sequence_oracle:
         raise ValueError("empty sequence oracle")
+    containers = ROOT / "bootstrap/runtime_selfhost_containers.py"
+    container_oracle = run(sys.executable, "-B", containers)
+    if not container_oracle:
+        raise ValueError("empty container oracle")
     values = test_pairs()
     stdin, oracle = probe_vectors(values)
     hash_input, hash_oracle = hash_vectors()
@@ -537,7 +577,7 @@ def verify(work, candidate, aliases):
              "math.gcd(value, other), math.lcm(value, other))", "", ""]
     for a, b in examples:
         lines.append(f"show({literal(a)}, {literal(b)})")
-    lines.extend(["check_hash()", "check_text()", "check_transforms()", "check_math()"])
+    lines.extend(["check_hash()", "check_text()", "check_transforms()", "check_containers()", "check_math()"])
     caller.write_text("\n".join(lines) + "\n")
     reference_power_calls = set()
     native_outputs = {}
@@ -577,6 +617,10 @@ def verify(work, candidate, aliases):
             run(COMPILER, "build", opt, "-o", seq_exe, sequences, runtime=runtime)
             if run(seq_exe) != sequence_oracle:
                 raise ValueError(f"{label} {opt}: sequence oracle mismatch")
+            cont_exe = work / (label + opt + "-containers")
+            run(COMPILER, "build", opt, "-o", cont_exe, containers, runtime=runtime)
+            if run(cont_exe) != container_oracle:
+                raise ValueError(f"{label} {opt}: container oracle mismatch")
             program = work / (label + opt)
             run(COMPILER, "build", opt, "-o", program, caller, runtime=runtime)
             verify_calls(program, aliases, runtime == candidate)
@@ -595,6 +639,7 @@ def verify(work, candidate, aliases):
             "slice_oracle_cases_per_build": len(slice_oracle.splitlines()),
             "replace_search_cases_per_build": len(replace_oracle.splitlines()),
             "sequence_cases_per_build": len(sequence_oracle.splitlines()),
+            "container_cases_per_build": len(container_oracle.splitlines()),
             "native_text_inputs_per_build": 24,
             "guarded_hash_cases_per_runtime": hash_input.count("\n"),
             "text_cases_per_runtime": text_input.count("\n"),
@@ -614,7 +659,8 @@ def main():
     inputs = {"compiler": COMPILER, "reference": REFERENCE, "source": SOURCE,
               "math_source": MATH_SOURCE, "exception_bridge": BRIDGE,
               "byte_source": HASH_SOURCE, "hash_bridge": HASH_BRIDGE,
-              "text_source": TEXT_SOURCE, "text_bridge": TEXT_BRIDGE}
+              "text_source": TEXT_SOURCE, "text_bridge": TEXT_BRIDGE,
+              "container_source": CONTAINER_SOURCE, "container_bridge": CONTAINER_BRIDGE}
     hashes = {name: sha(path) for name, path in inputs.items()}
     check_contract()
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:

@@ -116,3 +116,19 @@ def check_transforms() -> None:
     case_bytes(b"\r\n\t  ", b"\t ")
     case_bytes(b"\x00aBc\x00", b"\x00")
     case_bytes(b"\x80ABC\x80", b"\x80")
+
+
+def check_containers() -> None:
+    ints = [4, -1, 7, 4, 0]
+    print(4 in ints, 9 in ints, ints.count(4), ints.count(9))
+    print(ints.index(4), ints.index(4, 1), ints.index(4, -4, 5))
+    one = [9]
+    print(list(reversed(ints)), list(reversed(one)))
+    floats = [0.0, 1.5, -2.0]
+    print(1.5 in floats, -0.0 in floats, 3.0 in floats)
+    start = 0
+    stop = 10
+    step = 2
+    r = range(start, stop, step)
+    print(4 in r, 5 in r, sum(r), sum(r, 3), any(r), all(r))
+    print(any(range(start, 3)), all(range(1, stop)))

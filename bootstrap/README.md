@@ -125,6 +125,23 @@ The `--text` probe checks two guarded buffers against CPython for binary inputs,
 empty needles, negative bounds and both sides of the search cutoff. The normal
 pilot runs this automatically. No default build or packaging target is changed.
 
+### R3 list and range kernels
+
+The [container kernels](../runtime/selfhost/containers.py) borrow read-only
+`ptr[int]` list words. The [adapter](runtime_selfhost_containers.c) passes only
+validated lists and scalar range fields. Integer and IEEE binary64 membership,
+integer index/count and scalar list reversal use the new scans. Generic element
+kinds, string sets, packed representations, allocation, ownership and exception
+paths stay in C. Ranges share arithmetic for containment, inclusive sums with
+wrapping words, `any` and `all`. The [container fixture](runtime_selfhost_containers.py)
+compares public results with CPython at both optimization levels.
+
+The private `q` argument is a borrowed read-only `ptr[int]` word span. The private
+`o` argument is a write-only `ptr[int]` followed by its capacity; the adapter
+writes only fresh list buffers and publishes their length after checking the
+kernel count. Containers below eight elements and ranges shorter than eight
+keep the tight C loops, so call setup does not dominate small inputs.
+
 ## Building
 
 ### Linux x86-64

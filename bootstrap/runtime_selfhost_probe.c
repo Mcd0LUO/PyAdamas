@@ -165,5 +165,78 @@ int main(int argc, char** argv) {
                pa_math_factorial(n), pa_math_isqrt(n), pa_math_isnan(x), pa_math_isinf(x),
                pa_math_isfinite(x), bits(pa_math_degrees(x)), bits(pa_math_radians(x)));
     }
+    /* List scans and scalar reversed copies keep the public entry contract. */
+    PyAdamasList* ints = pa_list_new(4, 0);
+    pa_gc_pin(ints);
+    pa_list_append(ints, 7, 0);
+    pa_list_append(ints, -2, 0);
+    pa_list_append(ints, 7, 0);
+    if (!pa_list_contains_i64(ints, 7) || pa_list_contains_i64(ints, 1)) return 21;
+    if (pa_list_count(ints, 7, 0) != 2 || pa_list_count(ints, 1, 0) != 0) return 22;
+    if (pa_list_index(ints, 7, 0, 0, 3) != 0 || pa_list_index(ints, 7, 0, 1, 3) != 2) return 23;
+    PyAdamasList* rev = pa_list_reversed(ints);
+    if (rev->len != 3 || rev->elem_kind != 0 || rev->data[0] != 7 || rev->data[1] != -2 ||
+        rev->data[2] != 7) return 24;
+    pa_rc_dec(rev);
+    pa_gc_unpin(ints);
+    pa_rc_dec(ints);
+    /* IEEE binary64 equality from raw words: signed zero matches, NaN never does. */
+    double zero = 0.0, neg_zero = -0.0, one = 1.5;
+    uint64_t nan_bits = UINT64_C(0x7ff8000000000001);
+    double nan;
+    memcpy(&nan, &nan_bits, sizeof nan);
+    PyAdamasList* words = pa_list_new(10, 0);
+    pa_gc_pin(words);
+    pa_list_append(words, (int64_t)bits(zero), 0);
+    pa_list_append(words, (int64_t)bits(neg_zero), 0);
+    pa_list_append(words, (int64_t)bits(one), 0);
+    pa_list_append(words, (int64_t)bits(nan), 0);
+    for (int i = 4; i < 10; ++i) pa_list_append(words, (int64_t)bits(one), 0);
+    if (!pa_list_contains_f64(words, zero) || !pa_list_contains_f64(words, neg_zero) ||
+        !pa_list_contains_f64(words, one) || pa_list_contains_f64(words, -1.5) ||
+        pa_list_contains_f64(words, nan)) return 25;
+    pa_gc_unpin(words);
+    pa_rc_dec(words);
+    /* Range queries use start, stop, step and the cached length. */
+    PyAdamasRange* rng = pa_range_new(1, 10, 2);
+    if (!rng) return 26;
+    pa_gc_pin(rng);
+    if (!pa_range_contains(rng, 5) || pa_range_contains(rng, 4) ||
+        pa_range_sum_i64(rng, 3) != 28 || !pa_range_any(rng) || !pa_range_all(rng)) return 27;
+    pa_gc_unpin(rng);
+    pa_rc_dec(rng);
+    rng = pa_range_new(0, 0, 1);
+    if (!rng) return 26;
+    pa_gc_pin(rng);
+    if (pa_range_contains(rng, 0) || pa_range_sum_i64(rng, 5) != 5 ||
+        pa_range_any(rng) || !pa_range_all(rng)) return 28;
+    pa_gc_unpin(rng);
+    pa_rc_dec(rng);
+    rng = pa_range_new(5, 0, -2);
+    if (!rng) return 26;
+    pa_gc_pin(rng);
+    if (!pa_range_contains(rng, 1) || pa_range_contains(rng, 2) ||
+        pa_range_sum_i64(rng, 0) != 9 || !pa_range_any(rng) || !pa_range_all(rng)) return 29;
+    pa_gc_unpin(rng);
+    pa_rc_dec(rng);
+    /* Larger containers cross the kernel threshold; small ones keep C loops. */
+    PyAdamasList* many = pa_list_new(16, 0);
+    pa_gc_pin(many);
+    for (int i = 0; i < 16; ++i) pa_list_append(many, i % 3 == 0 ? 7 : -1, 0);
+    if (!pa_list_contains_i64(many, 7) || pa_list_contains_i64(many, 0)) return 30;
+    if (pa_list_count(many, 7, 0) != 6 || pa_list_count(many, -1, 0) != 10) return 31;
+    if (pa_list_index(many, 7, 0, 1, 16) != 3 || pa_list_index(many, 7, 0, 13, 16) != 15) return 32;
+    PyAdamasList* vrev = pa_list_reversed(many);
+    if (vrev->len != 16 || vrev->data[0] != 7 || vrev->data[1] != -1 || vrev->data[15] != 7) return 33;
+    pa_rc_dec(vrev);
+    pa_gc_unpin(many);
+    pa_rc_dec(many);
+    rng = pa_range_new(1, 100, 2);
+    if (!rng) return 26;
+    pa_gc_pin(rng);
+    if (!pa_range_contains(rng, 99) || pa_range_contains(rng, 100) ||
+        pa_range_sum_i64(rng, 5) != 2505 || !pa_range_any(rng) || !pa_range_all(rng)) return 34;
+    pa_gc_unpin(rng);
+    pa_rc_dec(rng);
     return ferror(stdin) || !feof(stdin);
 }
