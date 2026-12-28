@@ -87,7 +87,11 @@ try:
         print("makedirs FEX ok")
 
     # E4: os.path.islink
-    subprocess.run(["ln", "-s", "m1", d + "/lnk"], capture_output=True)
+    if os.name == "nt":
+        subprocess.run(["python", "-c", "import os,sys; os.symlink(sys.argv[1], sys.argv[2], target_is_directory=True)",
+                        "m1", d + "/lnk"], capture_output=True, check=True)
+    else:
+        subprocess.run(["ln", "-s", "m1", d + "/lnk"], capture_output=True)
     print("islink:", osp.islink(d + "/lnk"), osp.islink(d + "/m1"), osp.islink(d + "/nope"))
     print("done")
 finally:

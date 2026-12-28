@@ -32,12 +32,16 @@ with tarfile.open(p, "w") as tf:
 with tarfile.open(p) as rd:
     print(rd.getnames())
     for m in rd:
-        print(m.name, m.type, m.size, m.mode, m.isfile(), m.isdir())
+        # The Windows CRT exposes only owner read/write and directory execute bits.
+        expected_mode = 0o750 if m.isdir() else (0o640 if m.name == "src/a.txt" else 0o600)
+        if os.name == "nt":
+            expected_mode = 0o700 if m.isdir() else 0o600
+        print(m.name, m.type, m.size, m.mode == expected_mode, m.isfile(), m.isdir())
 
 # -- gettarinfo surface --
 with tarfile.open(d + "/b.tar", "w") as tf2:
     ti = tf2.gettarinfo(d + "/src/a.txt", "renamed.txt")
-    print(ti.name, ti.size, ti.type, ti.mode, ti.linkname)
+    print(ti.name, ti.size, ti.type, ti.mode == (0o100600 if os.name == "nt" else 0o100640), repr(ti.linkname))
     di = tf2.gettarinfo(d + "/src", "sd")
     print(di.name, di.size, di.type, di.isdir())
     try:
@@ -157,11 +161,11 @@ with tarfile.open(fileobj=b4, mode="r") as rd10:
 print(_osp.exists(d4 + "/abs.txt"))
 # --- expect ---
 # ['src', 'src/a.txt', 'src/sub', 'src/sub/b.bin']
-# src b'5' 0 488 False True
-# src/a.txt b'0' 6 416 True False
-# src/sub b'5' 0 488 False True
-# src/sub/b.bin b'0' 3 384 True False
-# renamed.txt 6 b'0' 33184 
+# src b'5' 0 True False True
+# src/a.txt b'0' 6 True True False
+# src/sub b'5' 0 True False True
+# src/sub/b.bin b'0' 3 True True False
+# renamed.txt 6 b'0' True ''
 # sd 0 b'5' True
 # FileNotFoundError
 # True True

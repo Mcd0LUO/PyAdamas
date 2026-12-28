@@ -70,6 +70,15 @@ class MachineContract(unittest.TestCase):
             f.blocks[0].blk = 1
             self.reject(module, f, "non-contiguous block")
 
+    def test_win64_index_scratch_is_not_live_storage(self):
+        for target in self.targets:
+            _, f = self.fixture(target, [], [])
+            f.vtypes[1] = "list[int]"
+            for op in ("index.get", "index.get.unchecked", "index.set.unchecked"):
+                ins = f.blocks[0].insts[0]
+                ins.op, ins.uses, ins.ival = op, [1, 0, 0], 1
+                self.assertEqual(self.ns["m4_temp_reg_op_ok"](f, ins), int(not f.plan.abi.win64))
+
     def test_index_slow_path_mask(self):
         for target in self.targets:
             _, f = self.fixture(target, [], [])

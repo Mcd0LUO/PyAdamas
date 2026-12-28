@@ -521,6 +521,10 @@ def m4_temp_reg_op_ok(f: Func, ins: Inst) -> int:
         if len(ins.uses) > 0 and m4_ty_of(f, ins.uses[0]) == "unknown":
             return 0
         return 1
+    # Win64 unchecked addressing uses %r8, and a checked miss can call
+    # a helper that clobbers both volatile temporaries (%r8 and %r9).
+    if f.plan.abi.win64 and op in ("index.get", "index.get.unchecked", "index.set.unchecked"):
+        return 0
     if op == "index.get.unchecked":
         return 0 if vreg_tagged(f, ins.dst) == 1 else 1
     if op == "index.set.unchecked":

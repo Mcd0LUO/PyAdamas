@@ -47,8 +47,16 @@ try:
     shutil.copytree(d + "/src", d + "/tree_ig2", ignore=my_ign)
     print("custom ign:", sorted(os.listdir(d + "/tree_ig2")))
 
-    subprocess.run(["ln", "-s", "a.txt", d + "/src/link.txt"], capture_output=True)
-    subprocess.run(["ln", "-s", "sub", d + "/src/linkdir"], capture_output=True)
+    if os.name == "nt":
+        subprocess.run(["python", "-c", "import os,sys; os.symlink(sys.argv[1], sys.argv[2], target_is_directory=False)",
+                        "a.txt", d + "/src/link.txt"], capture_output=True, check=True)
+    else:
+        subprocess.run(["ln", "-s", "a.txt", d + "/src/link.txt"], capture_output=True)
+    if os.name == "nt":
+        subprocess.run(["python", "-c", "import os,sys; os.symlink(sys.argv[1], sys.argv[2], target_is_directory=True)",
+                        "sub", d + "/src/linkdir"], capture_output=True, check=True)
+    else:
+        subprocess.run(["ln", "-s", "sub", d + "/src/linkdir"], capture_output=True)
     shutil.copytree(d + "/src", d + "/tree_sym", symlinks=True)
     print("sym islink:", osp.islink(d + "/tree_sym/link.txt"))
     print("sym read:", rf(d + "/tree_sym/link.txt"))
@@ -73,7 +81,11 @@ try:
     print("rmtree:", osp.exists(d + "/tree"))
     os.makedirs(d + "/rmtest", exist_ok=True)
     wf(d + "/rmtest/f.txt", "keep")
-    subprocess.run(["ln", "-s", d + "/src", d + "/rmtest/lnk"], capture_output=True)
+    if os.name == "nt":
+        subprocess.run(["python", "-c", "import os,sys; os.symlink(sys.argv[1], sys.argv[2], target_is_directory=True)",
+                        d + "/src", d + "/rmtest/lnk"], capture_output=True, check=True)
+    else:
+        subprocess.run(["ln", "-s", d + "/src", d + "/rmtest/lnk"], capture_output=True)
     shutil.rmtree(d + "/rmtest")
     print("rmtree sym:", osp.exists(d + "/rmtest"), osp.exists(d + "/src/a.txt"))
 

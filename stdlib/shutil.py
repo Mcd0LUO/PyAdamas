@@ -270,6 +270,8 @@ def copytree(src: str, dst: str, symlinks: bool = False, ignore: object = None,
             if _islink(s):
                 if symlinks:
                     _copylink(s, d)
+                elif _osp.isdir(s):
+                    copytree(s, d, symlinks, ignore, dirs_exist_ok=dirs_exist_ok)
                 else:
                     copy2(s, d)
             elif _osp.isdir(s):

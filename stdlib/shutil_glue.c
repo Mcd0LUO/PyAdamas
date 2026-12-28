@@ -19,6 +19,8 @@
 #include <fcntl.h>
 #if defined(_WIN32)
 #include <windows.h>
+#include <winioctl.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <wchar.h>
 #endif
@@ -128,13 +130,57 @@ int64_t pa_shutil_utime(const char* path, int64_t at_sec, int64_t at_nsec,
 }
 
 int64_t pa_shutil_readlink(const char* path, char* buf, int64_t cap) {
-    (void)path; (void)buf; (void)cap;
-    return -9;
+    if (cap < 1 || cap > INT_MAX) return -8;
+    wchar_t* w = shutil_win_wide(path);
+    if (!w) return norm_err(errno);
+    HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return -9;
+    // FSCTL_GET_REPARSE_POINT returns offsets in bytes relative to PathBuffer.
+    union { DWORD tag; BYTE bytes[MAXIMUM_REPARSE_DATA_BUFFER_SIZE]; } data;
+    DWORD used = 0;
+    BOOL ok = DeviceIoControl(h, FSCTL_GET_REPARSE_POINT, NULL, 0, data.bytes, sizeof(data), &used, NULL);
+    CloseHandle(h);
+    if (!ok || used < 20 || data.tag != IO_REPARSE_TAG_SYMLINK) return -8;
+    WORD start, size;
+    memcpy(&start, data.bytes + 12, sizeof(start));
+    memcpy(&size, data.bytes + 14, sizeof(size));
+    if ((start | size) & 1 || !size || 20u + start + size > used) return -8;
+    int len = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, (WCHAR*)(data.bytes + 20 + start),
+                                  size / 2, buf, (int)cap - 1, NULL, NULL);
+    if (!len) return GetLastError() == ERROR_INSUFFICIENT_BUFFER ? -1 : -9;
+    if (len >= cap) return -1;
+    buf[len] = 0;
+    return len;
 }
 
 int64_t pa_shutil_symlink(const char* target, const char* linkpath) {
-    (void)target; (void)linkpath;
-    return -9;
+    wchar_t* t = shutil_win_wide(target);
+    wchar_t* p = shutil_win_wide(linkpath);
+    if (!t || !p) { free(t); free(p); return -9; }
+    for (wchar_t* c = t; *c; ++c) if (*c == L'/') *c = L'\\';
+    for (wchar_t* c = p; *c; ++c) if (*c == L'/') *c = L'\\';
+    DWORD attrs;
+    // Resolve a relative target against the link directory, not the process cwd.
+    wchar_t* slash = wcsrchr(p, L'\\');
+    if (slash && t[0] != L'\\' && !(t[0] && t[1] == L':')) {
+        size_t prefix = (size_t)(slash - p + 1);
+        wchar_t* path = malloc((prefix + wcslen(t) + 1) * sizeof(wchar_t));
+        if (!path) { free(t); free(p); return -9; }
+        wmemcpy(path, p, prefix);
+        wcscpy(path + prefix, t);
+        attrs = GetFileAttributesW(path);
+        free(path);
+    } else attrs = GetFileAttributesW(t);
+    DWORD flags = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) ? 1u : 0u;
+    BOOL ok = CreateSymbolicLinkW(p, t, flags | 2u);
+    if (!ok && GetLastError() == ERROR_INVALID_PARAMETER) ok = CreateSymbolicLinkW(p, t, flags);
+    DWORD err = ok ? 0 : GetLastError();
+    free(t); free(p);
+    if (ok) return 0;
+    if (err == ERROR_ALREADY_EXISTS) return -2;
+    return err == ERROR_PRIVILEGE_NOT_HELD || err == ERROR_ACCESS_DENIED ? -3 : -9;
 }
 #else
 /* stat/lstat information written into out[7]:

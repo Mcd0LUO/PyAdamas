@@ -286,7 +286,13 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="pa-src-lint-") as td:
         concat_path = Path(td) / "compiler_concat.py"
-        concat_path.write_text(compiler_src, encoding="utf-8")
+        # Model the selfhost language intrinsics and Python 3.14 deferred
+        # annotations without suppressing undefined names in executable code.
+        prologue = ("from __future__ import annotations\n"
+                    "big = u64 = int\n"
+                    "cast_big = cast_i64 = cast_u64 = int\n"
+                    "len_bytes = len\n")
+        concat_path.write_text(prologue + compiler_src, encoding="utf-8")
         rc = run_ruff(ruff, concat_path, BLOCKING_RULES)
         if rc != 0:
             print(f"check_src_lint: blocking ruff check ({BLOCKING_RULES}) failed", file=sys.stderr)

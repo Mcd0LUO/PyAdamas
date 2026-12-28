@@ -157,7 +157,10 @@ def win64_tasks(directory, jobs):
         fp_jobs = max(1, min(4, jobs // 4))
         corpus_jobs = max(1, (jobs - fp_jobs) // 2)
         aux_jobs = max(1, min(4, max(1, jobs // 3)))
-    yield Lane("layout", 1, ("bash", "tests/check_size.sh"))
+    # System32/bash.exe is the WSL launcher, not a native POSIX shell.
+    git_bash = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
+    shell = str(git_bash) if git_bash.is_file() else "bash"
+    yield Lane("layout", 1, (shell, "tests/check_size.sh"))
     yield Lane("test_win_corpus", 1, (py, "tools/test_win_corpus.py"))
     yield Lane("ctest", aux_jobs, ("ctest", "--test-dir", str(directory), "--no-tests=error", "--output-on-failure"))
     yield Lane("win_smoke", aux_jobs, (py, "tools/win_smoke.py", compiler, "--jobs", str(aux_jobs)))

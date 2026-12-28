@@ -84,7 +84,9 @@ void pa_os_remove(PyAdamasStr* path) {
 #if defined(_WIN32)
     wchar_t* w = pa_win_path(path->data);
     if (!w) os_raise("remove", errno);
-    int rc = _wunlink(w);
+    DWORD attr = GetFileAttributesW(w);
+    DWORD dirlink = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+    int rc = attr != INVALID_FILE_ATTRIBUTES && (attr & dirlink) == dirlink ? _wrmdir(w) : _wunlink(w);
     int err = errno;
     free(w);
     if (rc) os_raise("remove", err);

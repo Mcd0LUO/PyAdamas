@@ -433,6 +433,8 @@ def main(argv=None) -> int:
     work_tmp = tempfile.TemporaryDirectory(prefix="pa-winwork-", dir=str(args.work) if args.work else None,
                                            ignore_cleanup_errors=True)
     args.work_dir = work_tmp.name
+    # Absolute /tmp fixture paths resolve on the child process working drive.
+    Path(args.work_dir).resolve().parents[-1].joinpath("tmp").mkdir(exist_ok=True)
     if args.fast_cc and os.path.isfile(args.fast_cc):
         args.fast_cc = str(Path(args.fast_cc).resolve())
     else:

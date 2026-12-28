@@ -665,12 +665,20 @@ def execution_guard(src, timing_cpu=None):
     # advisory lock only for cases that actually use shared resources.
     timed = src.name == "codepoint_iter_linear.py"
     if os.name == "nt":
-        # Windows serializes cases that share fixed ports/dirs; timing_cpu applies only to Linux pinned runs.
-        if not timed and src.name not in ("urllib_request_basic.py", "os_pysig_compare.py"):
+        # Windows lanes are separate processes. A Python thread lock alone
+        # cannot protect shared /tmp fixtures or loopback listeners.
+        if src.name not in shared_resource_cases():
             yield
             return
-        with _EXEC_GUARD_LOCK:
-            yield
+        import msvcrt
+        lock = Path(tempfile.gettempdir()) / ("pa-corpus-" + src.name + ".lock")
+        with _EXEC_GUARD_LOCK, lock.open("a+b") as handle:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
         return
     if src.name not in shared_resource_cases():
         yield
