@@ -51,8 +51,32 @@ class RuntimePilot(unittest.TestCase):
         source = pilot.SOURCE.read_text()
         rows = {public: ("i", "ii" if name in ("rt_gcd", "rt_lcm", "rt_pow") else "i")
                 for name, public in pilot.KERNELS.items()}
-        with self.assertRaisesRegex(ValueError, "unexpected integer arguments"):
+        with self.assertRaisesRegex(ValueError, "unexpected scalar arguments"):
             pilot.check_source(source.replace("rt_gcd(a: int, b: int)", "rt_gcd(a: int)"), rows)
+
+    def test_float_contract_rejects_wrong_register_class(self):
+        kernels = {"rt_isinf": "pa_math_isinf"}
+        rows = {"pa_math_isinf": ("i", "f")}
+        source = "def rt_isinf(x: float) -> int: return 0"
+        pilot.check_source(source, rows, kernels)
+        for invalid in (source.replace(": float", ": int"), source.replace("-> int", "-> float")):
+            with self.assertRaises(ValueError):
+                pilot.check_source(invalid, rows, kernels)
+
+    def test_negative_zero_and_special_inputs(self):
+        inputs, results = pilot.probe_vectors([(0, 0)] * 70)
+        by_word = {line.split()[-1]: row.split()[-2:]
+                   for line, row in zip(inputs.splitlines(), results.splitlines(), strict=True)}
+        negative_zero = "8000000000000000"
+        self.assertEqual(by_word[negative_zero], [negative_zero, negative_zero])
+        self.assertEqual(results.splitlines()[65].split()[6], str(-(1 << 63)))
+        self.assertEqual(results.splitlines()[66].split()[6], "0")
+
+    def test_public_wrapper_alone_does_not_prove_kernel_binding(self):
+        code = "0010 <main>:\n  11: call 50 <pa_math_isqrt>\n"
+        with patch.object(pilot, "run", return_value=code), patch.object(pilot, "check_binding"):
+            with self.assertRaisesRegex(ValueError, "missing calls from C boundary"):
+                pilot.verify_calls(pilot.REFERENCE, {"pa_math_isqrt": "pilot_rt_isqrt"}, True, probe=True)
 
     def test_division_guards_are_scoped(self):
         pilot.check_dependencies({"pa_panic_div0"}, "rt_gcd")

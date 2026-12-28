@@ -20,27 +20,34 @@ PYADAMAS_RT_O="$PWD/build/runtime-selfhost/rt.o" PYADAMAS_NO_PROGCACHE=1 build/n
 build/runtime-selfhost/demo
 ```
 
-R0 uses the current C runtime as the reference. All arguments and results
-are signed 64-bit words, with no ownership transfers. The [integer kernels](../runtime/selfhost/int_bits.py)
+R0 uses the current C runtime as the reference. The [integer kernels](../runtime/selfhost/int_bits.py)
 implement bit length and population count of the magnitude, wrapping absolute
 value, integer power, GCD and LCM. The native integer-power helper returns zero
-for negative exponents. CPython reference results are reduced to signed words,
-including the magnitude of `INT64_MIN` and overflowing products.
+for negative exponents. Integer results use signed 64-bit wraparound.
+
+The [scalar math kernels](../runtime/selfhost/scalar_math.py) add degrees,
+radians, three binary64 predicates, factorial and integer square root. The
+[C boundary](runtime_selfhost_math.c) rejects negative factorial and square-root
+inputs with the original ValueError messages. Only nonnegative arguments cross
+into the two private kernels. The pilot checks that these calls survive linking
+and that callers resume after catching the exceptions. No ownership transfers
+or module initialization are needed.
 
 The ABI checks cover the logical call catalog, native math import table, and
 typed C declarations and definitions. Power is a backend call, not a logical
 catalog entry. R1 compiles the kernels at `-O2` and isolates the named ELF
 functions. Only stack protection and the compiler-generated division guards
-for GCD/LCM are permitted. Other runtime services and object layouts remain C.
-This is not a standalone runtime or a compiler fixed-point proof.
+for GCD/LCM are permitted inside the kernels. Other runtime services and object
+layouts remain C. This is not a standalone runtime or a fixed-point proof.
 
-The [pilot](runtime_selfhost.py) weakens only the six C definitions in a copy.
-Strong definitions from the generated objects win at link time, including
+The [pilot](runtime_selfhost.py) weakens only the selected C definitions in a copy.
+Strong definitions from the kernels and two wrappers win at link time, including
 symbolic calls from C. This does not rewrite already inlined C code. It checks
-the public exports and unresolved imports, then
-compares both runtimes with CPython on signed boundaries and deterministic
-samples. A direct C probe and compiled `-O0` / `-O2` callers check the public
-calls and candidate marker addresses. Only use the result after a successful
+public exports and unresolved imports, then compares both runtimes with CPython
+on deterministic inputs, including raw binary64 bit patterns, signed zeros,
+subnormals, infinities, NaNs, the 65!/66! wrap boundary and near-square integers.
+The C probe compares angle results bit-for-bit. It and the compiled `-O0` / `-O2`
+callers check public calls and candidate marker addresses. Use the result only after a successful
 run: `build/runtime-selfhost/verified.json` records input/output hashes and
 test coverage. A failed run can leave an older object without a valid report.
 Re-run after changing any input. Omit the per-command environment overrides

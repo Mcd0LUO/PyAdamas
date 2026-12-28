@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import random
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,19 @@ KERNELS = {
     "rt_gcd": "pa_math_gcd",
     "rt_lcm": "pa_math_lcm",
 }
+MATH_SOURCE = SOURCE.with_name("scalar_math.py")
+BRIDGE = ROOT / "bootstrap/runtime_selfhost_math.c"
+MATH_KERNELS = {
+    "rt_degrees": "pa_math_degrees",
+    "rt_radians": "pa_math_radians",
+    "rt_isnan": "pa_math_isnan",
+    "rt_isinf": "pa_math_isinf",
+    "rt_isfinite": "pa_math_isfinite",
+    "rt_factorial": "pa_math_factorial",
+    "rt_isqrt": "pa_math_isqrt",
+}
+SOURCES = {SOURCE: KERNELS, MATH_SOURCE: MATH_KERNELS}
+CHECKED = {"rt_factorial", "rt_isqrt"}
 GUARD = {"pa_stack_floor", "pa_recursion_guard"}
 DIV_GUARDS = {"rt_gcd": {"pa_panic_div0"},
               "rt_lcm": {"pa_panic_div0", "pa_panic_overflow"}}
@@ -48,41 +62,50 @@ def sha(path):
 
 
 def check_contract():
-    # The math imports use MOD_FUNCS, not the logical call.rt catalog.
+    # Native math calls are described by the lowering table, not call.rt.
     native = ast.parse((ROOT / "src/lower/native.py").read_text())
     imports = next(ast.literal_eval(n.value) for n in native.body if isinstance(n, ast.AnnAssign)
                    and isinstance(n.target, ast.Name) and n.target.id == "MOD_FUNCS")
+    classes = {"int": "i", "bool": "i", "float": "f"}
     rows = {}
-    for public in KERNELS.values():
-        sig = runtime_entry(public).signature
-        if public in ("pa_math_gcd", "pa_math_lcm"):
-            member = public.removeprefix("pa_math_")
-            if imports.count(f"math|{member}|{public}|int,int|int|,") != 1:
-                raise ValueError(f"missing native integer ABI for {public}")
-            sig = "iii"
-        elif public == "pa_pow_i64":
-            # A backend machine call, checked by the typed C probe and both callers.
-            sig = "iii"
-        if sig not in ("ii", "iii"):
-            raise ValueError(f"unexpected ABI for {public}: {sig}")
-        rows[public] = (sig[0], sig[1:])
+    for kernels in SOURCES.values():
+        for public in kernels.values():
+            if public.startswith("pa_math_"):
+                member = public.removeprefix("pa_math_")
+                prefix = f"math|{member}|{public}|"
+                matches = [row.split("|") for row in imports if row.startswith(prefix)]
+                if len(matches) != 1:
+                    raise ValueError(f"missing or ambiguous math ABI for {public}")
+                _, _, _, params, result, _ = matches[0]
+                sig = classes[result] + "".join(classes[p] for p in params.split(","))
+            elif public == "pa_pow_i64":
+                sig = "iii"  # Backend machine call, checked by typed C probe and callers.
+            else:
+                sig = runtime_entry(public).signature
+            if sig not in ("ii", "iii", "ff", "if") or public in rows:
+                raise ValueError(f"duplicate or unexpected ABI for {public}: {sig}")
+            rows[public] = (sig[0], sig[1:])
     signatures.check_signatures(ROOT, rows)
-    check_source(SOURCE.read_text(), rows)
+    for source, kernels in SOURCES.items():
+        check_source(source.read_text(), rows, kernels)
 
 
-def check_source(source, rows):
+def check_source(source, rows, kernels=KERNELS):
     functions = ast.parse(source).body
-    if [getattr(f, "name", None) for f in functions] != list(KERNELS):
+    if [getattr(f, "name", None) for f in functions] != list(kernels):
         raise ValueError("unexpected module definition or initialization")
+    types = {"i": "int", "f": "float"}
     for f in functions:
+        result, params = rows[kernels[f.name]]
         if (not isinstance(f, ast.FunctionDef) or f.decorator_list or not f.returns
-                or ast.unparse(f.returns) != "int" or any(isinstance(n, ast.Call) for n in ast.walk(f))):
-            raise ValueError(f"not an integer leaf: {f.name}")
+                or ast.unparse(f.returns) != types[result] or any(isinstance(n, ast.Call) for n in ast.walk(f))):
+            raise ValueError(f"not a scalar leaf: {f.name}")
         args = f.args
         if (args.defaults or args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs
-                or len(args.args) != len(rows[KERNELS[f.name]][1])
-                or any(not a.annotation or ast.unparse(a.annotation) != "int" for a in args.args)):
-            raise ValueError(f"unexpected integer arguments: {f.name}")
+                or len(args.args) != len(params)
+                or any(not a.annotation or ast.unparse(a.annotation) != types[t]
+                       for a, t in zip(args.args, params))):
+            raise ValueError(f"unexpected scalar arguments: {f.name}")
 
 
 def symbols(path, *flags):
@@ -127,32 +150,49 @@ def check_dependencies(undefined, name=None):
         raise ValueError(f"unexpected leaf dependencies: {sorted(undefined - allowed)}")
 
 
-def build(work):
-    asm, obj = work / "module.s", work / "module.o"
-    run(COMPILER, "asm", "-O2", SOURCE.relative_to(ROOT), "-o", asm)
+def compile_leaves(work, source, kernels, exports):
+    asm, obj = work / (source.stem + ".s"), work / (source.stem + ".o")
+    run(COMPILER, "asm", "-O2", source.relative_to(ROOT), "-o", asm)
     run("cc", "-c", asm, "-o", obj)
     rows = symbols(obj, "--defined-only")
-    exports = symbols(REFERENCE, "-g", "--defined-only")
-    leaves, aliases = [], {}
-    for name, public in KERNELS.items():
+    text = asm.read_text()
+    for name, public in kernels.items():
         one_symbol(exports, public, ("T",))
         symbol = select_function(rows, name)
         leaf = work / (name + ".o")
-        run("cc", "-c", "-x", "assembler", "-", "-o", leaf, data=leaf_assembly(asm.read_text(), symbol, name))
+        run("cc", "-c", "-x", "assembler", "-", "-o", leaf, data=leaf_assembly(text, symbol, name))
         check_dependencies({row[0] for row in symbols(leaf, "-u")}, name)
-        # Keep a private marker at the exact same address to prove final binding.
-        marker = "pilot_" + name
-        offset = one_symbol(symbols(leaf), symbol, ("t",))
-        run("objcopy", "--add-symbol", f"{marker}=.text:0x{offset},local,function", leaf)
-        run("objcopy", "--redefine-sym", f"{symbol}={public}", "--globalize-symbol", public, leaf)
-        aliases[public] = marker
-        leaves.append(leaf)
+        target = public
+        if name in CHECKED:
+            target = "kernel_" + name
+        else:
+            offset = one_symbol(symbols(leaf), symbol, ("t",))
+            run("objcopy", "--add-symbol", f"pilot_{name}=.text:0x{offset},local,function", leaf)
+        run("objcopy", "--redefine-sym", f"{symbol}={target}", "--globalize-symbol", target, leaf)
+        yield leaf
+
+
+def build(work):
+    exports = symbols(REFERENCE, "-g", "--defined-only")
+    leaves = []
+    aliases = {}
+    for source, kernels in SOURCES.items():
+        leaves.extend(compile_leaves(work, source, kernels, exports))
+        aliases.update({public: "pilot_" + name for name, public in kernels.items()})
+    bridge = work / "bridge.o"
+    run("cc", "-std=gnu11", "-Iruntime", "-O2", "-fno-optimize-sibling-calls",
+        "-c", BRIDGE, "-o", bridge)
+    imports = {row[0] for row in symbols(bridge, "-u")}
+    if imports != {"pa_raise_c"} | {"kernel_" + name for name in CHECKED}:
+        raise ValueError(f"unexpected bridge dependencies: {imports}")
     # Renaming would redirect internal C references (e.g. dynamic power) back
     # to C. Weak definitions in this copy let ld bind those to the strong kernels.
     base = work / "reference.o"
     run("objcopy", *(f"--weaken-symbol={p}" for p in aliases), REFERENCE, base)
     candidate = work / "rt.o"
-    run("ld", "-r", "-o", candidate, base, *leaves)
+    run("ld", "-r", "-o", candidate, base, bridge, *leaves)
+    private = [prefix + name for name in sorted(CHECKED) for prefix in ("kernel_", "pilot_")]
+    run("objcopy", *(f"--localize-symbol={s}" for s in private), candidate)
     if sorted(r[:2] for r in exports) != sorted(r[:2] for r in symbols(candidate, "-g", "--defined-only")):
         raise ValueError("public runtime exports changed")
     if sorted(symbols(REFERENCE, "-u")) != sorted(symbols(candidate, "-u")):
@@ -206,6 +246,29 @@ def literal(n):
     return str(n) if n != -(1 << 63) else "-9223372036854775807 - 1"
 
 
+def probe_vectors(pairs):
+    # Supply binary64 words directly, including signed zeros, subnormals and NaN payloads.
+    edges = [0, 1, 0x000fffffffffffff, 0x0010000000000000, 0x3ff0000000000000,
+             0x7fefffffffffffff, 0x7ff0000000000000, 0x7ff8000000000001, 0x7ff0000000000001]
+    words = [word | sign for word in edges for sign in (0, 1 << 63)]
+    limits = list(range(68)) + [(1 << 63) - 1]
+    for root in (10, 255, 65536, 3037000499):
+        limits.extend([root * root + delta for delta in (-1, 0, 1)])
+    rng = random.Random(0xA61)
+    inputs, outputs = [], []
+    for i, ((a, b), row) in enumerate(zip(pairs, expected(pairs).splitlines(), strict=True)):
+        n = limits[i] if i < len(limits) else rng.getrandbits(63)
+        word = words[i] if i < len(words) else rng.getrandbits(64)
+        x = struct.unpack(">d", word.to_bytes(8, "big"))[0]
+        inputs.append(f"{a} {b} {n} {word:016x}\n")
+        fact = signed(math.factorial(n)) if n < 66 else 0
+        flags = f"{int(math.isnan(x))} {int(math.isinf(x))} {int(math.isfinite(x))}"
+        deg = struct.pack(">d", math.degrees(x)).hex()
+        rad = struct.pack(">d", math.radians(x)).hex()
+        outputs.append(f"{row} {fact} {math.isqrt(n)} {flags} {deg} {rad}\n")
+    return "".join(inputs), "".join(outputs)
+
+
 def verify_calls(exe, aliases, candidate, *, probe=False):
     if candidate:
         check_binding(exe, aliases)
@@ -214,6 +277,7 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
     # Only count the direct consumer, never an unrelated call inside rt.o.
     code = run("objdump", "-d", exe)
     callers = {name: set() for name in aliases}
+    kernels = {"kernel_" + name: MATH_KERNELS[name] for name in CHECKED} if candidate else {}
     origin = ""
     for line in code.splitlines():
         if line.endswith(">:"):
@@ -222,6 +286,10 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
             match = re.search(r"\bcallq?\s+[0-9a-f]+ <(\w+)>", line)
             if match and match[1] in callers:
                 callers[match[1]].add(origin)
+            if match and kernels.get(match[1]) == origin:
+                del kernels[match[1]]
+    if kernels:
+        raise ValueError(f"missing calls from C boundary to kernels: {kernels}")
     for public, names in callers.items():
         direct = "main" in names if probe else any(n.startswith("pyadamas_fn_") for n in names)
         if not direct:
@@ -231,17 +299,20 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
 
 def verify(work, candidate, aliases):
     values = test_pairs()
-    stdin = "".join(f"{a} {b}\n" for a, b in values)
+    stdin, oracle = probe_vectors(values)
     examples = [(0, 0), (-1, 63), (255, 8), (-65536, 3), (-(1 << 63), 2),
                 ((1 << 63) - 1, 7), (12, -3), (-(1 << 63), -1), (36, 48)]
     caller = work / "caller.py"
-    lines = ["import math", "", "", "def show(value: int, other: int) -> None:",
+    lines = (ROOT / "bootstrap/runtime_selfhost_calls.py").read_text().splitlines()
+    lines += ["", "", "def show(value: int, other: int) -> None:",
              "    print(value.bit_length(), value.bit_count(), abs(value), value ** other, "
              "math.gcd(value, other), math.lcm(value, other))", "", ""]
     for a, b in examples:
         lines.append(f"show({literal(a)}, {literal(b)})")
+    lines.append("check_math()")
     caller.write_text("\n".join(lines) + "\n")
     reference_power_calls = set()
+    native_outputs = {}
     for label, runtime in (("reference", REFERENCE), ("candidate", candidate)):
         exe = work / label
         run("cc", "-std=gnu11", "-Iruntime", "bootstrap/runtime_selfhost_probe.c", runtime,
@@ -251,15 +322,27 @@ def verify(work, candidate, aliases):
             reference_power_calls = internal
         elif internal != reference_power_calls:
             raise ValueError("internal C calls to pa_pow_i64 changed target")
-        if run(exe, data=stdin) != expected(values):
-            raise ValueError(f"{label}: C ABI differential failed")
+        actual = run(exe, data=stdin)
+        if actual != oracle:
+            for i, (got, want) in enumerate(zip(actual.splitlines(), oracle.splitlines(), strict=True)):
+                if got != want:
+                    raise ValueError(f"{label} ABI row {i}: {got!r} != {want!r}")
+            raise ValueError(f"{label}: ABI output format mismatch")
         for opt in ("-O0", "-O2"):
             program = work / (label + opt)
             run(COMPILER, "build", opt, "-o", program, caller, runtime=runtime)
             verify_calls(program, aliases, runtime == candidate)
-            if run(program) != expected(examples):
+            output = run(program)
+            if runtime == REFERENCE:
+                native_outputs[opt] = output
+            if (not output.startswith(expected(examples)) or output != native_outputs[opt]
+                    or output.count("factorial() not defined for negative values\n") != 2
+                    or output.count("isqrt() argument must be nonnegative\n") != 2
+                    or not output.endswith("362880 3\n")):
                 raise ValueError(f"{label} {opt}: native differential failed")
-    return {"abi_inputs_per_runtime": len(values), "native_inputs_per_build": len(examples),
+    return {"abi_inputs_per_runtime": len(values), "native_inputs_per_build": len(examples) + 6,
+            "native_integer_pairs_per_build": len(examples),
+            "native_math_inputs_per_build": 6, "caught_value_errors_per_build": 4,
             "internal_power_callers": sorted(reference_power_calls),
             "caller_flags": ["-O0", "-O2"], "runtimes": ["reference", "candidate"]}
 
@@ -270,7 +353,8 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     report = OUT / "verified.json"
     report.unlink(missing_ok=True)
-    inputs = {"compiler": COMPILER, "reference": REFERENCE, "source": SOURCE}
+    inputs = {"compiler": COMPILER, "reference": REFERENCE, "source": SOURCE,
+              "math_source": MATH_SOURCE, "exception_bridge": BRIDGE}
     hashes = {name: sha(path) for name, path in inputs.items()}
     check_contract()
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
