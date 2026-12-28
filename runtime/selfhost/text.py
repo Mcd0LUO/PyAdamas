@@ -324,3 +324,53 @@ def rt_cp_index(data: ptr[u8], size: int, hit: int) -> int:
             count += 1
         i += 1
     return count
+
+
+# KMP. scratch belongs to this invocation and holds m signed word offsets.
+def rt_kmp(data: ptr[u8], size: int, pat: ptr[u8], m: int, op: int, scratch: ptr[int], slots: int) -> int:
+    if m <= 0 or slots < m or size < m:
+        return 0 if op == 16 else -1
+    scratch[0] = 0
+    k = 0
+    i = 1
+    while i < m:
+        while k > 0 and pat[k] != pat[i]:
+            k = scratch[k - 1]
+        if pat[k] == pat[i]:
+            k += 1
+        scratch[i] = k
+        i += 1
+    result = 0 if op == 16 else -1
+    k = 0
+    i = 0
+    while i < size:
+        while k > 0 and pat[k] != data[i]:
+            k = scratch[k - 1]
+        if pat[k] == data[i]:
+            k += 1
+        i += 1
+        if k == m:
+            if op == 12:
+                return i - m
+            if op == 16:
+                result += 1
+                k = 0
+            else:
+                # Reverse search must retain overlapping matches.
+                result = i - m
+                k = scratch[m - 1]
+    return result
+
+
+# Skip one run of ASCII whitespace or one token; do not retain the input.
+def rt_run_end(data: ptr[u8], size: int, start: int, spaces: int) -> int:
+    if start < 0 or start > size:
+        return -1
+    pos = start
+    while pos < size:
+        c = data[pos]
+        white = c == 32 or (c >= 9 and c <= 13)
+        if white != (spaces != 0):
+            break
+        pos += 1
+    return pos

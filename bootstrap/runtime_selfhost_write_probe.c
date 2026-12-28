@@ -6,6 +6,8 @@
 #include <unistd.h>
 
 typedef const uint8_t* Bytes;
+extern int64_t kernel_rt_kmp(Bytes, int64_t, Bytes, int64_t, int64_t, int64_t*, int64_t);
+extern int64_t kernel_rt_run_end(Bytes, int64_t, int64_t, int64_t);
 extern int64_t kernel_rt_replace(Bytes, int64_t, Bytes, int64_t, Bytes, int64_t,
                                  int64_t, int64_t, uint8_t*, int64_t);
 extern int64_t kernel_rt_case(Bytes, int64_t, int64_t, uint8_t*, int64_t);
@@ -112,6 +114,20 @@ int main(void) {
     Bytes tail = input + page - 32;
     if (kernel_rt_replace(tail, 32, tail, 32, NULL, 0, 1, 1, output + page, 0) != 0) return 27;
     if (kernel_rt_replace(tail, 31, tail, 32, NULL, 0, -1, 1, NULL, -1) != 0) return 28;
+    /* A short scratch span must be rejected before the first prefix store. */
+    int64_t* slots = (int64_t*)(output + page) - 64;
+    memset(output, 0xa5, page);
+    if (kernel_rt_kmp(input, 128, input, 64, 12, slots, 63) != -1) return 29;
+    for (long i = 0; i < page; ++i) if (output[i] != 0xa5) return 30;
+    for (int edge = 0; edge < 2; ++edge) {
+        int64_t* table = edge ? slots : (int64_t*)output;
+        Bytes pat = input + page - 64;
+        if (kernel_rt_kmp(input, page, pat, 64, 12, table, 64) != 192) return 31;
+        if (kernel_rt_kmp(input, page, pat, 64, 13, table, 64) != page - 64) return 32;
+        if (kernel_rt_kmp(input, page, pat, 64, 16, table, 64) != page / 256) return 33;
+        if (kernel_rt_run_end(input + page - 1, 1, 1, 0) != 1) return 34;
+        ++cases;
+    }
     if (munmap(mem, 5 * page)) return 15;
     printf("%lu\n", cases);
     return 0;

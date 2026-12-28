@@ -1,9 +1,11 @@
-/* R2: C owns allocation and publication. Only fresh outputs are writable. */
+/* R2: C owns allocation and publication. Only fresh outputs and private scratch are writable. */
 #define PA_RC_NO_INLINE
 #include "rt_internal.h"
 #include <string.h>
 
 typedef const uint8_t* Bytes;
+extern int64_t kernel_rt_kmp(Bytes, int64_t, Bytes, int64_t, int64_t, int64_t*, int64_t);
+extern int64_t kernel_rt_run_end(Bytes, int64_t, int64_t, int64_t);
 extern int64_t kernel_rt_case(Bytes, int64_t, int64_t, uint8_t*, int64_t);
 extern int64_t kernel_rt_replace(Bytes, int64_t, Bytes, int64_t, Bytes, int64_t,
                                  int64_t, int64_t, uint8_t*, int64_t);
@@ -47,25 +49,140 @@ enum { REPLACE = 11, FIND = 12, RFIND, PREFIX, SUFFIX, COUNT, ASCII_ONLY = 34 };
 static PyAdamasStr* output(int64_t len);
 static PyAdamasStr* publish(PyAdamasStr* s, int64_t wrote, int64_t count);
 
-/* Long patterns retain the optimized C search. Empty patterns count gaps,
-   not bytes, for text. Bound both products before allocating the output. */
-static inline __attribute__((always_inline)) PyAdamasStr* replace_short(
+/* Cap scratch storage at 512 KiB. Larger patterns keep the C path. */
+enum { SHORT_PATTERN = 32, MAX_PATTERN = 65536 };
+
+static __attribute__((noinline)) int64_t match_range(Bytes data, int64_t size,
+                                                    PyAdamasStr* pattern, int64_t op) {
+    int64_t m = pattern->len;
+    if (m <= SHORT_PATTERN) return kernel_rt_match(data, size, DATA(pattern), m, op);
+    if (m > size) return op == COUNT ? 0 : -1;
+    if (m > MAX_PATTERN) panic_c("pattern exceeds scratch limit");
+    /* A kind-0 list supplies aligned integer storage, not published elements. */
+    int64_t mark = pa_rc_mark();
+    PyAdamasList* scratch = pa_list_new(m, 0);
+    pa_rc_temp(scratch);
+    int64_t result = kernel_rt_kmp(data, size, DATA(pattern), m, op, scratch->data, m);
+    pa_rc_cleanup(mark);
+    return result;
+}
+
+static __attribute__((noinline)) int64_t append_pair(PyAdamasStr* out, int64_t pos, Bytes a, int64_t n, Bytes b, int64_t m) {
+    if (pos < 0 || pos > out->len) panic_c("invalid text output offset");
+    int64_t wrote = kernel_rt_concat(a, n, b, m, (uint8_t*)out->data + pos, out->len - pos);
+    if (wrote < 0 || wrote > out->len - pos) panic_c("invalid text output size");
+    return pos + wrote;
+}
+
+/* Each successful search consumes at least m bytes, so rebuilding the table
+   across non-overlapping hits still costs O(size) in total. */
+static __attribute__((noinline)) int64_t replace_long(PyAdamasStr* s, PyAdamasStr* old, PyAdamasStr* nw,
+                            int64_t limit, PyAdamasStr* out) {
+    int64_t start = 0, hits = 0, pos = 0;
+    while (old->len <= s->len - start && (limit < 0 || hits < limit)) {
+        int64_t at = match_range(DATA(s) + start, s->len - start, old, FIND);
+        if (at < 0) break;
+        if (at > s->len - start - old->len) panic_c("invalid replace offset");
+        if (out) pos = append_pair(out, pos, DATA(s) + start, at, DATA(nw), nw->len);
+        start += at + old->len;
+        ++hits;
+    }
+    if (!out) return hits;
+    return append_pair(out, pos, DATA(s) + start, s->len - start, NULL, 0);
+}
+
+static void split_item(PyAdamasList* list, const char* data, int64_t len, int binary) {
+    PyAdamasStr* item = binary ? str_new_bytes(data, len) : str_new(data, len);
+    pa_list_append(list, (int64_t)(uintptr_t)item, 1);  /* Transfer initial reference. */
+}
+
+static __attribute__((noinline)) PyAdamasList* split_parts(PyAdamasStr* s, PyAdamasStr* sep,
+                                                           int64_t limit, int binary) {
+    if (sep && !sep->len) pa_raise_c("ValueError", "empty separator");
+    PyAdamasList* parts = pa_list_new(8, 1);
+    /* Like PA_PIN_SCOPE + PA_PIN_RELEASE in sm_split_to/bm_split, the caller
+       owns the result and its extra GC root expires at statement cleanup. */
+    pa_gc_pin(parts);
+    int64_t start = 0;
+    if (sep) {
+        while (sep->len <= s->len - start && (limit < 0 || parts->len < limit)) {
+            int64_t at = match_range(DATA(s) + start, s->len - start, sep, FIND);
+            if (at < 0) break;
+            if (at > s->len - start - sep->len) panic_c("invalid split offset");
+            split_item(parts, s->data + start, at, binary);
+            start += at + sep->len;
+        }
+        split_item(parts, s->data + start, s->len - start, binary);
+    } else {
+        while (start < s->len) {
+            int64_t begin = kernel_rt_run_end(DATA(s), s->len, start, 1);
+            if (begin == s->len) break;
+            if (begin < start || begin > s->len) panic_c("invalid token start");
+            int64_t end = kernel_rt_run_end(DATA(s), s->len, begin, 0);
+            if (end <= begin || end > s->len) panic_c("invalid token end");
+            split_item(parts, s->data + begin, end - begin, binary);
+            start = end;
+        }
+    }
+    return parts;
+}
+
+static __attribute__((noinline)) PyAdamasStr* join_parts(PyAdamasStr* sep, PyAdamasList* parts, int binary) {
+    if (parts->elem_kind != 1) return NULL;  /* Packed or dynamic representation. */
+    if (!binary && pa_rt_join_flat && !sep->len && parts->len > 1 &&
+        ((PyAdamasStr*)(uintptr_t)parts->data[0])->len == 1) return NULL;
+    if (parts->len == 1 && !sep->len) {
+        PyAdamasStr* only = (PyAdamasStr*)(uintptr_t)parts->data[0];
+        pa_rc_inc(only);
+        return only;
+    }
+    int64_t bytes = 0, count = 0;
+    for (int64_t i = 0; i < parts->len; ++i) {
+        PyAdamasStr* item = (PyAdamasStr*)(uintptr_t)parts->data[i];
+        if (i) {
+            bytes += sep->len;
+            count += sep->pub;
+        }
+        bytes += item->len;
+        count += item->pub;
+        if (bytes > UINT32_MAX) panic_c("string too large");
+    }
+    PyAdamasStr* result = output(bytes);
+    int64_t pos = 0;
+    for (int64_t i = 0; i < parts->len; ++i) {
+        PyAdamasStr* item = (PyAdamasStr*)(uintptr_t)parts->data[i];
+        pos = append_pair(result, pos, DATA(sep), i ? sep->len : 0, DATA(item), item->len);
+    }
+    return publish(result, pos, binary ? bytes : count);
+}
+
+static inline __attribute__((always_inline)) int64_t parts_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t limit, int binary) {
+    if (op == 10) return (int64_t)(uintptr_t)join_parts(s, (PyAdamasList*)(uintptr_t)arg, binary);
+    PyAdamasStr* sep = op == 9 ? (PyAdamasStr*)(uintptr_t)arg : NULL;
+    if (sep && sep->len > MAX_PATTERN) return 0;
+    return (int64_t)(uintptr_t)split_parts(s, sep, limit, binary);
+}
+
+/* Empty patterns count code-point gaps in text and byte gaps in bytes. */
+static inline __attribute__((always_inline)) PyAdamasStr* replace_parts(
         PyAdamasStr* s, PyAdamasStr* old, PyAdamasStr* nw, int64_t limit, int binary) {
-    if (old->len > 32) return NULL;
-    int64_t hits = kernel_rt_replace(DATA(s), s->len, DATA(old), old->len, DATA(nw), nw->len,
-                                     limit, binary, NULL, -1);
+    if (old->len > MAX_PATTERN) return NULL;
+    int64_t hits = old->len > SHORT_PATTERN ? replace_long(s, old, nw, limit, NULL) :
+        kernel_rt_replace(DATA(s), s->len, DATA(old), old->len, DATA(nw), nw->len,
+                          limit, binary, NULL, -1);
     int64_t units = binary ? s->len : s->pub;
     if (hits < 0 || hits > units + 1 || (limit >= 0 && hits > limit))
         panic_c("invalid replace count");
-    int64_t removed, added;
+    int64_t removed = 0, added = 0;
     if (__builtin_mul_overflow(hits, old->len, &removed) || removed > s->len ||
         __builtin_mul_overflow(hits, nw->len, &added) || added > INT64_MAX - (s->len - removed))
         panic_c("string too large");
     int64_t n = s->len - removed + added;
     int64_t count = binary ? n : units - hits * old->pub + hits * nw->pub;
     PyAdamasStr* result = output(n);
-    int64_t wrote = kernel_rt_replace(DATA(s), s->len, DATA(old), old->len, DATA(nw), nw->len,
-                                      hits, binary, (uint8_t*)result->data, n);
+    int64_t wrote = old->len > SHORT_PATTERN ? replace_long(s, old, nw, hits, result) :
+        kernel_rt_replace(DATA(s), s->len, DATA(old), old->len, DATA(nw), nw->len,
+                          hits, binary, (uint8_t*)result->data, n);
     return publish(result, wrote, count);
 }
 
@@ -99,8 +216,12 @@ static inline __attribute__((always_inline)) PyAdamasStr* transform(
 }
 
 int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t start, int64_t end) {
+    if (op >= 8 && op <= 10) {
+        int64_t parts = parts_method(s, op, arg, start, 1);
+        if (parts) return parts;
+    }
     PyAdamasStr* converted = op == REPLACE
-        ? replace_short(s, (PyAdamasStr*)(uintptr_t)arg, (PyAdamasStr*)(uintptr_t)start, end, 1)
+        ? replace_parts(s, (PyAdamasStr*)(uintptr_t)arg, (PyAdamasStr*)(uintptr_t)start, end, 1)
         : transform(s, op, arg, 1);
     if (converted) return (int64_t)converted;
     if (op == ASCII_ONLY) return kernel_rt_classify(DATA(s), s->len, op);
@@ -108,8 +229,8 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t start, 
         PyAdamasStr* sub = (PyAdamasStr*)(uintptr_t)arg;
         if (op == PREFIX || op == SUFFIX)
             return kernel_rt_match(DATA(s), s->len, DATA(sub), sub->len, op);
-        /* Keep long needles on the native search path, including memmem. */
-        if (sub->len <= 32) {
+        /* Larger patterns stay on the original search path. */
+        if (sub->len <= MAX_PATTERN) {
             if (start < 0) start += s->len;
             if (start < 0) start = 0;
             if (end < 0) end += s->len;
@@ -117,7 +238,7 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t start, 
             if (end < 0) end = 0;
             if (start > end) return op == COUNT ? 0 : -1;
             Bytes p = start ? DATA(s) + start : DATA(s);
-            int64_t result = kernel_rt_match(p, end - start, DATA(sub), sub->len, op);
+            int64_t result = match_range(p, end - start, sub, op);
             return op == COUNT || result < 0 ? result : start + result;
         }
     }
@@ -126,13 +247,17 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t start, 
 MARK(pa_bytes_method, rt_match);
 
 int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t start, int64_t end) {
+    if (op >= 8 && op <= 10) {
+        int64_t parts = parts_method(s, op, arg, start, 0);
+        if (parts) return parts;
+    }
     PyAdamasStr* converted = op == REPLACE
-        ? replace_short(s, (PyAdamasStr*)(uintptr_t)arg, (PyAdamasStr*)(uintptr_t)start, end, 0)
+        ? replace_parts(s, (PyAdamasStr*)(uintptr_t)arg, (PyAdamasStr*)(uintptr_t)start, end, 0)
         : transform(s, op, arg, 0);
     if (converted) return (int64_t)converted;
     if (op == FIND || op == RFIND || op == COUNT) {
         PyAdamasStr* sub = (PyAdamasStr*)(uintptr_t)arg;
-        if (sub->len <= 32) {
+        if (sub->len <= MAX_PATTERN) {
             if (s->pub == s->len && sub->pub == sub->len)
                 return pa_bytes_method(s, op, arg, start, end);
             /* Slice bounds and the public result are in code points. */
@@ -146,7 +271,7 @@ int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t start, in
             int64_t lo = str_cp_to_byte(s, start), hi = str_cp_to_byte(s, end);
             if (lo < 0 || hi < lo || hi > s->len) panic_c("invalid UTF-8 search window");
             Bytes data = DATA(s) + lo;
-            int64_t found = kernel_rt_match(data, hi - lo, DATA(sub), sub->len, op);
+            int64_t found = match_range(data, hi - lo, sub, op);
             if (op == COUNT || found < 0) return found;
             int64_t index = kernel_rt_cp_index(data, hi - lo, found);
             return index < 0 ? -1 : start + index;

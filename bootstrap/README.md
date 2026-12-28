@@ -72,15 +72,27 @@ Missing or ambiguous sections fail the build rather than calling a wrapper recur
 
 - Equality and ordering compare unsigned bytes. Single prefixes and suffixes
   use the same byte comparisons for strings and bytes. Find, reverse find and
-  non-overlapping count use the candidate for byte and text needles up to 32
-  bytes. C normalizes character windows; the kernel converts byte hits back to
-  code-point offsets. Longer patterns retain the native search algorithm.
+  non-overlapping count share a bounded search path. Patterns through 32 bytes
+  use the small matcher. From 33 through 65,536 bytes, KMP uses an isolated
+  integer prefix table (at most 512 KiB). Larger patterns use the original C
+  methods. C normalizes character windows; the kernel converts byte hits back
+  to code-point offsets. Reverse search permits overlaps, count does not.
 - `str.replace` and `bytes.replace` count non-overlapping matches, then fill a
   fresh buffer sized by checked arithmetic. Empty needles match code-point gaps
   in strings and every byte gap in bytes. Zero means no replacements, negative
-  limits are unlimited. Patterns above 32 bytes retain the C implementation.
+  limits are unlimited. Long replacements use KMP and bounded pair copies up to
+  the same 65,536-byte pattern limit.
   The [replace/search fixture](runtime_selfhost_replace.py) compares byte content,
   public lengths and bounded search results with CPython at both optimization levels.
+- Ordinary `split` uses the match kernels for explicit separators and a run
+  scanner for whitespace. C creates the list, retains its temporary GC root
+  through statement cleanup and transfers each new field into the list.
+  `join` on ordinary heap lists checks the total size in C and uses the
+  concatenation kernel to fill each separator/item pair. Singleton sharing,
+  packed string vectors, dynamic representations, the flat character fast path
+  and dedicated owned-list methods retain native behavior.
+  The [sequence fixture](runtime_selfhost_sequences.py)
+  checks round trips, empty fields, split limits, binary data and threshold cases.
 - ASCII classification handles digit, letter, space, upper, lower, alphanumeric
   and ASCII checks. Non-ASCII character classes can fall back to C.
 - Both method dispatchers use shared kernels for ASCII upper/lower, capitalize,

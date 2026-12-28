@@ -92,6 +92,22 @@ class RuntimePilot(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "read-only"):
             pilot.check_source(source, {"pa_str_method": ("i", "piiii")}, {"rt_trim": "pa_str_method"})
 
+    def test_scratch_is_private_and_word_sized(self):
+        source = pilot.TEXT_SOURCE.read_text()
+        rows = {name: (sig[0], sig[1:]) for name, sig, _ in pilot.TEXT_ABI.values()}
+        pilot.check_source(source, rows, pilot.TEXT_KERNELS)
+        for before, after in (("scratch: ptr[int]", "scratch: ptr[u8]"),
+                              ("scratch[0] = 0", "other = scratch"),
+                              ("scratch[0] = 0", "pat[0] = 0"),
+                              ("scratch[0] = 0", "scratch[0] += 1")):
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                pilot.check_source(source.replace(before, after), rows, pilot.TEXT_KERNELS)
+
+    def test_missing_kmp_bridge_is_rejected(self):
+        with patch.object(pilot, "run", return_value=""), patch.object(pilot, "check_binding"):
+            with self.assertRaisesRegex(ValueError, "kernel_rt_kmp"):
+                pilot.verify_calls(pilot.REFERENCE, {}, True)
+
     def test_reject_ambiguous_or_offset_fallback(self):
         public = "pa_str_method"
         row = "0000 g F .text.pa_str_method 0020 pa_str_method"

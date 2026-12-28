@@ -65,10 +65,12 @@ TEXT_ABI = {
     "rt_trim": ("pa_str_method", "ipiiii", "pipii"),
     "rt_replace": ("pa_str_method", "ipiiii", "pipipiiiwi"),
     "rt_cp_index": ("pa_str_method", "ipiiii", "pii"),
+    "rt_kmp": ("pa_str_method", "ipiiii", "pipiisi"),
+    "rt_run_end": ("pa_str_method", "ipiiii", "piii"),
 }
 TEXT_KERNELS = {k: entry[0] for k, entry in TEXT_ABI.items()}
 # Additional private kernels share both existing method entry points.
-SHARED_METHOD_KERNELS = ("rt_case", "rt_trim", "rt_replace")
+SHARED_METHOD_KERNELS = ("rt_case", "rt_trim", "rt_replace", "rt_kmp", "rt_run_end")
 METHOD_KERNELS = (*SHARED_METHOD_KERNELS, "rt_cp_index")
 FALLBACKS = ("pa_bytes_method", "pa_str_method", "pa_str_concat", "pa_str_slice", "pa_bytes_slice")
 POINTER_KERNELS = {"rt_fnv"} | {k for k, (_, _, args) in TEXT_ABI.items() if "p" in args}
@@ -139,7 +141,9 @@ def check_borrowed_bytes(f, params):
         raise ValueError("expected one output pointer followed by capacity")
     stores = {node.targets[0] for node in ast.walk(f)
               if isinstance(node, ast.Assign) and len(node.targets) == 1}
-    pointers = {a.arg: t for a, t in zip(f.args.args, params) if t in "pw"}
+    if "s" in params and (f.name != "rt_kmp" or params != "pipiisi"):
+        raise ValueError("unexpected mutable scratch storage")
+    pointers = {a.arg: t for a, t in zip(f.args.args, params) if t in "pws"}
     writes = 0
     for node in ast.walk(f):
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
@@ -148,6 +152,9 @@ def check_borrowed_bytes(f, params):
                 if node not in stores or isinstance(node.slice, ast.Slice):
                     raise ValueError("output bytes are write-only")
                 writes += 1
+            elif mode == "s":
+                if isinstance(node.slice, ast.Slice) or (node not in stores and not isinstance(node.ctx, ast.Load)):
+                    raise ValueError("scratch permits only indexed word loads and stores")
             elif not isinstance(node.ctx, ast.Load):
                 raise ValueError("borrowed bytes are read-only")
         for child in ast.iter_child_nodes(node):
@@ -162,7 +169,7 @@ def check_source(source, rows, kernels=KERNELS):
     functions = ast.parse(source).body
     if [getattr(f, "name", None) for f in functions] != list(kernels):
         raise ValueError("unexpected module definition or initialization")
-    types = {"i": "int", "f": "float", "p": "ptr[u8]", "w": "ptr[u8]"}
+    types = {"i": "int", "f": "float", "p": "ptr[u8]", "w": "ptr[u8]", "s": "ptr[int]"}
     for f in functions:
         result, params = rows[kernels[f.name]]
         if f.name in TEXT_ABI:
@@ -308,6 +315,7 @@ def build(work):
     imports = {row[0] for row in symbols(bridge, "-u")}
     required = {"pa_raise_c", "dict_hash_value", "panic_c", "slice_bounds", "str_alloc_raw",
                 "str_cp_to_byte", "str_seal_n", "pa_rc_temp", "pa_rc_temp_take", "pa_env_str_fused", "pa_rc_inc"} | {"kernel_" + name for name in WRAPPED}
+    required.update({"pa_rt_join_flat", "pa_list_new", "pa_list_append", "pa_rc_mark", "pa_rc_cleanup", "str_new", "str_new_bytes"})
     required.update("original_" + p for p in FALLBACKS)
     if imports - {"memcpy", "__stack_chk_fail"} != required:
         raise ValueError(f"unexpected bridge dependencies: {imports}")
@@ -411,6 +419,17 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
     if candidate:
         kernels.add(("kernel_rt_concat", "pa_bytes_concat"))
         kernels.update(("kernel_" + name, "pa_bytes_method") for name in SHARED_METHOD_KERNELS)
+        # The long search and tokenization leaves are shared via private C helpers.
+        for name, helper in (("rt_kmp", "match_range"), ("rt_run_end", "split_parts")):
+            for owner in ("pa_str_method", "pa_bytes_method"):
+                kernels.discard(("kernel_" + name, owner))
+                kernels.add((helper, owner))
+            kernels.add(("kernel_" + name, helper))
+        kernels.update({("join_parts", "pa_str_method"), ("join_parts", "pa_bytes_method"),
+                        ("replace_long", "pa_str_method"), ("replace_long", "pa_bytes_method"),
+                        ("match_range", "split_parts"), ("match_range", "replace_long"),
+                        ("kernel_rt_match", "match_range"), ("kernel_rt_concat", "append_pair"),
+                        ("append_pair", "join_parts"), ("append_pair", "replace_long")})
     origin = ""
     for line in code.splitlines():
         if line.endswith(">:"):
@@ -479,7 +498,7 @@ def verify_writers(work, candidate):
     probe_obj = work / "writers.o"
     exe = work / "writers"
     writers = ["kernel_" + k for k, (_, _, args) in TEXT_ABI.items() if "w" in args]
-    writers.append("kernel_rt_trim")  # exercise the borrowed set against guard pages
+    writers.extend(("kernel_rt_trim", "kernel_rt_kmp", "kernel_rt_run_end"))
     run("objcopy", *("--globalize-symbol=" + k for k in writers), candidate, probe_obj)
     run("cc", "-std=gnu11", "bootstrap/runtime_selfhost_write_probe.c", probe_obj,
         "-lm", "-pthread", "-ldl", "-o", exe)
@@ -496,6 +515,10 @@ def verify(work, candidate, aliases):
     replace_oracle = run(sys.executable, "-B", replacements)
     if not replace_oracle:
         raise ValueError("empty replace oracle")
+    sequences = ROOT / "bootstrap/runtime_selfhost_sequences.py"
+    sequence_oracle = run(sys.executable, "-B", sequences)
+    if not sequence_oracle:
+        raise ValueError("empty sequence oracle")
     values = test_pairs()
     stdin, oracle = probe_vectors(values)
     hash_input, hash_oracle = hash_vectors()
@@ -550,6 +573,10 @@ def verify(work, candidate, aliases):
             run(COMPILER, "build", opt, "-o", replace_exe, replacements, runtime=runtime)
             if run(replace_exe) != replace_oracle:
                 raise ValueError(f"{label} {opt}: replace/search oracle mismatch")
+            seq_exe = work / (label + opt + "-sequences")
+            run(COMPILER, "build", opt, "-o", seq_exe, sequences, runtime=runtime)
+            if run(seq_exe) != sequence_oracle:
+                raise ValueError(f"{label} {opt}: sequence oracle mismatch")
             program = work / (label + opt)
             run(COMPILER, "build", opt, "-o", program, caller, runtime=runtime)
             verify_calls(program, aliases, runtime == candidate)
@@ -567,6 +594,7 @@ def verify(work, candidate, aliases):
             "guarded_writer_cases": writer_cases,
             "slice_oracle_cases_per_build": len(slice_oracle.splitlines()),
             "replace_search_cases_per_build": len(replace_oracle.splitlines()),
+            "sequence_cases_per_build": len(sequence_oracle.splitlines()),
             "native_text_inputs_per_build": 24,
             "guarded_hash_cases_per_runtime": hash_input.count("\n"),
             "text_cases_per_runtime": text_input.count("\n"),

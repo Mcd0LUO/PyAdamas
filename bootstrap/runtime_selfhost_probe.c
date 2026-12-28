@@ -96,6 +96,30 @@ int main(int argc, char** argv) {
             pa_rc_dec((void*)(uintptr_t)value);
         }
         pa_rc_dec(unchanged);
+        /* A split owns each field; a singleton join must survive list release. */
+        PyAdamasStr blank = {0, 0, 0, ""};
+        PyAdamasStr sep = {1, 1, 0, ":"};
+        PyAdamasStr src = {6, 6, 0, ":a::b:"};
+        for (int bytes = 0; bytes <= 1; ++bytes) {
+            __typeof__(&pa_str_method) method = bytes ? pa_bytes_method : pa_str_method;
+            int64_t mark = pa_rc_mark();
+            PyAdamasList* fields = (PyAdamasList*)(uintptr_t)method(&src, 9, (int64_t)(uintptr_t)&sep, -1, 0);
+            if (fields->len != 5 || fields->elem_kind != 1) return 14;
+            PyAdamasStr* back = (PyAdamasStr*)(uintptr_t)method(&sep, 10, (int64_t)(uintptr_t)fields, 0, 0);
+            pa_rc_dec(fields);
+            if (back->len != 6 || memcmp(back->data, src.data, 6)) return 15;
+            pa_rc_dec(back);
+            fields = (PyAdamasList*)(uintptr_t)method(&src, 9, (int64_t)(uintptr_t)&sep, 0, 0);
+            if (fields->len != 1) return 16;
+            back = (PyAdamasStr*)(uintptr_t)method(&blank, 10, (int64_t)(uintptr_t)fields, 0, 0);
+            if ((int64_t)(uintptr_t)back != fields->data[0] || ((PyAdamasRc*)back - 1)->rc != 2) return 17;
+            pa_rc_dec(fields);
+            if (pa_rc_mark() != mark + 2 || pa_frame_top != saved) return 19;
+            pa_rc_cleanup(mark);
+            if (((PyAdamasRc*)back - 1)->rc != 1 || back->len != 6 || memcmp(back->data, src.data, 6)) return 18;
+            pa_rc_dec(back);
+            if (pa_rc_mark() != mark || pa_frame_top != saved) return 20;
+        }
         return ferror(stdin) || !feof(stdin);
     }
     if (argc == 2 && !strcmp(argv[1], "--hash")) {
