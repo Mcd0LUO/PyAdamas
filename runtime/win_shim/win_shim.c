@@ -42,8 +42,20 @@ DIR* opendir(const char* path) {
     free(pattern);
     if (!wide) { free(d); return NULL; }
     d->h = FindFirstFileW(wide, &d->fd);
+    DWORD failure = d->h == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
     free(wide);
-    if (d->h == INVALID_HANDLE_VALUE) { free(d); errno = ENOENT; return NULL; }
+    if (d->h == INVALID_HANDLE_VALUE) {
+        free(d);
+        // Searching file\* may report PATH_NOT_FOUND for a regular file.
+        wchar_t* name = pa_win_path(path);
+        if (!name) return NULL;
+        DWORD attrs = GetFileAttributesW(name);
+        free(name);
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) errno = ENOTDIR;
+        else if (failure == ERROR_ACCESS_DENIED) errno = EACCES;
+        else errno = ENOENT;
+        return NULL;
+    }
     d->stage = 0;
     return d;
 }

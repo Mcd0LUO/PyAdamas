@@ -16,6 +16,14 @@ recorded individually.
 <!-- Entries for 0.559-0.632 were lost in a file rollback on 2026-11-26 and were
 not recovered; see `git log --oneline 0.559..0.632`. -->
 
+## [0.954.1.20261228] - 2026-12-28
+
+- **Windows release acceptance**: protect live values from index scratch
+  registers, distinguish files from missing directories, support native link
+  copying and verify Windows CRT archive modes. Run layout with Git Bash,
+  prepare the corpus scratch directory, serialize shared paths and preserve
+  diagnostics. The earlier 0.954.0 tag did not publish binaries.
+
 ## [0.954.0.20261228] - 2026-12-28
 
 - **Compiler correctness**: reject malformed syntax, unchecked union narrowing,

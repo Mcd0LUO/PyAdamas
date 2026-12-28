@@ -32,16 +32,16 @@ with tarfile.open(p, "w") as tf:
 with tarfile.open(p) as rd:
     print(rd.getnames())
     for m in rd:
-        # The Windows CRT exposes only owner read/write and directory execute bits.
+        # The Windows CRT exposes mirrored read/write and directory execute bits.
         expected_mode = 0o750 if m.isdir() else (0o640 if m.name == "src/a.txt" else 0o600)
         if os.name == "nt":
-            expected_mode = 0o700 if m.isdir() else 0o600
+            expected_mode = 0o777 if m.isdir() else 0o666
         print(m.name, m.type, m.size, m.mode == expected_mode, m.isfile(), m.isdir())
 
 # -- gettarinfo surface --
 with tarfile.open(d + "/b.tar", "w") as tf2:
     ti = tf2.gettarinfo(d + "/src/a.txt", "renamed.txt")
-    print(ti.name, ti.size, ti.type, ti.mode == (0o100600 if os.name == "nt" else 0o100640), repr(ti.linkname))
+    print(ti.name, ti.size, ti.type, ti.mode == (0o100666 if os.name == "nt" else 0o100640), repr(ti.linkname))
     di = tf2.gettarinfo(d + "/src", "sd")
     print(di.name, di.size, di.type, di.isdir())
     try:
