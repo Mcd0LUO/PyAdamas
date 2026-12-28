@@ -231,6 +231,9 @@ int64_t dict_hash_key_inline(PyAdamasDict* d, int64_t key) {
 static inline __attribute__((always_inline))
 int dict_key_matches(PyAdamasDict* d, int64_t a, int64_t b) {
     if (d->eq_slot >= 0) return dunder_call2((void*)a, b, d->eq_slot) != 0;
+    /* String equality already accepts identical pointers. Avoid the external
+       comparison on repeated interned keys, after honoring custom equality. */
+    if (d->key_kind == 1 && a == b) return 1;
     return dict_key_eq(d->key_kind, a, b);
 }
 

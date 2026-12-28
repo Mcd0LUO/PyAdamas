@@ -79,6 +79,22 @@ class MachineContract(unittest.TestCase):
                 ins.op, ins.uses, ins.ival = op, [1, 0, 0], 1
                 self.assertEqual(self.ns["m4_temp_reg_op_ok"](f, ins), int(not f.plan.abi.win64))
 
+    def test_adjacent_int_to_float_forwarding(self):
+        for target in self.targets:
+            _, f = self.fixture(target, [], [])
+            f.plan.opt2 = 1
+            producer, consumer = f.blocks[0].insts[1:3]
+            fuse = self.ns["fuse_bin_value_use"]
+            self.assertTrue(fuse(f, producer, consumer))
+            for field, value in (("def_count", 2), ("use_count", 2), ("cross_block", 1)):
+                facts = getattr(f, field)
+                saved = facts[1]
+                facts[1] = value
+                self.assertFalse(fuse(f, producer, consumer))
+                facts[1] = saved
+            f.plan.opt2 = 0
+            self.assertFalse(fuse(f, producer, consumer))
+
     def test_index_slow_path_mask(self):
         for target in self.targets:
             _, f = self.fixture(target, [], [])

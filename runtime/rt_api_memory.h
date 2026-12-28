@@ -107,8 +107,7 @@ static inline int pa_unknown_is_heap(int64_t v) {
     if (!v || (uint64_t)v < 65536) return 0;
     /* Inline fast check avoids slow-path call when the RC index is active. */
     PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
-    if (rc_index_has(h)) return 1;
-    if (!rc_index_off) return 0;
+    if (!rc_index_off) return rc_index_has(h);
     return pa_unknown_is_heap_slow(v);
 }
 void panic_c(const char* msg);

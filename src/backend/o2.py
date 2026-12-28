@@ -198,7 +198,9 @@ def fuse_bin_value_use(f: Func, ins: Inst, nx: Inst) -> bool:
                 return False
         return ins.dst in nx.uses
     if nx.op == "convert" and len(nx.uses) > 0 and nx.uses[0] == ins.dst:
-        # Integer Bin result consumed only by an adjacent str(int).
+        # A signed int can feed cvtsi2sdq directly from the arithmetic result.
+        if nx.typ == "float" and t == "int":
+            return machine_unique_def(f, ins.dst) and f.vtypes[ins.dst] == "int"
         return nx.typ == "str"
     return False
 

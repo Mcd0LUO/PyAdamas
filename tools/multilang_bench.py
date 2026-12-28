@@ -689,6 +689,8 @@ def aggregate(cases, languages, suite):
         matched = []
         excluded = []
         ratios = []
+        # Sensitivity only: never promote noisy samples to the ranking.
+        eligible_ratios = []
         for case in cases:
             if not case.get("include_in_aggregate", True):
                 continue
@@ -696,17 +698,21 @@ def aggregate(cases, languages, suite):
             b = case["languages"].get(lang)
             if not a or not b or not a.get("eligible_for_ranking") or not b.get("eligible_for_ranking"):
                 continue
-            if not a.get("trustworthy_for_aggregate") or not b.get("trustworthy_for_aggregate"):
-                excluded.append(case["name"])
-                continue
             am = a["stats_ms"].get("min_ms")
             bm = b["stats_ms"].get("min_ms")
             if not am or not bm:
+                continue
+            eligible_ratios.append(am / bm)
+            if not a.get("trustworthy_for_aggregate") or not b.get("trustworthy_for_aggregate"):
+                excluded.append(case["name"])
                 continue
             matched.append(case["name"])
             ratios.append(am / bm)
         vs[lang] = {"matched_cases": matched, "n": len(matched),
                     "noise_excluded_cases": excluded,
+                    "noise_sensitivity": {
+                        "n": len(eligible_ratios),
+                        "min_geomean_including_noise": geomean(eligible_ratios)},
                     "geomean_speedup_vs_pyadamas": geomean(ratios)}
     for i, a_lang in enumerate(present):
         for b_lang in present[i + 1:]:
@@ -879,6 +885,19 @@ def render_markdown(report):
                     ", ".join(a["matched_cases"]),
                     ", ".join(a.get("noise_excluded_cases", [])) or "-"))
         lines.append("")
+        for lang, a in report["aggregate"]["vs_pyadamas"].items():
+            diagnostic = a.get("noise_sensitivity")
+            if not diagnostic or not a.get("noise_excluded_cases"):
+                continue
+            ratio = diagnostic["min_geomean_including_noise"]
+            if ratio is None:
+                continue
+            ranked = a.get("geomean_speedup_vs_pyadamas")
+            warning = "；排除噪声后快慢反转" if ranked and (ranked - 1) * (ratio - 1) < 0 else ""
+            lines.append("- 噪声敏感性（不排名）：PyAdamas/%s，计入噪声的有效配对 %d 项，"
+                         "min 耗时几何比 %.3f%s。" % (
+                             LABELS.get(lang, lang), diagnostic["n"], ratio, warning))
+        lines.append("")
         lines.append("任意两语言配对几何比值（`A/B`，<1 表示 A 更快；仅可信匹配项）：")
         lines.append("")
         lines.append("| A | B | 匹配用例数 | A/B 几何平均（min） | 匹配用例 |")
@@ -898,7 +917,7 @@ def render_markdown(report):
     else:
         lines.append("## 聚合")
         lines.append("")
-        lines.append("- realistic 历史套件仅展示场景，**不做聚合**；旧 `queue_sim`、`dict_wordfreq`、`str_build` 定义存在已知差异，只作历史参考。")
+        lines.append("- realistic 仅展示场景，**不做聚合**；旧 `queue_sim`、`dict_wordfreq`、`str_build` 定义存在已知差异，只作历史参考。")
         lines.append("")
     lines.append("## 编译/产物/RSS 明细")
     lines.append("")

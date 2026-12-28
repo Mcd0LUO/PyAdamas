@@ -55,8 +55,7 @@ void pa_rc_dec(void* p);
 /* Keep inlined across dec_unknown and pa_unknown_is_heap_slow. */
 static inline __attribute__((always_inline))
 int unknown_is_heap(PyAdamasRc* h) {
-    if (rc_index_has(h)) return 1;
-    if (!rc_index_off) return 0;
+    if (!rc_index_off) return rc_index_has(h);
     /* Reject small integers before alignment check (e.g. 336 is 16-byte aligned). */
     if ((uintptr_t)h < 65536) return 0;
     if (((uintptr_t)h & 15) != 0) return 0;

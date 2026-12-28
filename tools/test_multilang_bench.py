@@ -185,6 +185,13 @@ class MultilangBenchTests(unittest.TestCase):
         self.assertEqual(go['n'], 1)
         self.assertEqual(go['noise_excluded_cases'], ['b'])
         self.assertAlmostEqual(go['geomean_speedup_vs_pyadamas'], 0.5)
+        diagnostic = go['noise_sensitivity']
+        self.assertEqual(diagnostic['n'], 2)
+        self.assertAlmostEqual(diagnostic['min_geomean_including_noise'], (0.5 / 3) ** 0.5)
+        invalid = {'name': 'invalid', 'languages': {
+            'pyadamas': entry(100, eligible=False), 'go': entry(1)}}
+        check = mlb.aggregate([*cases, invalid], ['pyadamas', 'go'], 'classic')
+        self.assertEqual(check['vs_pyadamas']['go'], go)
         cpp = agg['vs_pyadamas']['cpp']
         self.assertEqual(cpp['n'], 2)
         self.assertAlmostEqual(cpp['geomean_speedup_vs_pyadamas'], (0.25 * 0.5) ** 0.5)

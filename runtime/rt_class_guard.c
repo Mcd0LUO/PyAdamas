@@ -107,6 +107,13 @@ static int dict_guard_mark_ok(PyAdamasDict* d, int64_t code, int is_key) {
     return (d->flags & DICT_F_VALBIG) != 0;
 }
 
+/* A low word cannot be a heap address or a NaN-boxed immediate. Keep the
+   generic probes when collecting diagnostics, including their counters. */
+static inline int dyn_dict_scalar_matches(int64_t word, int64_t cid) {
+    if ((uint64_t)word < 65536 && !pa_any_stats_on) return cid == 2;
+    return !pa_unknown_is_heap(word) && pa_any_type(word, PA_TAG_UNK) == cid;
+}
+
 static void dyn_dict_check_key(PyAdamasDict* d, int64_t kind, int64_t cid) {
     if (kind == 0 || d->len == 0) return;
     if (kind == 7) {
@@ -133,7 +140,7 @@ static void dyn_dict_check_key(PyAdamasDict* d, int64_t kind, int64_t cid) {
             for (int32_t i = 0; i < d->nent; ++i) {
                 PyAdamasDictEntry* e = &d->entries[i];
                 if (e->hash == 0) continue;
-                if (pa_unknown_is_heap(e->key) || pa_any_type(e->key, PA_TAG_UNK) != cid)
+                if (!dyn_dict_scalar_matches(e->key, cid))
                     pa_raise_c("TypeError", "dynamic dict element does not match annotation");
             }
             return;
@@ -150,7 +157,7 @@ static void dyn_dict_check_key(PyAdamasDict* d, int64_t kind, int64_t cid) {
             if (!o || !pa_isinstance(o, cid))
                 pa_raise_c("TypeError", "dynamic dict element is not an instance of the annotated class");
         } else if (kind == 5) {
-            if (pa_unknown_is_heap(e->key) || pa_any_type(e->key, PA_TAG_UNK) != cid)
+            if (!dyn_dict_scalar_matches(e->key, cid))
                 pa_raise_c("TypeError", "dynamic dict element does not match annotation");
         } else if (kind == 6) {
             if (!pa_unknown_is_heap(e->key) || pa_any_type(e->key, PA_TAG_UNK) != cid)
@@ -177,7 +184,7 @@ static void dyn_dict_check_val(PyAdamasDict* d, int64_t kind, int64_t cid) {
         for (int32_t i = 0; i < d->nent; ++i) {
             PyAdamasDictEntry* e = &d->entries[i];
             if (e->hash == 0) continue;
-            if (pa_unknown_is_heap(e->val) || pa_any_type(e->val, PA_TAG_UNK) != cid)
+            if (!dyn_dict_scalar_matches(e->val, cid))
                 pa_raise_c("TypeError", "dynamic dict element does not match annotation");
         }
         return;

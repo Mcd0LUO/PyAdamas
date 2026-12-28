@@ -1266,7 +1266,6 @@ int inst_pool_put(PyAdamasRc* h) {
 
 static void rc_index_put_ctx(PyAdamasRc* h);
 static void rc_index_del_ctx(PyAdamasRc* h);
-static int rc_index_has_ctx(PyAdamasRc* h);
 
 /* put/del route by h->pad (shared vs current M). has checks current M then shared
    because its argument may not be a valid pointer and must not be dereferenced. */
@@ -1300,16 +1299,6 @@ void rc_index_put(PyAdamasRc* h) {
 
 void rc_index_del(PyAdamasRc* h) {
     if (!rc_index_readonly) rc_index_del_leaf(h);
-}
-
-int rc_index_has(PyAdamasRc* h) {
-    if (!pa_heap_per_m_fast) return rc_index_has_ctx(h);
-    int saved = idx_ctx_shared;
-    idx_ctx_shared = 0;
-    int r = rc_index_has_ctx(h);
-    if (!r) { idx_ctx_shared = 1; shared_idx_lock(); r = rc_index_has_ctx(h); shared_idx_unlock(); }
-    idx_ctx_shared = saved;
-    return r;
 }
 
 /* Zero-RC release path for index leaves during GC sweep. */
@@ -2064,6 +2053,22 @@ static int rc_index_has_ctx(PyAdamasRc* h) {
         if (al16) ist_miss_al++;
         else ist_miss_unal++;
     }
+    return r;
+}
+
+int rc_index_has(PyAdamasRc* h) {
+    if (rc_index_off) return 0;
+    if (!pa_heap_per_m_fast) {
+        /* Aligned bitmap lookups do not need hash fallback or per-M routing. */
+        if (rc_index_bitmap && !rc_istats_on && ((uintptr_t)h & 15) == 0)
+            return rc_page_has(h);
+        return rc_index_has_ctx(h);
+    }
+    int saved = idx_ctx_shared;
+    idx_ctx_shared = 0;
+    int r = rc_index_has_ctx(h);
+    if (!r) { idx_ctx_shared = 1; shared_idx_lock(); r = rc_index_has_ctx(h); shared_idx_unlock(); }
+    idx_ctx_shared = saved;
     return r;
 }
 
