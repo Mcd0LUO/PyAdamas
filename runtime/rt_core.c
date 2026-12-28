@@ -1577,7 +1577,9 @@ static inline __attribute__((always_inline)) RcPageView rc_page_view(void) {
         v.fill = &g_shared_rc_page_fill;
         v.live = &g_shared_rc_page_live;
     } else {
-        PaHeap* hp = pa_heap();
+        /* The root thread always uses heap zero, even in per-M mode.
+           Page table access does not depend on lazy GC thresholds. */
+        PaHeap* hp = pa_cur_m == 0 ? &g_heaps[0] : pa_heap();
         v.tab = &hp->rc_page_tab;
         v.cap = &hp->rc_page_cap;
         v.fill = &hp->rc_page_fill;
