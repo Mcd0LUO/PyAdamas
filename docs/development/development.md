@@ -37,6 +37,16 @@ cmake --build build/native
   build directory; if you also use CMake presets (`dev` -> `build/native`,
   `release` -> `build/native-release`), do not share a directory with a running
   gate.
+- Runtime sources are independent translation units. CMake consumes compiler
+  depfiles for each ordinary, ASan and allocator-debug object, including
+  private headers. All three variants apply the fortify override only to
+  `rt_exc.c`. Build the optional variants with
+  `cmake --build build/native --target pyadamas_rt_asan pyadamas_rt_debug`.
+  With `BUILD_TESTING=ON`, the debug target also links a small executable
+  to catch unresolved symbols that a relocatable link permits. Run it with
+  `PYADAMAS_CANARY=2 build/native/list_self_suffix_debug_test`.
+- Native Win64 objects also emit depfiles. The cross-build archive depends
+  on runtime and shim headers and delegates rebuilding to its archive script.
 - Seeds, caching, partitioned self-builds, parallelism, and Windows bootstrap
   are in [bootstrap/README.md](../../bootstrap/README.md).
 
@@ -119,11 +129,16 @@ Follow the surrounding code; there is no formatter. Detailed conventions are in
 
 ### Size check
 
-`bash tests/check_size.sh` verifies three things: the manifest covers all
-`src/**/*.py`, every shard is at most 1200 lines, and the split contract holds
-(shard headers, group order, syntax, and unique top-level declarations). Run it
-after changing or adding shards; link checks are separate
-(`python3 tools/check_docs_links.py`).
+`bash tests/check_size.sh` verifies that the manifest covers `src/**/*.py`,
+each compiler shard is at most 1200 lines, and the split contract holds
+(shard headers, group order, syntax, unique top-level declarations). It also
+checks the Linux runtime manifest for missing, extra or duplicate C units.
+Keep `PYADAMAS_RT_PARTS` on one line for the TSan builder.
+
+`bash tests/check_size.sh --runtime-sizes` lists all runtime C sources and
+headers, including platform subdirectories. The 1200-line threshold is
+advisory for the runtime, not a reason to split related code mechanically.
+Check documentation links separately with `python3 tools/check_docs_links.py`.
 
 ## Extending the compiler
 

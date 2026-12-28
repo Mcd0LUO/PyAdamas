@@ -10,14 +10,14 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
     f: IrFn = IrFn(fi, label, ci.body_plans[j].return_type)
     f.is_method = 1
     state: list[int] = []
-    if m.lower_count > 0:
+    if m.transport.workers > 0:
         # Method entry marks inherit the preceding method's final line.
         # Keep a class together; the enclosing class statement resets it.
-        if cls_find(m.imports, ci.name) % m.lower_count != m.lower_rank:
+        if cls_find(m.imports, ci.name) % m.transport.workers != m.transport.rank:
             lower_skip_fn(m, f)
             return
         state = lower_start_packet(m)
-    elif len(m.packets) > fi and m.packets[fi] != "":
+    elif len(m.transport.packets) > fi and m.transport.packets[fi] != "":
         lower_restore_body(m, f)
         return
     m.funcs.append(f)
@@ -52,11 +52,7 @@ def compile_method(m: IrMod, ci: Cls, j: int, fi: int) -> None:
             f.fn_mark_used = 1
         record_early_site(m, f)
         release_heap_slots(m, f)
-        if is_dyn_ty(f.ret) or ty_union_domain(f.ret) == 1:
-            rv_imp: int = e_call_rt(m, f, "pa_dyn_none", "unknown", [])
-            e_return(m, f, rv_imp)
-        else:
-            e_return(m, f, -1)
+        implicit_return(m, f)
     # Criterion: keep the entry mark when rc_pushes>0 at function end (erase_mark
     # only drops it when rc_pushes==0); early-raise methods have no fall-through
     # cleanup, but pushed temporaries still need the entry watermark mark.

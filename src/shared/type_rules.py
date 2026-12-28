@@ -173,6 +173,11 @@ def ty_union_split(t: str) -> list[str]:
     return out
 
 
+def boxed_optional(t: str) -> bool:
+    # Neither zero nor a reserved NaN payload can represent a missing scalar.
+    return t == "bool | None" or t == "float | None"
+
+
 def ty_union_domain(t: str) -> int:
     # True if type belongs to the unknown value domain (explicit union = Unknown + members;
     # "X | None" is Optional with separate dispatch and does not count).
@@ -528,6 +533,10 @@ class CDeclaration:
         self.result_struct: str = ""
 
 
+# Small SysV aggregates have at most two SSE bits; reserve bit 2 for MEMORY.
+C_SYSV_MEMORY: int = 4
+
+
 class CField:
     def __init__(self, name: str, ty: str, kind: str, offset: int, size: int) -> None:
         self.name: str = name
@@ -577,7 +586,7 @@ class CDeclarations:
         self.structs: set[str] = set()
         self.index: dict[str, int] = {}
         self.rows: list[CDeclaration] = []
-        self.win64: int = 0
+        self.long_bits: int = 64
         self.has_callback: int = 0
         self.stdlib: str = ""
 
@@ -623,6 +632,12 @@ class SemanticModel:
         info.wrapper = wrapper
         self.names.append(name)
         self.signatures.append(info)
+        # Publish first-definition identity alongside the signature. Call
+        # resolution must not mutate a lazily populated declaration table.
+        self.functions.extend(self.names)
+
+    def function_id(self, name: str) -> int:
+        return self.functions.first.get(name, -1)
 
     def call_type(self, index: int) -> str:
         return self.types.nodes[self.signatures[index].call_result].text

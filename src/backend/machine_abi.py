@@ -86,3 +86,97 @@ class MachineCall:
                 raise ValueError("machine call: register argument has stack home")
         if cursor != self.stack_area:
             raise ValueError("machine call: invalid outgoing area")
+
+
+# Machine opcode IDs are shared by text IR, the in-process bridge and verification.
+def cmp_kind(op: str) -> int:
+    return relation_ir(op)
+
+
+def bin_kind(op: str) -> int:
+    if op == "bin.add":
+        return BIN_ADD
+    if op == "bin.sub":
+        return BIN_SUB
+    if op == "bin.mul":
+        return BIN_MUL
+    if op == "bin.div":
+        return BIN_DIV
+    if op == "bin.floordiv":
+        return BIN_FLOORDIV
+    if op == "bin.mod":
+        return BIN_MOD
+    if op == "bin.pow":
+        return BIN_POW
+    if op == "bin.and":
+        return BIN_BITAND
+    if op == "bin.or":
+        return BIN_BITOR
+    if op == "bin.xor":
+        return BIN_BITXOR
+    if op == "bin.shl":
+        return BIN_SHL
+    if op == "bin.shr":
+        return BIN_SHR
+    return -1
+
+
+def un_kind(op: str) -> int:
+    if op == "un.neg":
+        return UN_NEG
+    if op == "un.pos":
+        return UN_POS
+    if op == "un.bitnot":
+        return UN_BITNOT
+    if op == "un.not":
+        return UN_NOT
+    return -1
+
+
+# Target-specific condition suffixes. Negation and operand reflection
+# are different operations. FP unordered handling stays in the FP emitter.
+class X64Condition:
+    def __init__(self, kind: str, signed: str, unsigned: str, negated: str, negated_u: str) -> None:
+        self.kind: str = kind
+        self.signed: str = signed
+        self.unsigned: str = unsigned
+        self.negated: str = negated
+        self.negated_u: str = negated_u
+
+
+X64_INT_CONDITIONS: list[X64Condition] = [
+    X64Condition("lt", "l",  "b",  "ge", "ae"),
+    X64Condition("le", "le", "be", "g",  "a"),
+    X64Condition("gt", "g",  "a",  "le", "be"),
+    X64Condition("ge", "ge", "ae", "l",  "b"),
+    X64Condition("eq", "e",  "e",  "ne", "ne"),
+    X64Condition("ne", "ne", "ne", "e",  "e"),
+]
+
+
+# Index all branch and setcc tables by the shared relation ID, not descriptor order.
+CMP_NAMES: list[str] = []
+CMP_JCC: list[str] = []
+CMP_INV: list[str] = []
+CMP_SETCC: list[str] = []
+CMP_SETCC_U: list[str] = []
+CMP_JCC_U: list[str] = []
+CMP_INV_U: list[str] = []
+
+
+def init_x64_conditions() -> None:
+    for rel in RELATIONS:
+        CMP_NAMES.append(rel.kind)
+        for cc in X64_INT_CONDITIONS:
+            if rel.kind == cc.kind:
+                CMP_JCC.append("j" + cc.signed)
+                CMP_INV.append("j" + cc.negated)
+                CMP_SETCC.append("set" + cc.signed)
+                CMP_SETCC_U.append("set" + cc.unsigned)
+                CMP_JCC_U.append("j" + cc.unsigned)
+                CMP_INV_U.append("j" + cc.negated_u)
+        if len(CMP_JCC) != len(CMP_NAMES):
+            raise ValueError("missing or duplicate x86 condition: " + rel.kind)
+
+
+init_x64_conditions()

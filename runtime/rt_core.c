@@ -2,6 +2,7 @@
 #include "rt_internal.h"
 #include "rt_rc_internal.h"
 #include "rt_gc_internal.h"
+#include "rt_core_internal.h"
 #if !defined(_WIN32)
 #include <pthread.h>
 #endif
@@ -95,6 +96,11 @@ const PaRcOps pa_rc_ops[64] = {
 #define PA_DBG_CANARY_TOTAL 32 /* 16-byte canary + 16-byte expected size/kind */
 #define PA_DBG_FILL 0xC5
 
+/* The trailer uses two full words even though the live header is packed. */
+typedef struct { int64_t size, kind; } PaDebugHeader;
+_Static_assert(sizeof(PaDebugHeader) == PA_DBG_CANARY_TOTAL - PA_DBG_CANARY,
+               "debug trailer size mismatch");
+
 enum {
     PA_DBG_MODE_OFF = 0,
     PA_DBG_MODE_CANARY = 1,
@@ -136,7 +142,7 @@ static void pa_dbg_panic_canary(PyAdamasRc* h, int i, unsigned char want,
                                unsigned char got) {
     char msg[320];
     snprintf(msg, sizeof msg,
-             "canary 被踩：对象 kind=%lld size=%lld 偏移=%d 期望=0x%02x 实际=0x%02x",
+             "canary clobbered: object kind=%lld size=%lld offset=%d expected=0x%02x actual=0x%02x",
              (long long)h->kind, (long long)h->size, i, (unsigned)want, (unsigned)got);
     panic_c(msg);
 }
@@ -145,7 +151,7 @@ static PyAdamasRc* pa_dbg_alloc(int64_t alloc_size) {
     int mode = pa_dbg_mode();
     if (mode == PA_DBG_MODE_GUARD) {
 #if defined(_WIN32)
-        panic_c("PYADAMAS_GUARD 只支持 POSIX（Windows 用 PYADAMAS_CANARY）");
+        panic_c("PYADAMAS_GUARD only supports POSIX (use PYADAMAS_CANARY on Windows)");
 #else
         size_t page = pa_dbg_page();
         size_t total = (size_t)PYADAMAS_RC_HDR + (size_t)alloc_size;
@@ -175,8 +181,8 @@ static PyAdamasRc* pa_dbg_alloc(int64_t alloc_size) {
 static void pa_dbg_head_init(PyAdamasRc* h) {
     if (pa_dbg_mode() != PA_DBG_MODE_CANARY_HEAD) return;
     char* c = (char*)h + PYADAMAS_RC_HDR + (size_t)h->size + PA_DBG_CANARY;
-    memcpy(c, &h->size, sizeof h->size);
-    memcpy(c + sizeof h->size, &h->kind, sizeof h->kind);
+    PaDebugHeader expected = {h->size, h->kind};
+    memcpy(c, &expected, sizeof expected);
 }
 
 void pa_dbg_free(PyAdamasRc* h) {
@@ -190,7 +196,7 @@ void pa_dbg_free(PyAdamasRc* h) {
         if (((uintptr_t)data_end & (page - 1)) != 0) {
             char msg[192];
             snprintf(msg, sizeof msg,
-                     "guard: 对象尾部未对齐到页边界（头字被踩？kind=%lld size=%lld）",
+                     "guard: object tail not page aligned (header word clobbered? kind=%lld size=%lld)",
                      (long long)h->kind, (long long)h->size);
             panic_c(msg);
         }
@@ -205,17 +211,16 @@ void pa_dbg_free(PyAdamasRc* h) {
     for (int i = 0; i < PA_DBG_CANARY; ++i)
         if (c[i] != PA_DBG_FILL) pa_dbg_panic_canary(h, i, PA_DBG_FILL, c[i]);
     if (mode == PA_DBG_MODE_CANARY_HEAD) {
-        int64_t exp_size = 0, exp_kind = 0;
-        memcpy(&exp_size, c + PA_DBG_CANARY, sizeof exp_size);
-        memcpy(&exp_kind, c + PA_DBG_CANARY + sizeof exp_size, sizeof exp_kind);
+        PaDebugHeader expected;
+        memcpy(&expected, c + PA_DBG_CANARY, sizeof expected);
         /* rc is uint32_t; reject the immortal sentinel on free. */
-        if (exp_size != (int64_t)h->size || exp_kind != (int64_t)h->kind ||
+        if (expected.size != h->size || expected.kind != h->kind ||
             h->rc == PYADAMAS_RC_IMMORTAL) {
             char msg[320];
             snprintf(msg, sizeof msg,
-                     "canary: 头字被踩：kind=%lld/%lld size=%lld/%lld rc=%lld",
-                     (long long)h->kind, (long long)exp_kind, (long long)h->size,
-                     (long long)exp_size, (long long)h->rc);
+                     "canary: header word clobbered: kind=%lld/%lld size=%lld/%lld rc=%lld",
+                     (long long)h->kind, (long long)expected.kind, (long long)h->size,
+                     (long long)expected.size, (long long)h->rc);
             panic_c(msg);
         }
     }
@@ -231,7 +236,6 @@ void pa_dbg_free(PyAdamasRc* h) {
 #define PA_DBG_FREE(h) free(h)
 #define PA_DBG_HEAD_INIT(h) ((void)0)
 #endif
-
 
 /* Hidden RC header precedes payload; payload pointers stay unchanged.
    Static literals have rc == PYADAMAS_RC_IMMORTAL and are skipped by inc/dec.
@@ -253,8 +257,6 @@ size_t gc_conservative_count;
 
 #define PYADAMAS_RC_MARK 1
 #define PYADAMAS_RC_YOUNG 4
-/* Diagnostic-only bit: object was first reached via conservative roots. */
-#define PYADAMAS_RC_CONS 8
 /* Index leaf: excluded from GC chain/young_buf/accounting but retained in the
    RC index so unknown-value probes still recognize heap pointers.
    Unlike UNTRACKED (used when the index is off), LEAF keeps index membership. */
@@ -311,7 +313,6 @@ void pa_mstat_dump(void) {
 struct PyAdamasLeafPage;
 struct RcPageEnt;
 
-
 /* Keep g_heaps zero-initialized in .bss to avoid bloating executables with zeros.
    pa_heap() lazily populates default thresholds on first access (valid thresholds are > 0). */
 
@@ -325,10 +326,6 @@ static inline PaHeap* pa_heap_at(int m) {
     return &g_heaps[m];
 }
 
-/* h->pad encodes owner M; shared objects set PA_PAD_SHARED_BASE | (owner_m & 0xF).
-   Heap chains, young_buf, and per-M indices are separated by owner M, so even
-   shared objects must route final release back to their owner M. */
-#define PA_PAD_SHARED_BASE 0xF000u
 static inline int pa_rc_is_shared(const PyAdamasRc* h) {
     return h->pad >= PA_PAD_SHARED_BASE;
 }
@@ -504,11 +501,6 @@ int pa_gc_phase_fast;   /* Exported alias of gc_phase for inline inc/dec. */
 /* Default: sync mark + incremental sweep for large sets; incr mark uses sync sweep. */
 int gc_incr_mark_on;
 int pa_gc_incr_mark_fast;
-/* Accumulates only actual step durations, excluding mutator time between allocations. */
-PA_MT_TLS double gc_incr_ms, gc_major_ms;
-PA_MT_TLS size_t gc_major_size;
-PA_MT_TLS int64_t gc_major_freed;
-PA_MT_TLS int64_t gc_incr_calls, gc_incr_objs;
 double gc_now_ms(void);
 /* Defer frees of secondary buffers during marking (no lock). */
 #define GC_DEFER_CAP 4096
@@ -622,8 +614,6 @@ void gc_phase_dec(PyAdamasRc* h, void* p) {
    Exported so rt_internal.h inline probes can check it directly. */
 int rc_index_off;
 
-/* Optional weakref destruction hook; NULL when weakrefs are unused. */
-void (*pa_weak_hook)(void*);
 /* Readonly mode skips container index updates while keeping lookups working.
    Used only when the compiler proves no container unknown-pointer probes occur. */
 int rc_index_readonly;
@@ -634,6 +624,12 @@ int gc_untracked_leaves;
 /* Sticky flag set once any non-immortal untracked/leaf object is created.
    When 0, pa_gc_shutdown can skip the release pass over tracked edges. */
 int gc_untracked_seen;
+
+static inline void gc_note_untracked(void) {
+    /* Sticky across all heaps; no payload is published by this flag. */
+    if (!__atomic_load_n(&gc_untracked_seen, __ATOMIC_RELAXED))
+        __atomic_store_n(&gc_untracked_seen, 1, __ATOMIC_RELAXED);
+}
 
 /* Toggle (PYADAMAS_RC_FASTPATH, default 1) for the same-page put cache,
    non-atomic single-threaded GC counters, and shutdown release-pass skip. */
@@ -660,124 +656,13 @@ PA_MT_TLS int64_t stat_gc_freed;
 PA_MT_TLS int64_t stat_gc_live;
 PA_MT_TLS int64_t stat_take_calls;
 PA_MT_TLS int64_t stat_take_steps;
+static PA_MT_TLS int64_t stat_instances, stat_instance_bytes, stat_instance_slabs;
 
-/* Diagnostic switches (PYADAMAS_GC_STATS, PYADAMAS_GC_CONSERVATIVE), read once in pa_gc_init. */
-int gc_stats_on;
 int gc_conservative;
 /* GC strategy selector (PYADAMAS_GC_STRATEGY); individual env vars take precedence. */
 const char* gc_strategy_name = "rc+gen";
 int gc_off_req;
 int gc_thread_req;
-/* Non-zero during conservative root scanning so newly reached objects record CONS. */
-PA_MT_TLS int gc_cons_phase;
-PA_MT_TLS int gc_cons_src;  /* 0 = temp area, 1 = unknown slots, 2 = registers */
-PA_MT_TLS int64_t gc_cons_objs[3];
-PA_MT_TLS int64_t gc_cons_bytes[3];
-static __thread int64_t gc_stat_frames;
-static __thread int64_t gc_stat_slots;
-static __thread int64_t gc_stat_temp_words_full;
-static __thread int64_t gc_stat_temp_words_scanned;
-static __thread int64_t gc_stat_reg_words;
-static __thread int64_t gc_stat_runs;
-static __thread int64_t gc_stat_minor;
-static __thread int64_t gc_stat_major;
-static __thread double gc_stat_total_ms;
-static __thread double gc_stat_max_ms;
-static __thread int64_t gc_stat_cons_objs_total[3];
-static __thread int64_t gc_stat_cons_bytes_total[3];
-
-/* Record an object discovered only via conservative roots (once via CONS bit). */
-void gc_cons_note(PyAdamasRc* h) {
-    if (h->marked & PYADAMAS_RC_CONS) return;
-    h->marked |= PYADAMAS_RC_CONS;
-    gc_cons_objs[gc_cons_src] += 1;
-    gc_cons_bytes[gc_cons_src] += h->size + PYADAMAS_RC_HDR;
-}
-
-void gc_stats_roots(int with_regs) {
-    gc_stat_frames = 0;
-    gc_stat_slots = 0;
-    gc_stat_temp_words_full = 0;
-    gc_stat_temp_words_scanned = 0;
-    for (PyAdamasFrame* f = pa_frame_top; f; f = f->prev) {
-        gc_stat_frames++;
-        gc_stat_slots += f->n;
-        if (f->scan_words <= 0 || !f->scan_base) continue;
-        gc_stat_temp_words_full += f->scan_words;
-        if (f->scan_mask && !gc_conservative) {
-            int64_t n = 0;
-            for (int64_t w = 0; w < f->scan_words; ++w)
-                n += (int64_t)((f->scan_mask[w >> 6] >> (w & 63)) & 1);
-            gc_stat_temp_words_scanned += n;
-        } else {
-            gc_stat_temp_words_scanned += f->scan_words;
-        }
-    }
-    /* jmp_buf is scanned as machine words; divide by 8 to avoid array-sizeof warnings. */
-    gc_stat_reg_words = with_regs ? (int64_t)(sizeof(jmp_buf) / 8) : 0;
-}
-
-void gc_stats_report(int major, size_t n_set, int64_t freed, double ms) {
-    gc_stat_runs++;
-    if (major) gc_stat_major++;
-    else gc_stat_minor++;
-    gc_stat_total_ms += ms;
-    if (ms > gc_stat_max_ms) gc_stat_max_ms = ms;
-    int64_t cons_objs = 0, cons_bytes = 0;
-    for (int i = 0; i < 3; ++i) {
-        cons_objs += gc_cons_objs[i];
-        cons_bytes += gc_cons_bytes[i];
-        gc_stat_cons_objs_total[i] += gc_cons_objs[i];
-        gc_stat_cons_bytes_total[i] += gc_cons_bytes[i];
-    }
-    fprintf(stderr,
-            "[gcstats] #%lld %s %.3fms set=%zu freed=%lld live_objs=%zu "
-            "live_bytes=%lld\n",
-            (long long)gc_stat_runs, major ? "major" : "minor", ms, n_set,
-            (long long)freed, gc_tracked_count, (long long)old_bytes);
-    fprintf(stderr,
-            "[gcstats]   roots frames=%lld slots=%lld temp_words=%lld/%lld "
-            "reg_words=%lld mask=%s\n",
-            (long long)gc_stat_frames, (long long)gc_stat_slots,
-            (long long)gc_stat_temp_words_scanned,
-            (long long)gc_stat_temp_words_full, (long long)gc_stat_reg_words,
-            gc_conservative ? "off(conservative)"
-                            : ((gc_stat_temp_words_full > gc_stat_temp_words_scanned)
-                                   ? "on" : "none"));
-    fprintf(stderr,
-            "[gcstats]   cons_kept %lld objs / %lld bytes "
-            "(temp=%lld/%lld slot=%lld/%lld reg=%lld/%lld)\n",
-            (long long)cons_objs, (long long)cons_bytes,
-            (long long)gc_cons_objs[0], (long long)gc_cons_bytes[0],
-            (long long)gc_cons_objs[1], (long long)gc_cons_bytes[1],
-            (long long)gc_cons_objs[2], (long long)gc_cons_bytes[2]);
-}
-
-void gc_stats_dump(void) {
-    fprintf(stderr,
-            "[gcstats] strategy=%s total runs=%lld minor=%lld major=%lld total_ms=%.3f "
-            "avg_ms=%.3f max_ms=%.3f\n",
-            gc_strategy_name, (long long)gc_stat_runs, (long long)gc_stat_minor,
-            (long long)gc_stat_major, gc_stat_total_ms,
-            gc_stat_runs ? gc_stat_total_ms / (double)gc_stat_runs : 0.0,
-            gc_stat_max_ms);
-    fprintf(stderr,
-            "[gcstats] cons_kept total=%lld objs / %lld bytes "
-            "(temp=%lld/%lld slot=%lld/%lld reg=%lld/%lld)\n",
-            (long long)(gc_stat_cons_objs_total[0] + gc_stat_cons_objs_total[1] +
-                        gc_stat_cons_objs_total[2]),
-            (long long)(gc_stat_cons_bytes_total[0] + gc_stat_cons_bytes_total[1] +
-                        gc_stat_cons_bytes_total[2]),
-            (long long)gc_stat_cons_objs_total[0],
-            (long long)gc_stat_cons_bytes_total[0],
-            (long long)gc_stat_cons_objs_total[1],
-            (long long)gc_stat_cons_bytes_total[1],
-            (long long)gc_stat_cons_objs_total[2],
-            (long long)gc_stat_cons_bytes_total[2]);
-    /* Subset of total_ms spent in allocation-driven incremental steps. */
-    fprintf(stderr, "[gcstats] incremental_ms=%.3f calls=%lld objs=%lld\n",
-            gc_incr_ms, (long long)gc_incr_calls, (long long)gc_incr_objs);
-}
 
 void rc_stats_dump(void) {
     fprintf(stderr,
@@ -792,6 +677,9 @@ void rc_stats_dump(void) {
             (long long)stat_gc_major, (long long)stat_gc_freed,
             (long long)stat_gc_live, (long long)stat_take_calls,
             (long long)stat_take_steps);
+    fprintf(stderr, "[instances] count=%lld payload_bytes=%lld slabs=%lld\n",
+            (long long)stat_instances, (long long)stat_instance_bytes,
+            (long long)stat_instance_slabs);
 }
 
 /* Short-string freelist: 8-byte size classes up to STR_POOL_MAX_SIZE. */
@@ -1050,7 +938,7 @@ static inline PyAdamasStr* str_sso_alloc_fast(void) {
     h->pad = (uint16_t)pa_cur_m;
     /* Unlinked: str_allocate fills str_inline, not a list of GC links. */
     h->marked = PYADAMAS_RC_UNTRACKED;
-    gc_untracked_seen = 1;
+    gc_note_untracked();
     return (PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR);
 }
 
@@ -1082,7 +970,7 @@ PyAdamasStr* pa_str_alloc_pool_fast(int64_t total) {
     h->pad = (uint16_t)pa_cur_m;
     /* The caller initializes the live str_index member. */
     h->marked = PYADAMAS_RC_UNTRACKED;
-    gc_untracked_seen = 1;
+    gc_note_untracked();
     return (PyAdamasStr*)((char*)h + PYADAMAS_RC_HDR);
 }
 
@@ -1247,7 +1135,7 @@ PyAdamasList* pa_list_inline8_alloc_fast(void) {
     h->prev = NULL;
     h->next = NULL;
     h->marked = PYADAMAS_RC_UNTRACKED;
-    gc_untracked_seen = 1;
+    gc_note_untracked();
     PyAdamasList* l = (PyAdamasList*)((char*)h + PYADAMAS_RC_HDR);
     l->cap = PYADAMAS_LIST_INLINE_CAP;
     l->data = list_inline_at(l);
@@ -1260,7 +1148,12 @@ PyAdamasList* pa_list_inline8_alloc_fast(void) {
 PA_MT_TLS PyAdamasRc* pa_tuple_itup_pool;
 PA_MT_TLS int pa_tuple_itup_pool_count;
 
+void rc_index_del_leaf(PyAdamasRc* h);
+
 void tuple_itup_pool_put(PyAdamasRc* h) {
+    /* The index holds live tuples, never pooled storage. Even readonly mode
+       registers untracked leaves; use the same per-M/shared routing on removal. */
+    if (__builtin_expect(!rc_index_off, 0)) rc_index_del_leaf(h);
 #ifdef PYADAMAS_ALLOC_DEBUG
     PA_DBG_FREE(h);
     return;
@@ -1309,12 +1202,6 @@ void list_inline4_pool_put(PyAdamasRc* h) {
    2. Payload sizes must be multiples of 8 (otherwise fall back to malloc).
    3. Disabled under PYADAMAS_ALLOC_DEBUG and ASan to preserve per-object checks.
    Disable at runtime with PYADAMAS_INST_POOL=0. */
-#if defined(PYADAMAS_ALLOC_DEBUG) || defined(__SANITIZE_ADDRESS__)
-#define PA_INST_POOL_OFF 1
-#else
-#define PA_INST_POOL_OFF 0
-#endif
-
 #if !PA_INST_POOL_OFF
 #define INST_POOL_MAX_SIZE 128
 #define INST_POOL_CLASSES (INST_POOL_MAX_SIZE / 8)
@@ -1323,7 +1210,7 @@ void list_inline4_pool_put(PyAdamasRc* h) {
 static __thread PyAdamasRc* inst_pool[INST_POOL_CLASSES];
 /* -1 = uninitialized, 0 = disabled, 1 = enabled. Lazy getenv on first refill
    avoids startup cost for programs that allocate no instances. */
-static int pa_inst_pool_on = -1;
+static _Atomic int pa_inst_pool_on = -1;
 
 static inline size_t inst_pool_stride(int c) {
     return ((size_t)(c + 1) * 8 + (size_t)PYADAMAS_RC_HDR + 15) & ~(size_t)15;
@@ -1336,9 +1223,9 @@ static PyAdamasRc* inst_pool_refill(int c) {
         on = (e && e[0] == '0') ? 0 : 1;
         pa_inst_pool_on = on;
     }
-    /* Recheck local `on` (not the global): under M>1 another thread may flip
-   pa_inst_pool_on to 0 concurrently; returning slab memory would be invalidly freed. */
+    /* All heaps must agree on how slab storage is released. */
     if (!on) return NULL;
+    if (rc_stats_on) stat_instance_slabs++;
     size_t stride = inst_pool_stride(c);
     char* slab = (char*)malloc(stride * INST_SLAB_BLOCKS);
     if (!slab) panic_c("out of memory");
@@ -1383,7 +1270,8 @@ static int rc_index_has_ctx(PyAdamasRc* h);
 
 /* put/del route by h->pad (shared vs current M). has checks current M then shared
    because its argument may not be a valid pointer and must not be dereferenced. */
-void rc_index_put(PyAdamasRc* h) {
+void rc_index_put_leaf(PyAdamasRc* h) {
+    if (rc_index_off) return;
     if (!pa_heap_per_m_fast) { rc_index_put_ctx(h); return; }
     int saved = idx_ctx_shared;
     idx_ctx_shared = pa_rc_is_shared(h);
@@ -1393,7 +1281,8 @@ void rc_index_put(PyAdamasRc* h) {
     idx_ctx_shared = saved;
 }
 
-void rc_index_del(PyAdamasRc* h) {
+void rc_index_del_leaf(PyAdamasRc* h) {
+    if (rc_index_off) return;
     if (!pa_heap_per_m_fast) { rc_index_del_ctx(h); return; }
     int saved = idx_ctx_shared;
     idx_ctx_shared = pa_rc_is_shared(h);
@@ -1405,20 +1294,12 @@ void rc_index_del(PyAdamasRc* h) {
 
 /* Readonly mode still registers leaves in the page bitmap so pa_unknown_is_heap
    does not misclassify untracked leaves (strings, kind-0 tuples) as non-heap. */
-void rc_index_put_leaf(PyAdamasRc* h) {
-    if (rc_index_off) return;
-    int saved_ro = rc_index_readonly;
-    rc_index_readonly = 0;
-    rc_index_put(h);
-    rc_index_readonly = saved_ro;
+void rc_index_put(PyAdamasRc* h) {
+    if (!rc_index_readonly) rc_index_put_leaf(h);
 }
 
-void rc_index_del_leaf(PyAdamasRc* h) {
-    if (rc_index_off) return;
-    int saved_ro = rc_index_readonly;
-    rc_index_readonly = 0;
-    rc_index_del(h);
-    rc_index_readonly = saved_ro;
+void rc_index_del(PyAdamasRc* h) {
+    if (!rc_index_readonly) rc_index_del_leaf(h);
 }
 
 int rc_index_has(PyAdamasRc* h) {
@@ -1468,7 +1349,7 @@ void panic_c(const char* msg);
 static int rc_istats_on;
 static __thread int64_t ist_has, ist_hash_hit, ist_leaf_hit, ist_miss;
 static __thread int64_t ist_has_al16, ist_has_unal16, ist_has_leafmode;
-static __thread int64_t ist_page_hit, ist_page_peak, ist_page_cap_peak;
+static __thread int64_t ist_page_hit, ist_hint_hits, ist_page_peak, ist_page_cap_peak;
 /* Non-16-byte-aligned puts must only be immortal literals; heap objects must stay 0. */
 static __thread int64_t ist_put_page, ist_put_lit, ist_put_unaligned_heap;
 static __thread int64_t ist_miss_al, ist_miss_unal;
@@ -1488,6 +1369,7 @@ static void rc_istats_dump(void) {
             (long long)ist_has_unal16, (long long)ist_hash_hit,
             (long long)ist_has_leafmode, (long long)ist_leaf_hit,
             (long long)ist_miss);
+    fprintf(stderr, "[rcidx] hint_hits=%lld\n", (long long)ist_hint_hits);
     double avg = ist_has ? (double)ist_probes / (double)ist_has : 0.0;
     fprintf(stderr, "[rcidx] main probes=%lld avg=%.3f hist=",
             (long long)ist_probes, avg);
@@ -1683,7 +1565,6 @@ static __thread RcPageEnt* rc_put_cache_ent;
 static __thread uint32_t rc_put_cache_gen;
 static uint32_t rc_page_gen_g = 1;             /* Incremented on each rehash (0 reserved for invalid). */
 
-
 /* Resolves current-M vs shared table pointers once per index operation.
    Stores addresses of tab/cap/fill/live so pointers stay valid across rehash. */
 typedef struct RcPageView {
@@ -1729,7 +1610,7 @@ static inline size_t rc_page_slot(uintptr_t base, size_t cap) {
 }
 
 static void rc_page_rehash(RcPageView* v, size_t ncap) {
-    rc_page_gen_g++;   /* Invalidate cached page-entry pointers across rehash. */
+    __atomic_add_fetch(&rc_page_gen_g, 1, __ATOMIC_RELAXED);
     RcPageEnt* old = *v->tab;
     size_t ocap = *v->cap;
     RcPageEnt* nt = (RcPageEnt*)calloc(ncap, sizeof(RcPageEnt));
@@ -1809,7 +1690,7 @@ static void rc_page_put(PyAdamasRc* h) {
     if (__builtin_expect(rc_fastpath_on, 1)) {
         rc_put_cache_base = base;
         rc_put_cache_ent = e;
-        rc_put_cache_gen = rc_page_gen_g;
+        rc_put_cache_gen = __atomic_load_n(&rc_page_gen_g, __ATOMIC_RELAXED);
     }
     if (rc_istats_on && (size_t)ist_page_peak < *v.live)
         ist_page_peak = (int64_t)*v.live;
@@ -1861,7 +1742,7 @@ static inline __attribute__((always_inline)) void rc_index_put_hot(PyAdamasRc* h
         uintptr_t a = (uintptr_t)h;
         uintptr_t base = a & ~LEAF_PAGE_MASK;
         if (__builtin_expect(base == rc_put_cache_base &&
-                                 rc_put_cache_gen == rc_page_gen_g, 1)) {
+                                 rc_put_cache_gen == __atomic_load_n(&rc_page_gen_g, __ATOMIC_RELAXED), 1)) {
             RcPageEnt* e = rc_put_cache_ent;
             size_t slot = (a & LEAF_PAGE_MASK) >> 4;
             uint64_t bit = (uint64_t)1 << (slot & 63);
@@ -1875,13 +1756,35 @@ static inline __attribute__((always_inline)) void rc_index_put_hot(PyAdamasRc* h
     rc_index_put(h);
 }
 
+/* Cache slot numbers, not object liveness or pointers into a rehashable table.
+   A hint from another heap or an older table is harmless: validate the page
+   against the current table and always read its current bitmap. */
+static PA_MT_TLS size_t rc_page_hint[8];
+static int rc_page_hint_on;
+
 /* h may be an arbitrary integer offset; never dereference it. */
 static inline int rc_page_has(const PyAdamasRc* h) {
     RcPageView v = rc_page_view();
-    if (*v.cap == 0) return 0;
-    uintptr_t a = (uintptr_t)h;
-    const RcPageEnt* e = rc_page_find(&v, a & ~LEAF_PAGE_MASK);
-    if (!e) return 0;
+    const size_t cap = *v.cap;
+    const uintptr_t a = (uintptr_t)h;
+    const uintptr_t base = a & ~LEAF_PAGE_MASK;
+    if (!cap || !base) return 0;
+    const RcPageEnt* e;
+    if (rc_page_hint_on) {
+        const RcPageEnt* tab = *v.tab;
+        size_t* hint = &rc_page_hint[(base >> LEAF_PAGE_SHIFT) & 7];
+        e = &tab[*hint & (cap - 1)];
+        if (e->base != base) {
+            e = rc_page_find(&v, base);
+            if (!e) return 0;
+            *hint = (size_t)(e - tab);
+        } else if (rc_istats_on) {
+            ist_hint_hits++;
+        }
+    } else {
+        e = rc_page_find(&v, base);
+        if (!e) return 0;
+    }
     size_t slot = (a & LEAF_PAGE_MASK) >> 4;
     return (int)((e->bits[slot >> 6] >> (slot & 63)) & 1);
 }
@@ -1897,6 +1800,8 @@ void rc_page_shutdown(void) {
 static int rc_index_bitmap = 1;
 
 static void __attribute__((constructor(101))) rc_index_mode_init(void) {
+    const char* hint = getenv("PYADAMAS_RC_PAGE_HINT");
+    rc_page_hint_on = hint && !strcmp(hint, "1");
     const char* m = getenv("PYADAMAS_RC_INDEX");
     if (m && m[0] && (m[0] == 'h' || m[0] == '0')) rc_index_bitmap = 0;
     /* Must outlive pa_rc_shutdown, which may trigger rc_index_del. */
@@ -1929,12 +1834,21 @@ void rc_index_selftest(int verbose) {
     uintptr_t synth = (uintptr_t)0x6a6a00000000ull;
     int miss = 0, stale = 0;
     if (rc_index_bitmap) {
+        /* Synthetic addresses have no header for per-M ownership routing. */
         for (int i = 0; i < NSYNTH; ++i)
-            rc_index_put((PyAdamasRc*)(synth + (uintptr_t)i * 16));
+            rc_index_put_ctx((PyAdamasRc*)(synth + (uintptr_t)i * 16));
         for (int i = 0; i < NSYNTH; ++i)
             if (!rc_index_has((PyAdamasRc*)(synth + (uintptr_t)i * 16))) miss++;
-        for (int i = 0; i < NSYNTH; ++i)
-            rc_index_del((PyAdamasRc*)(synth + (uintptr_t)i * 16));
+        /* Probe cleared bits while their neighbors keep each page live. */
+        for (int i = 0; i < NSYNTH; i += 2)
+            rc_index_del_ctx((PyAdamasRc*)(synth + (uintptr_t)i * 16));
+        for (int i = 0; i < NSYNTH; ++i) {
+            int live = rc_index_has((PyAdamasRc*)(synth + (uintptr_t)i * 16));
+            if ((i & 1) && !live) miss++;
+            if (!(i & 1) && live) stale++;
+        }
+        for (int i = 1; i < NSYNTH; i += 2)
+            rc_index_del_ctx((PyAdamasRc*)(synth + (uintptr_t)i * 16));
         for (int i = 0; i < NSYNTH; ++i)
             if (rc_index_has((PyAdamasRc*)(synth + (uintptr_t)i * 16))) stale++;
     }
@@ -2038,7 +1952,6 @@ static void rc_hash_put(PyAdamasRc* h) {
 }
 
 static void rc_index_put_ctx(PyAdamasRc* h) {
-    if (rc_index_off || rc_index_readonly) return;
     if (rc_istats_on) {
         ist_put++;
         uintptr_t pg = (uintptr_t)h >> 12;
@@ -2055,7 +1968,7 @@ static void rc_index_put_ctx(PyAdamasRc* h) {
             /* Non-16-byte-aligned entries must be immortal literals; heap headers would be missed by the bitmap. */
             if (h->rc != PYADAMAS_RC_IMMORTAL) {
                 if (rc_istats_on) ist_put_unaligned_heap++;
-                panic_c("rc_index: 非 16 字节对齐的堆对象进入页位图索引");
+                panic_c("rc_index: heap object without 16-byte alignment entered the page bitmap index");
             }
             rc_hash_put(h);
         }
@@ -2083,7 +1996,6 @@ static void rc_hash_del(PyAdamasRc* h) {
 }
 
 static void rc_index_del_ctx(PyAdamasRc* h) {
-    if (rc_index_off || rc_index_readonly) return;
     if (rc_istats_on) ist_del++;
     if (rc_index_bitmap) {
         if (((uintptr_t)h & 15) == 0) rc_page_del(h);
@@ -2155,88 +2067,6 @@ static int rc_index_has_ctx(PyAdamasRc* h) {
     return r;
 }
 
-/* Register static string literals (immortal, untracked) in the RC index for unknown probes. */
-/* Register fast-path inline-pool tuples in the RC index when the module maintains an index. */
-int64_t pa_tuple_inline_finish(int64_t base) {
-    rc_index_put((PyAdamasRc*)(uintptr_t)base);
-    return base + PYADAMAS_RC_HDR;
-}
-
-void pa_register_literals(void** objs, int64_t n) {
-    for (int64_t i = 0; i < n; ++i) {
-        if (!objs[i]) continue;
-        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)objs[i] - 1;
-        if (rc_index_has(h)) continue;
-        if (rc_index_readonly) rc_index_put_leaf(h);
-        else rc_index_put(h);
-    }
-}
-
-/* Conservative retain for unknown values; no-op for non-heap or immortal values. */
-int64_t pa_rc_inc_unknown(int64_t v) {
-    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
-    if (!v) return 0;
-    /* Reject low integer values before probing the RC index. */
-    if ((uint64_t)v < 65536) return 0;
-    if (rc_stats_on) stat_rc_inc_unknown++;
-    /* Must match pa_rc_dec_unknown via pa_unknown_is_heap (including exact-RC fallback). */
-    if (!pa_unknown_is_heap(v)) return 0;
-    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return 1;
-    if (gc_sweeping) {
-        /* Mask out non-GC DEL_CALLED bit when checking sweep liveness. */
-        if (h->marked & (uint8_t)~PYADAMAS_RC_DEL_CALLED) h->rc++;
-        return 1;
-    }
-    if (h->rc <= 0) return 1;
-    if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
-        __atomic_add_fetch(&h->rc, 1, __ATOMIC_SEQ_CST);
-        return 1;
-    }
-    h->rc++;
-    return 1;
-}
-
-void pa_rc_dec(void* p);
-
-/* Conservative release for unknown values. */
-/* Exact-RC fallback when rc_index is off: require 16-byte alignment, reject < 64KB,
-   accept UNTRACKED leaves directly, and otherwise walk heap_head to avoid misidentifying ints. */
-/* Keep inlined across dec_unknown and pa_unknown_is_heap_slow. */
-static inline __attribute__((always_inline))
-int unknown_is_heap(PyAdamasRc* h) {
-    if (rc_index_has(h)) return 1;
-    if (!rc_index_off) return 0;
-    /* Reject small integers before alignment check (e.g. 336 is 16-byte aligned). */
-    if ((uintptr_t)h < 65536) return 0;
-    if (((uintptr_t)h & 15) != 0) return 0;
-    /* In exact-RC mode, untracked leaves have marked == UNTRACKED (ignoring ITUPLE). */
-    if ((h->marked & (uint8_t)~PYADAMAS_RC_ITUPLE) == PYADAMAS_RC_UNTRACKED) return 1;
-    /* Walk heap_head for tracked objects. */
-    for (PyAdamasRc* p = heap_head; p; p = p->next)
-        if (p == h) return 1;
-    return 0;
-}
-
-/* Out-of-line slow probe shared by pa_unknown_is_heap and dict saw_heap checks. */
-int pa_unknown_is_heap_slow(int64_t v) {
-    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
-    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
-    return unknown_is_heap(h);
-}
-
-void pa_rc_dec_unknown(int64_t v) {
-    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
-    if (!v) return;
-    /* Reject low integer values before probing the RC index. */
-    if ((uint64_t)v < 65536) return;
-    if (rc_stats_on) stat_rc_dec_unknown++;
-    if (!pa_unknown_is_heap(v)) return;
-    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
-    pa_rc_dec((void*)(uintptr_t)v);
-}
-
 void pa_gc_collect(void);
 void pa_gc_shutdown(void);
 void pa_gc_unref_child(void* p);
@@ -2279,7 +2109,7 @@ void rc_link(PyAdamasRc* h) {
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_UNTRACKED;
-        gc_untracked_seen = 1;
+        gc_note_untracked();
         /* Keep index membership when the index is on so unknown probes still recognize it. */
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
             rc_index_put_hot(h);
@@ -2294,7 +2124,7 @@ void rc_link(PyAdamasRc* h) {
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_LEAF;
-        gc_untracked_seen = 1;
+        gc_note_untracked();
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
             rc_index_put_hot(h);
         else if (rc_index_off == 0)
@@ -2454,6 +2284,10 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h = inst_pool_get(size);
 #endif
 #endif
+    if (__builtin_expect(rc_stats_on && kind == PYADAMAS_RC_INSTANCE, 0)) {
+        stat_instances++;
+        stat_instance_bytes += size;
+    }
     const int pooled = h != NULL;
     if (!h) {
         h = (PyAdamasRc*)PA_DBG_MALLOC(alloc_size);
@@ -2468,7 +2302,8 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
     h->rc = 1;
     /* Always record owner M; mark shared cross-M objects with PA_PAD_SHARED_BASE | owner_m
    so final releases from another M still route back to the owning heap. */
-    h->pad = (kind == PYADAMAS_RC_OBJ_CHAN || kind == PYADAMAS_RC_OBJ_VT)
+    h->pad = (kind == PYADAMAS_RC_OBJ_CHAN || kind == PYADAMAS_RC_OBJ_VT ||
+              kind == PYADAMAS_RC_JSONBOOL || kind == PYADAMAS_RC_JSONNULL)
                   ? (uint16_t)(PA_PAD_SHARED_BASE | (uint16_t)(pa_cur_m & 0xF))
                   : (uint16_t)pa_cur_m;
     if (mstat_on < 0) mstat_on = getenv("PYADAMAS_VT_STATS") ? 1 : 0;
@@ -2478,7 +2313,7 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_UNTRACKED;
-        gc_untracked_seen = 1;
+        gc_note_untracked();
         /* Retain index membership when index is active so unknown probes recognize it. */
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
             rc_index_put_hot(h);
@@ -2489,7 +2324,7 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_UNTRACKED;
-        gc_untracked_seen = 1;
+        gc_note_untracked();
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
             rc_index_put_hot(h);
         else if (rc_index_off == 0)
@@ -2499,7 +2334,7 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         h->prev = NULL;
         h->next = NULL;
         h->marked = PYADAMAS_RC_LEAF;
-        gc_untracked_seen = 1;
+        gc_note_untracked();
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
             rc_index_put_hot(h);
     } else {
@@ -2539,223 +2374,13 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
     return p;
 }
 
-void pa_print_cpy_value(int64_t v) {
-    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
-    if (h->kind == PYADAMAS_RC_CPYFLOAT) {
-        double d;
-        memcpy(&d, (void*)(uintptr_t)v, sizeof d);
-        pa_print_f64(d);
-        return;
-    }
-    PyAdamasStr* s = pa_repr_any(v);
-    pa_print_str(s);
-    pa_rc_dec(s);
-}
-/* Recursive print mutex under M>1 so multi-segment prints and nested error output do not interleave. */
-#if defined(_WIN32)
-static CRITICAL_SECTION pa_out_cs;
-static INIT_ONCE pa_out_once = INIT_ONCE_STATIC_INIT;
-static BOOL CALLBACK pa_out_init_cb(PINIT_ONCE once, PVOID param, PVOID* ctx) {
-    (void)once; (void)param; (void)ctx;
-    InitializeCriticalSection(&pa_out_cs);
-    return TRUE;
-}
-#else
-static pthread_mutex_t pa_out_mutex;
-static pthread_once_t pa_out_once = PTHREAD_ONCE_INIT;
-static void pa_out_init(void) {
-    pthread_mutexattr_t a;
-    pthread_mutexattr_init(&a);
-    pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
-    pthread_mutex_init(&pa_out_mutex, &a);
-    pthread_mutexattr_destroy(&a);
-}
-#endif
-void pa_print_lock(void) {
-#if defined(_WIN32)
-    if (pa_mt_concurrent_mode()) { InitOnceExecuteOnce(&pa_out_once, pa_out_init_cb, NULL, NULL); EnterCriticalSection(&pa_out_cs); }
-#else
-    if (pa_mt_concurrent_mode()) { pthread_once(&pa_out_once, pa_out_init); pthread_mutex_lock(&pa_out_mutex); }
-#endif
-}
-void pa_print_unlock(void) {
-#if defined(_WIN32)
-    if (pa_mt_concurrent_mode()) LeaveCriticalSection(&pa_out_cs);
-#else
-    if (pa_mt_concurrent_mode()) pthread_mutex_unlock(&pa_out_mutex);
-#endif
-}
-
-void pa_print_any(int64_t v) {
-    if (pa_nanbox_on) {
-        v = pa_nanbox_print_prep(v);
-        if (!v) return;
-    }
-    if (pa_any_is_none(v)) {
-        fputs("None", stdout);
-        return;
-    }
-    if (pa_unknown_is_heap(v)) {
-        PyAdamasRc* h = (PyAdamasRc*)((uintptr_t)v - (uintptr_t)PYADAMAS_RC_HDR);
-        if (h->kind == PYADAMAS_RC_STR) {
-            pa_print_str((PyAdamasStr*)(uintptr_t)v);
-            return;
-        }
-        if (h->kind == PYADAMAS_RC_OBJ_PATH) {
-            PyAdamasStr* ps = pa_path_str((PyAdamasPath*)(uintptr_t)v);
-            pa_print_str(ps);
-            pa_rc_dec(ps);
-            return;
-        }
-        if (h->kind == PYADAMAS_RC_BIGINT) {
-            PyAdamasStr* s = pa_big_str((PyAdamasBig*)(uintptr_t)v);
-            pa_print_str(s);
-            pa_rc_dec(s);
-            return;
-        }
-        if (h->kind == PYADAMAS_RC_CPYFLOAT || h->kind == PYADAMAS_RC_LIST ||
-            h->kind == PYADAMAS_RC_DICT) {
-            pa_print_cpy_value(v);
-            return;
-        }
-        if (h->kind == PYADAMAS_RC_JSONNULL) {
-            fputs("None", stdout);
-            return;
-        }
-        if (h->kind == PYADAMAS_RC_JSONBOOL) {
-            fputs(*(int64_t*)(uintptr_t)v ? "True" : "False", stdout);
-            return;
-        }
-        if (h->kind == PYADAMAS_RC_ANYINT) {
-            pa_print_i64(*(int64_t*)(uintptr_t)v);
-            return;
-        }
-        if (pa_is_class_obj((void*)(uintptr_t)v)) {
-            PyAdamasStr* s = pa_class_repr((void*)(uintptr_t)v);
-            pa_print_str(s);
-            pa_rc_dec(s);
-            return;
-        }
-        if (pa_lang_gaps_rt && h->kind == PYADAMAS_RC_OBJ_EXCVALUE &&
-            ((PyAdamasExcValue*)(uintptr_t)v)->magic == PYADAMAS_EXCVAL_MAGIC) {
-            PyAdamasStr* s = pa_exc_value_str((PyAdamasExcValue*)(uintptr_t)v);
-            pa_print_str(s);
-            pa_rc_dec(s);
-            return;
-        }
-        if (h->kind == PYADAMAS_RC_INSTANCE) {
-            PyAdamasStr* s = pa_instance_str((void*)(uintptr_t)v, 0);
-            if (!s) s = pa_instance_default_str((void*)(uintptr_t)v);
-            pa_print_str(s);
-            pa_rc_dec(s);
-            return;
-        }
-    }
-    pa_print_i64(v);
-}
-
-
-
 PA_MT_TLS int64_t pa_dyn_boxret;  /* Box float return value when indirect caller expects unknown. */
-
 
 PA_MT_TLS int64_t pa_dyn_argbox;  /* Marks float argument as already boxed for the current indirect call. */
 PA_MT_TLS int64_t pa_dyn_ret_f64;  /* Caller expects raw double bit pattern as return value. */
 
-
-
 /* A string leaf has no GC edges; its dormant links can hold a small value. */
 #define STR_INLINE_MAX PYADAMAS_STR_INLINE_MAX
-
-/* UTF-8 helpers: count non-continuation bytes ((b & 0xC0) != 0x80) so invalid
-   byte sequences stay bounded and non-negative. */
-/* Fast 8-byte ASCII check before falling back to byte-by-byte scanning. */
-int64_t str_count_cp(const char* p, int64_t n) {
-    int64_t k = 0;
-    int64_t i = 0;
-    while (i + 8 <= n) {
-        uint64_t w;
-        memcpy(&w, p + i, sizeof w);
-        if (w & 0x8080808080808080ULL) break;   /* Non-ASCII byte found; fall back to scalar loop. */
-        k += 8;
-        i += 8;
-    }
-    for (; i < n; ++i)
-        if (((unsigned char)p[i] & 0xC0) != 0x80) ++k;
-    return k;
-}
-
-/* Return UTF-8 sequence length for lead byte b; invalid lead bytes count as 1. */
-int str_seq_len(unsigned char b) {
-    if (b < 0x80) return 1;
-    if ((b & 0xE0) == 0xC0) return 2;
-    if ((b & 0xF0) == 0xE0) return 3;
-    if ((b & 0xF8) == 0xF0) return 4;
-    return 1;
-}
-
-/* Lazy codepoint-to-byte index lives in runtime/rt_str.c; str_cp_index_free stays here for release. */
-
-uint32_t str_cp_at(const PyAdamasStr* s, int64_t off, int* plen) {
-    const unsigned char* p = (const unsigned char*)s->data + off;
-    unsigned char b = p[0];
-    int n = str_seq_len(b);
-    int64_t remain = s->len - off;
-    if (n > remain) n = (int)(remain > 0 ? remain : 1);
-    uint32_t cp;
-    switch (n) {
-        case 2: cp = ((uint32_t)(b & 0x1F) << 6) | (uint32_t)(p[1] & 0x3F); break;
-        case 3:
-            cp = ((uint32_t)(b & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) |
-                 (uint32_t)(p[2] & 0x3F);
-            break;
-        case 4:
-            cp = ((uint32_t)(b & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) |
-                 ((uint32_t)(p[2] & 0x3F) << 6) | (uint32_t)(p[3] & 0x3F);
-            break;
-        default: cp = b; n = 1; break;
-    }
-    if (plen) *plen = n;
-    return cp;
-}
-
-/* Step back from byte offset off to the start of the previous codepoint. */
-int64_t str_prev_cp(const PyAdamasStr* s, int64_t off) {
-    if (off <= 0) return 0;
-    int64_t b = off - 1;
-    while (b > 0 && ((unsigned char)s->data[b] & 0xC0) == 0x80) --b;
-    return b;
-}
-
-int str_cp_bytes(uint32_t cp) {
-    if (cp < 0x80) return 1;
-    if (cp < 0x800) return 2;
-    if (cp < 0x10000) return 3;
-    return 4;
-}
-
-int str_cp_encode(uint32_t cp, char* out) {
-    if (cp < 0x80) {
-        out[0] = (char)cp;
-        return 1;
-    }
-    if (cp < 0x800) {
-        out[0] = (char)(0xC0 | (cp >> 6));
-        out[1] = (char)(0x80 | (cp & 0x3F));
-        return 2;
-    }
-    if (cp < 0x10000) {
-        out[0] = (char)(0xE0 | (cp >> 12));
-        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
-        out[2] = (char)(0x80 | (cp & 0x3F));
-        return 3;
-    }
-    out[0] = (char)(0xF0 | (cp >> 18));
-    out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
-    out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
-    out[3] = (char)(0x80 | (cp & 0x3F));
-    return 4;
-}
 
 /* str_alloc_raw initializes pub to -1; callers must call str_seal or str_seal_n. */
 /* On a leaf the two unused links hold either 15 bytes + NUL or the
@@ -2776,7 +2401,7 @@ static inline __attribute__((always_inline)) PyAdamasStr* str_allocate(int64_t l
         h->rc = 1;
         h->pad = (uint16_t)pa_cur_m;
         h->marked = PYADAMAS_STR_SPECIAL | (gc_untracked_leaves ? PYADAMAS_RC_UNTRACKED : PYADAMAS_RC_LEAF);
-        gc_untracked_seen = 1;
+        gc_note_untracked();
         if (__builtin_expect(!rc_index_off, 0)) {
             if (rc_index_readonly) rc_index_put_leaf(h);
             else rc_index_put_hot(h);
@@ -2885,245 +2510,6 @@ void pa_str_iadd_slot(PyAdamasStr** slot, PyAdamasStr* b) {
     *slot = s;
 }
 
-PyAdamasStr* str_seal(PyAdamasStr* s) {
-    s->pub = str_count_cp(s->data, s->len);
-    return s;
-}
-
-PyAdamasStr* str_seal_n(PyAdamasStr* s, int64_t pub) {
-    if (pub < 0 || pub > s->len) panic_c("string seal: bad codepoint count");
-    s->pub = pub;
-    return s;
-}
-
-PyAdamasStr* str_new(const char* p, int64_t len) {
-    PyAdamasStr* s = str_alloc_raw(len);
-    memcpy((char*)s->data, p, (size_t)len);
-    return str_seal(s);
-}
-
-PyAdamasStr* str_new_bytes(const char* p, int64_t len) {
-    PyAdamasStr* s = str_alloc_raw(len);
-    memcpy((char*)s->data, p, (size_t)len);
-    s->pub = len;
-    return s;
-}
-
-PyAdamasStr* str_new_ascii(const char* p, int64_t len) {
-    PyAdamasStr* s = str_alloc_raw(len);
-    memcpy((char*)s->data, p, (size_t)len);
-    s->pub = len;
-    return s;
-}
-
-PyAdamasStr* pa_str_from_cstr(const char* p) {
-    if (!p) p = "";
-    return str_new(p, (int64_t)strlen(p));
-}
-
-PyAdamasStr* pa_str_from_cstr_opt(const char* p) {
-    if (!p) return NULL;
-    return str_new(p, (int64_t)strlen(p));
-}
-
-/* Immortal interned single-byte strings and "True"/"False"/"None", registered in RC index. */
-typedef struct {
-    PyAdamasRc h;
-    PyAdamasStr s;
-    char c[8];
-} PyAdamasStaticStr;
-
-static PyAdamasStaticStr char_tab[256];
-static PyAdamasStaticStr kw_true_s, kw_false_s, kw_none_s;
-static int static_strs_ready;
-
-/* Payload pointers for 256 single-byte entries, initialized by pa_static_strs_init in main prologue. */
-PyAdamasStr* pa_char_tab[256];
-
-/* Lazy immortal intern table for BMP single-codepoint strings (0x80..0xFFFF). */
-static PyAdamasStr* cp_str_cache[0x10000];
-
-/* Lazy immortal intern table for astral codepoints (>= 0x10000).
-   Required by compiler contract: all single-codepoint lookups return immortal strings. */
-typedef struct {
-    uint32_t cp1;  /* codepoint + 1; 0 = empty slot */
-    PyAdamasStr* s;
-} PaAstralStrSlot;
-static PaAstralStrSlot* astral_str_tab;
-static uint32_t astral_str_cap;  /* Power of two. */
-static uint32_t astral_str_cnt;
-
-static uint32_t astral_str_hash(uint32_t cp) {
-    cp ^= cp >> 16;
-    cp *= 0x7feb352du;
-    cp ^= cp >> 15;
-    return cp;
-}
-
-static PyAdamasStr* astral_str_lookup(uint32_t cp) {
-    if (astral_str_cap == 0) return NULL;
-    const uint32_t mask = astral_str_cap - 1;
-    uint32_t i = astral_str_hash(cp) & mask;
-    for (;;) {
-        if (astral_str_tab[i].cp1 == 0) return NULL;
-        if (astral_str_tab[i].cp1 == cp + 1) return astral_str_tab[i].s;
-        i = (i + 1) & mask;
-    }
-}
-
-static void astral_str_rehash(uint32_t ncap) {
-    PaAstralStrSlot* nt = (PaAstralStrSlot*)calloc((size_t)ncap, sizeof *nt);
-    if (!nt) panic_c("out of memory");
-    const uint32_t mask = ncap - 1;
-    for (uint32_t k = 0; k < astral_str_cap; ++k) {
-        if (astral_str_tab[k].cp1 == 0) continue;
-        uint32_t i = astral_str_hash(astral_str_tab[k].cp1 - 1) & mask;
-        while (nt[i].cp1 != 0) i = (i + 1) & mask;
-        nt[i] = astral_str_tab[k];
-    }
-    free(astral_str_tab);
-    astral_str_tab = nt;
-    astral_str_cap = ncap;
-}
-
-static void astral_str_insert(uint32_t cp, PyAdamasStr* s) {
-    if (astral_str_cap == 0) astral_str_rehash(64);
-    else if ((astral_str_cnt + 1) * 4 >= astral_str_cap * 3) astral_str_rehash(astral_str_cap * 2);
-    const uint32_t mask = astral_str_cap - 1;
-    uint32_t i = astral_str_hash(cp) & mask;
-    while (astral_str_tab[i].cp1 != 0) i = (i + 1) & mask;
-    astral_str_tab[i].cp1 = cp + 1;
-    astral_str_tab[i].s = s;
-    ++astral_str_cnt;
-}
-
-/* Lazy immortal decimal-string cache for |v| < PA_INT_STR_CACHE_N (PYADAMAS_STR_INT_CACHE=0 disables). */
-#define PA_INT_STR_CACHE_N 1000
-static PyAdamasStr* int_str_cache[2 * PA_INT_STR_CACHE_N - 1];
-int64_t pa_str_int_cache_limit;
-/* Runtime fast-path toggles initialized once in static_strs_init (0 disables). */
-int pa_rt_join_flat = 1;    /* PYADAMAS_JOIN_FLAT=0 disables single-pass byte join. */
-int pa_rt_list_grow32 = 1;  /* PYADAMAS_LIST_GROW32=0 disables jumping from 8 to 32 slots. */
-/* PYADAMAS_LIST_GROW64=0 disables jumping from 8 to 64 slots. */
-int pa_rt_list_grow64 = 1;
-int pa_rt_dec_imm4 = 1;     /* PYADAMAS_DEC_IMM4=0 disables 4-element immortal fast scan. */
-
-static void static_str_init(PyAdamasStaticStr* e, const char* p, int64_t n, int64_t pub) {
-    e->h.next = NULL;
-    e->h.prev = NULL;
-    e->h.rc = PYADAMAS_RC_IMMORTAL;
-    e->h.size = (uint32_t)sizeof(PyAdamasStr);
-    e->h.kind = (uint8_t)PYADAMAS_RC_STR;
-    e->h.marked = (uint8_t)PYADAMAS_RC_UNTRACKED;
-    e->s.len = n;
-    e->s.pub = pub;
-    memcpy(e->c, p, (size_t)n);
-    e->c[n] = '\0';
-    e->s.data = e->c;
-    /* Static storage is immutable once published; precompute even for malloc-backed entries. */
-    e->s.chash = pa_str_hash_bytes(e->s.data, n);
-    if (!rc_index_off) {
-        /* Register static strings even in readonly mode so unknown probes distinguish str from int. */
-        if (rc_index_readonly) rc_index_put_leaf(&e->h);
-        else rc_index_put(&e->h);
-    }
-}
-
-static void static_strs_init(void) {
-    /* 0x80..0xFF are initialized as slots for deterministic pa_char_str indexing; valid str codepoints use pa_cp_str. */
-    for (int i = 0; i < 256; ++i) {
-        char ch = (char)i;
-        static_str_init(&char_tab[i], &ch, 1, i < 0x80 ? 1 : 0);
-        pa_char_tab[i] = &char_tab[i].s;
-    }
-    static_str_init(&kw_true_s, "True", 4, 4);
-    static_str_init(&kw_false_s, "False", 5, 5);
-    static_str_init(&kw_none_s, "None", 4, 4);
-    {
-        const char* ic = getenv("PYADAMAS_STR_INT_CACHE");
-        pa_str_int_cache_limit =
-            (ic && ic[0] == '0' && ic[1] == '\0') ? 0 : PA_INT_STR_CACHE_N;
-    }
-    {
-        const char* e = getenv("PYADAMAS_JOIN_FLAT");
-        if (e && e[0] == '0' && e[1] == '\0') pa_rt_join_flat = 0;
-        e = getenv("PYADAMAS_LIST_GROW32");
-        if (e && e[0] == '0' && e[1] == '\0') pa_rt_list_grow32 = 0;
-        e = getenv("PYADAMAS_LIST_GROW64");
-        if (e && e[0] == '0' && e[1] == '\0') pa_rt_list_grow64 = 0;
-        e = getenv("PYADAMAS_DEC_IMM4");
-        if (e && e[0] == '0' && e[1] == '\0') pa_rt_dec_imm4 = 0;
-    }
-    {
-        const char* hf = getenv("PYADAMAS_STR_HASH_FUSE");
-        pa_env_str_fused = (hf && hf[0] == '1' && hf[1] == '\0');
-    }
-    /* Must run after pa_disable_unknown_index in the main prologue. */
-    pa_str_fast_mode_init();
-    static_strs_ready = 1;
-}
-
-static void static_strs_ensure(void) {
-    if (!static_strs_ready) static_strs_init();
-}
-
-void pa_static_strs_init(void) { static_strs_ensure(); }
-
-/* Non-ASCII codepoints must go through pa_cp_str. */
-PyAdamasStr* pa_char_str(int64_t c) {
-    static_strs_ensure();
-    return &char_tab[(int)(c & 0xff)].s;
-}
-
-PyAdamasStr* pa_cp_str(uint32_t cp) {
-    if (cp < 0x80) return pa_char_str((int64_t)cp);
-    if (cp < 0x10000) {
-        PyAdamasStr* hit = cp_str_cache[cp];
-        if (hit) return hit;
-    } else {
-        PyAdamasStr* hit = astral_str_lookup(cp);
-        if (hit) return hit;
-    }
-    char buf[4];
-    int n = str_cp_encode(cp, buf);
-    /* Immortal per compiler contract; registered in RC index for unknown probes. */
-    PyAdamasStaticStr* e = (PyAdamasStaticStr*)malloc(sizeof *e);
-    if (!e) panic_c("out of memory");
-    static_str_init(e, buf, n, 1);
-    if (cp < 0x10000) cp_str_cache[cp] = &e->s;
-    else astral_str_insert(cp, &e->s);
-    return &e->s;
-}
-
-PyAdamasStr* pa_str_true(void) {
-    static_strs_ensure();
-    return &kw_true_s.s;
-}
-
-PyAdamasStr* pa_str_false(void) {
-    static_strs_ensure();
-    return &kw_false_s.s;
-}
-
-PyAdamasStr* pa_str_none(void) {
-    static_strs_ensure();
-    return &kw_none_s.s;
-}
-
-/* Returns an immortal string (inc/dec and temp stack skip it). */
-PyAdamasStr* pa_small_int_str(int64_t v) {
-    int64_t slot = v >= 0 ? v : PA_INT_STR_CACHE_N + (-v - 1);
-    PyAdamasStr* hit = int_str_cache[slot];
-    if (__builtin_expect(hit != NULL, 1)) return hit;
-    char buf[24];
-    int64_t n = pa_i64_to_buf(buf, v);
-    PyAdamasStaticStr* e = (PyAdamasStaticStr*)malloc(sizeof *e);
-    if (!e) panic_c("out of memory");
-    static_str_init(e, buf, n, n);
-    int_str_cache[slot] = &e->s;
-    return &e->s;
-}
-
 /* Generational cycle collector:
    - Minor collects young_buf via trial-deletion (old objects act as roots via real rc).
    - Major collects the full heap via mark-sweep.
@@ -3138,108 +2524,9 @@ PyAdamasRc** gc_work;
 size_t gc_work_len;
 /* Work stack, set buffers, and deferred-release queues are reused across cycles. */
 
-
 /* Set ready before init() so a failing module init does not retry infinitely. */
 void pa_import_module(int64_t* ready, void (*init)(void)) {
     if (!ready || !init || *ready) return;
     *ready = 1;
     init();
 }
-
-
-/* Weakref side table (doubly linked list): target is unowned and cleared on target death via pa_weak_hook. */
-typedef struct PaWeakRefObj {
-    int64_t target;              /* Target payload; 0 = cleared. */
-    struct PaWeakRefObj* next;
-    struct PaWeakRefObj* prev;
-    int shared;                  /* 1 = shared plain weakref node; 0 = dedicated entry. */
-} PaWeakRefObj;
-
-static PaWeakRefObj* pa_weakref_head;
-
-/* Deferred release may keep zero-RC nodes alive before their dtor unlinks them. */
-static int pa_weakref_matches(PaWeakRefObj* w, int64_t payload) {
-    return w->target == payload && ((PyAdamasRc*)w - 1)->rc > 0;
-}
-
-static void pa_weakref_dtor(void* p) {
-    PaWeakRefObj* w = (PaWeakRefObj*)p;
-    if (w->prev) w->prev->next = w->next;
-    else pa_weakref_head = w->next;
-    if (w->next) w->next->prev = w->prev;
-}
-
-static void pa_weakref_target_dying(void* payload) {
-    const int64_t pv = (int64_t)(uintptr_t)payload;
-    /* Incremental sweep may resume mutator code before unlinking; never reuse a dying node. */
-    for (PaWeakRefObj* w = pa_weakref_head; w; w = w->next)
-        if (w->target == pv || w == payload) w->target = 0;
-}
-
-void pa_weakref_enable(void) {
-    if (!pa_weak_hook) pa_weak_hook = pa_weakref_target_dying;
-}
-
-int64_t pa_weakref_new(int64_t payload, int64_t shared) {
-    pa_weakref_enable();
-    if (shared && payload) {
-        for (PaWeakRefObj* w = pa_weakref_head; w; w = w->next) {
-            if (w->shared && pa_weakref_matches(w, payload)) {
-                pa_rc_inc(w);
-                gc_write_barrier((int64_t)(uintptr_t)w);
-                return (int64_t)(uintptr_t)w;
-            }
-        }
-    }
-    PaWeakRefObj* w = (PaWeakRefObj*)rc_alloc((int64_t)sizeof(PaWeakRefObj),
-                                              pa_weakref_dtor, NULL,
-                                              PYADAMAS_RC_WEAKREF);
-    w->target = payload;
-    w->shared = shared != 0;
-    w->prev = NULL;
-    w->next = pa_weakref_head;
-    if (pa_weakref_head) pa_weakref_head->prev = w;
-    pa_weakref_head = w;
-    return (int64_t)(uintptr_t)w;
-}
-
-int64_t pa_weakref_get(int64_t refobj) {
-    if (!refobj) return 0;
-    int64_t target = ((PaWeakRefObj*)(uintptr_t)refobj)->target;
-    /* Weak edges are unscanned, so resurrected targets must go through the write barrier. */
-    gc_write_barrier(target);
-    return target;
-}
-
-int64_t pa_weakref_count(int64_t payload) {
-    if (!payload) return 0;  /* 0 is the cleared sentinel. */
-    int64_t count = 0;
-    for (PaWeakRefObj* w = pa_weakref_head; w; w = w->next)
-        if (pa_weakref_matches(w, payload)) ++count;
-    return count;
-}
-
-/* Self-test (PYADAMAS_WEAKREF_SELFTEST=1): verify invalidation on target release. */
-void pa_weakref_selftest(void);
-void pa_weakref_selftest(void) {
-    PyAdamasStr* t = str_alloc_raw(3);
-    int64_t ref = pa_weakref_new((int64_t)(uintptr_t)t, 1);
-    if (pa_weakref_get(ref) == 0) {
-        fprintf(stderr, "[weakref-selftest] FAIL: 目标存活时 ref 为空\n");
-        return;
-    }
-    int64_t ref2 = pa_weakref_new((int64_t)(uintptr_t)t, 0);
-    pa_rc_dec(t);
-    if (pa_weakref_get(ref) != 0 || pa_weakref_get(ref2) != 0) {
-        fprintf(stderr, "[weakref-selftest] FAIL: 目标已释放但 ref 仍非空\n");
-        return;
-    }
-    pa_rc_dec((void*)(uintptr_t)ref);
-    pa_rc_dec((void*)(uintptr_t)ref2);
-    if (pa_weakref_head != NULL) {
-        fprintf(stderr, "[weakref-selftest] FAIL: ref 释放后旁表未清空\n");
-        return;
-    }
-    fprintf(stderr, "[weakref-selftest] PASS\n");
-}
-void pa_weakref_dtor_forward(void* p) { pa_weakref_dtor(p); }

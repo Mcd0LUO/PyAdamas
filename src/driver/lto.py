@@ -92,13 +92,14 @@ def lto_ast_dynamic(node: Node) -> int:
 
 
 def lto_imports_walk(node: Node, out: list[Node]) -> None:
-    h: str = node.head
-    if h.startswith("Import(") or h.startswith("ImportFrom("):
+    category: str = node_class(node)
+    if category == "Import" or category == "ImportFrom" or category == "CImport":
         out.append(node)
-    i: int = 0
-    while i < len(node.kids):
-        lto_imports_walk(node.kids[i], out)
-        i += 1
+    for group in node.groups:
+        for child in group.kids:
+            lto_imports_walk(child, out)
+    for kid in node.kids:
+        lto_imports_walk(kid, out)
 
 
 def lto_import_from_name(node: Node) -> str:
@@ -144,18 +145,16 @@ def lto_entry_source_module(src: str) -> str:
         return ""
     all_imps: list[Node] = []
     lto_imports_walk(mod, all_imps)
-    top_imps: list[Node] = []
+    if len(all_imps) != 1:
+        return ""
     i: int = 0
     while i < len(mod.kids):
-        h: str = mod.kids[i].head
-        if h.startswith("Import(") or h.startswith("ImportFrom("):
-            top_imps.append(mod.kids[i])
+        if node_class(mod.kids[i]) == "ImportFrom":
+            break
         i += 1
-    if len(all_imps) != 1 or len(top_imps) != 1:
+    if i == len(mod.kids):
         return ""
-    n: Node = top_imps[0]
-    if not n.head.startswith("ImportFrom("):
-        return ""
+    n: Node = mod.kids[i]
     if len(n.labels) == 0 or len(n.labels) != len(n.imp_names):
         return ""
     j: int = 0

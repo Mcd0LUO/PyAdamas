@@ -35,7 +35,8 @@ MOD_SPECIAL: list[str] = [
 # Table row formats (generated from stdlib/sigs/*.pysig):
 #   MOD_CONSTS: mod|member|type|encoded (i=int, f=float, b=bool 0/1, s=str)
 #   MOD_FUNCS:  mod|member|rt_sym|param_types|ret_type|defaults
-#   Empty encoded value means None/no default.
+#   Empty encoded value means None/no default. A trailing @symbol selects
+#   a shorter runtime signature when the final argument is omitted.
 MOD_CONSTS: list[str] = [
     "math|pi|float|f3.141592653589793",
     "math|e|float|f2.718281828459045",
@@ -103,7 +104,7 @@ MOD_FUNCS: list[str] = [
     "math|sin|pa_math_sin|float|float|",
     "math|cos|pa_math_cos|float|float|",
     "math|tan|pa_math_tan|float|float|",
-    "math|log|pa_math_log_base|float,float|float|,f0.0",
+    "math|log|pa_math_log_explicit|float,float|float|,@pa_math_log",
     "math|log2|pa_math_log2|float|float|",
     "math|log10|pa_math_log10|float|float|",
     "math|exp|pa_math_exp|float|float|",
@@ -225,10 +226,9 @@ MOD_FUNCS: list[str] = [
     "time|monotonic_ns|pa_time_monotonic_ns||int|",
     "time|perf_counter_ns|pa_time_perf_counter_ns||int|",
     "time|process_time|pa_time_process_time||float|",
-    # time.struct_time functions return a 9-int list. The secs default sentinel
-    # -1e300 means current time (matching runtime/rt_time.c).
-    "time|localtime|pa_time_localtime|float|struct_time|f-1e300",
-    "time|gmtime|pa_time_gmtime|float|struct_time|f-1e300",
+    # time.struct_time functions return a 9-int list.
+    "time|localtime|pa_time_localtime_at|float|struct_time|@pa_time_localtime_now",
+    "time|gmtime|pa_time_gmtime_at|float|struct_time|@pa_time_gmtime_now",
     "time|strptime|pa_time_strptime|str,str|struct_time|,",
     # strftime/mktime manually pack the 9-element sequence in mod_call_special.
     "time|strftime|pa_time_strftime|str|str|",
@@ -240,7 +240,7 @@ MOD_FUNCS: list[str] = [
     "random|randint|pa_random_grandint|int,int|int|,",
     "random|uniform|pa_random_guniform|float,float|float|,",
     "random|shuffle|pa_random_gshuffle|list[object]|None|",
-    "random|seed|pa_random_gseed|int|None|i-9223372036854775808",
+    "random|seed|pa_random_gseed_i64|int|None|@pa_random_gseed_auto",
     "random|normalvariate|pa_random_gnormalvariate|float,float|float|f0.0,f1.0",
     "random|gammavariate|pa_random_ggammavariate|float,float|float|,",
     "random|betavariate|pa_random_gbetavariate|float,float|float|,",
@@ -336,7 +336,7 @@ def mod_const_row(options: LowerOptions, mod: str, member: str) -> str:
     # (including module aliases); mod_const_emit emits the runtime snapshot.
     if mod == "os" and member == "environ":
         return "os|environ|dict[str, str]|env"
-    if options.win64 == 1:
+    if options.target.os_name == "windows":
         if mod == "os":
             if member == "name":
                 return "os|name|str|snt"
@@ -510,7 +510,7 @@ def mod_const_emit(m: IrMod, f: IrFn, mod: str, member: str) -> int:
         return envv
     row: str = mod_const_row(m.options, mod, member)
     if row == "":
-        unsup("import " + mod + " member " + member + " (模块成员表未建模)")
+        unsup("import " + mod + " member " + member + " (module member table not modeled)")
     ps: list[str] = mod_row_parts(row)
     return mod_default_emit(m, f, mod_ty_of(ps[2]), ps[3])
 
@@ -688,33 +688,6 @@ def mod_scan_imports(imports_ctx: PyImportContext, stmts: list[Node]) -> None:
         i += 1
 
 
-def gen_dunder_unary_vreg(m: IrMod, f: IrFn, v: int, oty: str, name: str) -> int:
-    # Unary dunder call on an already-evaluated operand (-1 = no match).
-    ci: int = cls_find(m.imports, oty)
-    if ci >= 0 and m.imports.registry.items[ci].is_exc == 0:
-        mi: int = cls_lk_find(m.imports.registry.items[ci], name)
-        if mi < 0 or not dunder_lk_sig_ok(m.imports, m.imports.registry.items[ci], mi, 0):
-            return -1
-        ret: str = m.imports.registry.items[ci].lk_rets[mi]
-        if ret == "":
-            ret = "unknown"
-        res: int = e_vcall(m, f, m.imports.registry.items[ci].lk_slots[mi], ret, [v])
-        rc_method_result(m, f, res, ret)
-        return res
-    pci: int = pymodcls_by_ty(m.imports, oty)
-    if pci >= 0:
-        row: int = pymodcls_method_row(m.imports, pci, name)
-        if row < 0 or m.imports.methods[row].kind != 0 or len(m.imports.methods[row].signature.params) != 0:
-            return -1
-        ret2: str = m.imports.methods[row].signature.ret
-        if ret2 == "":
-            return -1
-        res2: int = e_vcall(m, f, m.imports.methods[row].slot, ret2, [v])
-        rc_method_result(m, f, res2, ret2)
-        return res2
-    return -1
-
-
 def mod_coerce_raw(m: IrMod, f: IrFn, av: int, aty: str, want: str) -> int:
     # Coerce evaluated arg to signature type (int->float converts; bool is int
     # subtype; mismatch fails closed).
@@ -734,15 +707,14 @@ def mod_coerce_raw(m: IrMod, f: IrFn, av: int, aty: str, want: str) -> int:
             return builder_def(m, f, IR_FLOAT, rec_unary("convert", av))
         if aty == "unknown" or aty == "object" or aty == "Any" or aty == "" or ty_union_domain(aty) == 1:
             return e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [av])
-        if dunder_unary_ret(m.imports, "__float__", aty) == IR_FLOAT:
-            fv: int = gen_dunder_unary_vreg(m, f, av, aty, "__float__")
-            if fv >= 0:
-                return fv
+        float_method: UnaryTarget = unary_target(m.imports, "__float__", aty)
+        if float_method.result == IR_FLOAT:
+            return emit_unary_value(m, f, av, float_method)
     if want == IR_INT and aty == IR_BOOL:
         return av
     if want == "list[object]" and aty == "list[unknown]":
         return av
-    unsup("native 调用实参类型 " + aty + " -> " + want)
+    unsup("native call argument type " + aty + " -> " + want)
     return -1
 
 
@@ -756,7 +728,7 @@ def mod_join_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # os.path.join(*parts): pack args into a new heap list (push result str).
     args: list[Node] = maybe_grp(n, "args:")
     if not args:
-        unsup("os.path.join 需要至少 1 个实参")
+        unsup("os.path.join needs at least 1 argument")
     lv: int = -1
     i: int = 0
     while i < len(args):
@@ -795,13 +767,18 @@ def mod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int
         return sp
     row: str = mod_fn_row(mod, member)
     if row == "":
-        unsup("import " + mod + " member " + member + " (模块成员表未建模)")
+        unsup("import " + mod + " member " + member + " (module member table not modeled)")
     ps: list[str] = mod_row_parts(row)
-    sym: str = ps[2]
     ret: str = mod_ty_of(ps[4])
     # Generic call-site argument binding (keywords, defaults, two-pass coerce).
-    argv: list[int] = mod_bind_args(m, f, env, n, mod, member)
-    v: int = e_call_rt(m, f, sym, ret, argv)
+    argv: list[int] = mod_bind_args(m, f, env, n, mod, member, ps)
+    # The canonical seed ABI is equivalent for a nonnegative signed literal.
+    # Expressions and variables must retain the full signed range.
+    if m.policy.canonical_serialization and ps[2] == "pa_random_gseed_i64":
+        literals: list[Node] = maybe_grp(n, "args:")
+        if literals and literals[0].kind == "LEAF" and is_const_int_node(literals[0]) == 1:
+            ps[2] = "pa_random_gseed"
+    v: int = e_call_rt(m, f, ps[2], ret, argv)
     if ret != IR_NONE:
         if is_heap(m.imports, ret) == 1:
             rc_temp_push_borrowed(m, f, v)
@@ -960,7 +937,7 @@ def coll_dict_new(m: IrMod, f: IrFn, ty: str) -> int:
     kt: str = m.semantic.types.dict_key(ty)
     vt: str = m.semantic.types.dict_value(ty)
     if kt == "" or vt == "":
-        unsup("collections 容器类型 " + ty)
+        unsup("collections container type " + ty)
     kk: int = e_const_int(m, f, key_kind_of(kt))
     ko: int = e_const_int(m, f, own_kind_of(m.imports, kt))
     vo: int = e_const_int(m, f, own_kind_of(m.imports, vt))
@@ -972,12 +949,12 @@ def coll_dict_new(m: IrMod, f: IrFn, ty: str) -> int:
     return d
 def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     if call_has_keywords(n) == 1:
-        unsup("collections." + member + "() 不收关键字实参")
+        unsup("collections." + member + "() takes no keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
     ret: str = coll_ret_ty(m, env, n, member)
     if member == "Counter":
         if len(args) != 1:
-            unsup("collections.Counter() 实参数")
+            unsup("collections.Counter() argument count")
         ex1: str = coll_expect_off(m)
         at: str = expr_type(m, env, args[0])
         av: int = gen_expr(m, f, env, args[0])
@@ -999,7 +976,7 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         return v
     if member == "defaultdict":
         if len(args) > 2:
-            unsup("collections.defaultdict() 实参过多")
+            unsup("collections.defaultdict() too many arguments")
         code: int = 0
         if args:
             if coll_is_none_arg(args[0]):
@@ -1008,7 +985,7 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
             else:
                 fnm: str = coll_name_arg(args[0])
                 if fnm == "":
-                    unsup("collections.defaultdict() 工厂实参")
+                    unsup("collections.defaultdict() factory argument")
                 code = coll_factory_code(fnm)
         d2: int = coll_dict_new(m, f, ret)
         if code > 0:
@@ -1019,7 +996,7 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
             e_call_rt_void(m, f, "pa_dict_update", [d2, init])
         return d2
     if len(args) > 1:
-        unsup("collections.OrderedDict() 实参过多")
+        unsup("collections.OrderedDict() too many arguments")
     if not args:
         return coll_dict_new(m, f, ret)
     exo2: str = coll_expect_off(m)
@@ -1033,11 +1010,11 @@ def coll_gen(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         return cp
     m.expect = exo2
     if ty_is_list_ty(at2) != 1:
-        unsup("collections.OrderedDict() 实参类型 " + at2)
+        unsup("collections.OrderedDict() argument type " + at2)
     kt3: str = m.semantic.types.dict_key(ret)
     vt3: str = m.semantic.types.dict_value(ret)
     if kt3 == "" or vt3 == "":
-        unsup("collections.OrderedDict() 结果类型 " + ret)
+        unsup("collections.OrderedDict() result type " + ret)
     exo3: str = coll_expect_off(m)
     xs: int = gen_expr(m, f, env, args[0])
     m.expect = exo3

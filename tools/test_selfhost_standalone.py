@@ -208,5 +208,81 @@ class IndependentTest(unittest.TestCase):
             self.assertTrue(gate.matrix.expected_stdout(str(gate.CORPUS / name)), name)
 
 
+    def test_bundle_runtime_retry_preserves_first_result_and_members(self):
+        srcs = []
+        for name in ("one.py", "two.py"):
+            src = self.root / name
+            src.write_text("print(1)\n")
+            srcs.append(src)
+        package = self.root / "pkg"
+        package.mkdir()
+        (package / "bin").mkdir()
+        for driver in ("pyadamas", "pyadamas-selfhost"):
+            path = package / "bin" / driver
+            path.write_text("#!/bin/sh\n")
+            path.chmod(0o700)
+        members = [(src, {}, []) for src in srcs]
+
+        def build(argv, timeout, cwd, env, stdout_path=None):
+            Path(argv[argv.index("-o") + 1]).write_text("")
+            return 0, b"", "", 1, False
+
+        def run_prog(binary, cwd, env, timeout, cap_mb=16, *, merge_stderr=False):
+            return 0, b"bad\n", "", 1, False, False
+
+        retried = []
+
+        def retry(src, opt, pkg, env, ref, timing_cpu=None, pool=None):
+            retried.append(src.name)
+            return dict(file=src.name, opt=opt, flags=[],
+                        native=dict(state="ok", rc=0, detail=""),
+                        standalone=dict(state="ok", rc=0, detail=""))
+
+        with patch.object(gate.matrix, "run_cmd", side_effect=build), \
+                patch.object(gate.matrix, "run_prog", side_effect=run_prog), \
+                patch.object(gate.matrix, "expected_stdout", return_value="1\n"), \
+                patch.object(gate, "check_case", side_effect=retry):
+            rows = gate.run_bundle((0, members), 2, package, {}, None, None)
+        self.assertEqual(retried, ["one.py", "two.py"])
+        for src in srcs:
+            row = rows[src]
+            self.assertEqual(row["file"], src.name)
+            self.assertEqual(row["bundle"], "b0")
+            self.assertEqual(row["native"]["state"], "ok")
+            evidence = row["bundle_evidence"]
+            self.assertEqual(evidence["kind"], "runtime_retry")
+            self.assertEqual(evidence["entry"], "main.py")
+            self.assertEqual(evidence["members"], ["one.py", "two.py"])
+            self.assertIn("PA_BUNDLE_CASE", evidence["entry_source"])
+            self.assertEqual(evidence["classification"], "isolated_pass")
+            self.assertEqual(evidence["first"]["native"]["state"], "mismatch")
+            self.assertEqual(evidence["retry"]["native"]["state"], "ok")
+
+    def test_bundle_compile_fallback_preserves_evidence(self):
+        src = self.root / "one.py"
+        src.write_text("print(1)\n")
+        other = self.root / "two.py"
+        other.write_text("print(2)\n")
+        package = self.root / "pkg"
+        package.mkdir()
+
+        def fail(argv, timeout, cwd, env, stdout_path=None):
+            return 1, b"", "compile boom", 1, False
+
+        with patch.object(gate.matrix, "run_cmd", side_effect=fail):
+            result = gate.run_bundle((0, [(src, {}, []), (other, {}, [])]), 2, package, {}, None, None)
+        self.assertEqual(result[0], "fallback")
+        self.assertEqual(result[1], [src, other])
+        evidence = result[2]
+        self.assertEqual(evidence["kind"], "compile_fallback")
+        self.assertEqual(evidence["bundle"], "b0")
+        self.assertEqual(evidence["entry"], "main.py")
+        self.assertEqual(evidence["members"], ["one.py", "two.py"])
+        self.assertEqual(evidence["lane"], "native")
+        self.assertEqual(evidence["rc"], 1)
+        self.assertIn("compile boom", evidence["error"])
+        self.assertIn("PA_BUNDLE_CASE", evidence["entry_source"])
+
+
 if __name__ == "__main__":
     unittest.main()

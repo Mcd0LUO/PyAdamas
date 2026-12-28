@@ -102,7 +102,7 @@ def vec_emit_a(st: EmitState, f: Func, cond_bi: int, jm: str, am: str, n_op: str
     emit2(st, "movlhps", "%xmm0", "%xmm0")
     emit2(st, "movq", am, "%xmm7")
     # AVX-512 8-lane (runtime pa_cpu_avx512 dispatch; fallback to 4e).
-    emit(st, "\t# VECT AVX512 8-lane: int map/reduction, 运行时派发 pa_cpu_avx512")
+    emit(st, "\t# VECT AVX512 8-lane: int map/reduction, runtime dispatch pa_cpu_avx512")
     emit2(st, "cmpl", "$0", "pa_cpu_avx512(%rip)")
     emit1(st, "je", l4e)
     emit2(st, "leaq", "7(" + jm + ")", "%rax")
@@ -126,7 +126,7 @@ def vec_emit_a(st: EmitState, f: Func, cond_bi: int, jm: str, am: str, n_op: str
     emit1(st, "jmp", exit512)
     # AVX2 4-lane (unroll4 reduction; fallback to SSE2 2-lane).
     emit(st, l4e + ":")
-    emit(st, "\t# VECT AVX2 4-lane: int map/reduction, 运行时派发 pa_cpu_avx2")
+    emit(st, "\t# VECT AVX2 4-lane: int map/reduction, runtime dispatch pa_cpu_avx2")
     emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
     emit1(st, "je", vec)
     emit2(st, "leaq", "3(" + jm + ")", "%rax")
@@ -187,7 +187,7 @@ def vec_emit_a(st: EmitState, f: Func, cond_bi: int, jm: str, am: str, n_op: str
 # Template C: induction variable materialization + power-of-two shift division + int reduction.
 # While body has 9 insts; cond has 3 insts (load j / cmp.lt j, n / branch).
 #   load.slot(acc) / load.slot(j) / bin.floordiv(j, 2^m) / bin.add(acc, div) /
-#   store.slot(acc) / load.slot(j) / bin.add(j,1) / store.slot(j) / jump(cond)，
+#   store.slot(acc) / load.slot(j) / bin.add(j,1) / store.slot(j) / jump(cond),
 # No AVX-512 path when j is materialized; dispatch AVX2 directly and fall back to SSE2.
 
 def vec_c_func_gate_ok_core(m: Module, f: Func) -> bool:
@@ -352,7 +352,7 @@ def vec_c_emit(st: EmitState, f: Func, cond_bi: int, jm: str, am: str, n_op: str
     emit1(st, "js", tail)
     emit2(st, "movq", am, "%xmm7")
     # AVX2 4-lane (no AVX-512 segment when induction var j is materialized).
-    emit(st, "\t# VECT AVX2 4-lane: int map/reduction, 运行时派发 pa_cpu_avx2")
+    emit(st, "\t# VECT AVX2 4-lane: int map/reduction, runtime dispatch pa_cpu_avx2")
     emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
     emit1(st, "je", vec)
     emit2(st, "leaq", "3(" + jm + ")", "%rax")
@@ -414,8 +414,8 @@ def vec_c_emit(st: EmitState, f: Func, cond_bi: int, jm: str, am: str, n_op: str
 # Template B: in-place list map (kind/len/affine/alias guards + int multiply).
 # While body has 9 insts; cond has 3 insts. Two distinct list keys require an alias guard.
 #   load.slot(j) / index.get(A[j]) / bin.mul(load, inv) / load.slot(j) /
-#   index.set(B[j] = mul) / load.slot(j) / bin.add(j,1) / store.slot(j) / jump(cond)，
-#   SEQ1=xmm0 / SEQ2=xmm1（has_int_mul）、inv=xmm2（take()）、Load/Mul dst=xmm3、
+#   index.set(B[j] = mul) / load.slot(j) / bin.add(j,1) / store.slot(j) / jump(cond),
+#   SEQ1=xmm0 / SEQ2=xmm1 (has_int_mul), inv=xmm2 (take()), Load/Mul dst=xmm3,
 
 def vec_key_less(a: int, b: int) -> bool:
     # Byte-order comparison for list keys ("v" + decimal vreg).
@@ -629,7 +629,7 @@ def vec_b_emit(st: EmitState, f: Func, cond_bi: int, jm: str, n_op: str,
     emit2(st, "movq", "%rax", "%xmm2")
     emit2(st, "movlhps", "%xmm2", "%xmm2")
     # AVX-512 8-lane (runtime pa_cpu_avx512 dispatch; fallback to 4e).
-    emit(st, "\t# VECT AVX512 8-lane: int map/reduction, 运行时派发 pa_cpu_avx512")
+    emit(st, "\t# VECT AVX512 8-lane: int map/reduction, runtime dispatch pa_cpu_avx512")
     emit2(st, "cmpl", "$0", "pa_cpu_avx512(%rip)")
     emit1(st, "je", a4e)
     emit2(st, "leaq", "7(" + jm + ")", "%rax")
@@ -657,7 +657,7 @@ def vec_b_emit(st: EmitState, f: Func, cond_bi: int, jm: str, n_op: str,
     emit1(st, "jmp", exit512)
     # AVX2 4-lane (fallback to SSE2 2-lane).
     emit(st, a4e + ":")
-    emit(st, "\t# VECT AVX2 4-lane: int map/reduction, 运行时派发 pa_cpu_avx2")
+    emit(st, "\t# VECT AVX2 4-lane: int map/reduction, runtime dispatch pa_cpu_avx2")
     emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
     emit1(st, "je", vec)
     emit2(st, "leaq", "3(" + jm + ")", "%rax")
@@ -711,9 +711,9 @@ def vec_b_emit(st: EmitState, f: Func, cond_bi: int, jm: str, n_op: str,
 #   load.slot j / index.get A[j] / store.slot(t1=j) / store.slot(t2=val) /
 #   load.slot acc / load.slot t1 / load.slot t2 / bin.mul(t1,t2) /
 #   bin.add(acc,mul) / store.slot(acc) / load.slot j / bin.add(j,1) /
-#   store.slot(j) / jump(cond)。
+#   store.slot(j) / jump(cond).
 # No AVX-512 segment when j is materialized (4e label index is still consumed).
-#   SEQ1=xmm0 / SEQ2=xmm1 / IACC=xmm7（take(kXmm7)）/ HSCR=xmm2（take()）/
+#   SEQ1=xmm0 / SEQ2=xmm1 / IACC=xmm7 (take(kXmm7)) / HSCR=xmm2 (take()) /
 
 def vec_d_slot_scan(f: Func, slot: int, bi: int, cond_bi: int) -> list[int]:
     # [stores_in_loop, loads_in_loop, loads_outside_loop, store_pos, first_load_pos]
@@ -942,7 +942,7 @@ def vec_d_emit(st: EmitState, f: Func, cond_bi: int, jm: str, am: str, n_op: str
     # Load current reduction acc into low lane (zero high lane).
     emit2(st, "movq", am, "%xmm7")
     # AVX2 4-lane (no AVX-512 segment when j is materialized).
-    emit(st, "\t# VECT AVX2 4-lane: int map/reduction, 运行时派发 pa_cpu_avx2")
+    emit(st, "\t# VECT AVX2 4-lane: int map/reduction, runtime dispatch pa_cpu_avx2")
     emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
     emit1(st, "je", vec)
     emit2(st, "leaq", "3(" + jm + ")", "%rax")

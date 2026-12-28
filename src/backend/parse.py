@@ -366,101 +366,6 @@ def parse_params(txt: str) -> list[Param]:
     return res
 
 
-# Target-specific condition suffixes. Negation and operand reflection
-# are different operations. FP unordered handling stays in the FP emitter.
-class X64Condition:
-    def __init__(self, kind: str, signed: str, unsigned: str, negated: str, negated_u: str) -> None:
-        self.kind: str = kind
-        self.signed: str = signed
-        self.unsigned: str = unsigned
-        self.negated: str = negated
-        self.negated_u: str = negated_u
-
-
-X64_INT_CONDITIONS: list[X64Condition] = [
-    X64Condition("lt", "l",  "b",  "ge", "ae"),
-    X64Condition("le", "le", "be", "g",  "a"),
-    X64Condition("gt", "g",  "a",  "le", "be"),
-    X64Condition("ge", "ge", "ae", "l",  "b"),
-    X64Condition("eq", "e",  "e",  "ne", "ne"),
-    X64Condition("ne", "ne", "ne", "e",  "e"),
-]
-
-
-# Materialize instruction tables once for this target layer.
-# knows x86 suffixes; descriptor order does not have to match relation IDs.
-CMP_NAMES: list[str] = []
-CMP_JCC: list[str] = []
-CMP_INV: list[str] = []
-CMP_SETCC: list[str] = []
-CMP_SETCC_U: list[str] = []
-CMP_JCC_U: list[str] = []
-CMP_INV_U: list[str] = []
-
-
-def init_x64_conditions() -> None:
-    for rel in RELATIONS:
-        CMP_NAMES.append(rel.kind)
-        for cc in X64_INT_CONDITIONS:
-            if rel.kind == cc.kind:
-                CMP_JCC.append("j" + cc.signed)
-                CMP_INV.append("j" + cc.negated)
-                CMP_SETCC.append("set" + cc.signed)
-                CMP_SETCC_U.append("set" + cc.unsigned)
-                CMP_JCC_U.append("j" + cc.unsigned)
-                CMP_INV_U.append("j" + cc.negated_u)
-        if len(CMP_JCC) != len(CMP_NAMES):
-            raise ValueError("missing or duplicate x86 condition: " + rel.kind)
-
-
-init_x64_conditions()
-
-
-
-def cmp_kind(op: str) -> int:
-    return relation_ir(op)
-
-
-def bin_kind(op: str) -> int:
-    if op == "bin.add":
-        return BIN_ADD
-    if op == "bin.sub":
-        return BIN_SUB
-    if op == "bin.mul":
-        return BIN_MUL
-    if op == "bin.div":
-        return BIN_DIV
-    if op == "bin.floordiv":
-        return BIN_FLOORDIV
-    if op == "bin.mod":
-        return BIN_MOD
-    if op == "bin.pow":
-        return BIN_POW
-    if op == "bin.and":
-        return BIN_BITAND
-    if op == "bin.or":
-        return BIN_BITOR
-    if op == "bin.xor":
-        return BIN_BITXOR
-    if op == "bin.shl":
-        return BIN_SHL
-    if op == "bin.shr":
-        return BIN_SHR
-    return -1
-
-
-def un_kind(op: str) -> int:
-    if op == "un.neg":
-        return UN_NEG
-    if op == "un.pos":
-        return UN_POS
-    if op == "un.bitnot":
-        return UN_BITNOT
-    if op == "un.not":
-        return UN_NOT
-    return -1
-
-
 def parse_inst(raw: str, typ: str, line: int) -> Inst:
     s: str = raw
     while s != "" and (s[0] == " " or s[0] == "\t"):
@@ -568,7 +473,7 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         sidx = int(strip_comma(toks[2])[1:])
         uses.append(parse_vreg(toks[3]))
     elif op == "gen.await" or op == "gen.yield":
-        # 'gen.await %v, state=K' / 'gen.yield %v, state=K'。
+        # 'gen.await %v, state=K' / 'gen.yield %v, state=K'.
         uses.append(parse_vreg(strip_comma(toks[1])))
         st2: str = toks[2]
         eq2g: int = find_sub(st2, "=")
@@ -1070,44 +975,3 @@ def parse_ir(path: str) -> Module:
     m.cls_nfields = cls_nfields
     m.cls_vtables = cls_vtables
     return m
-# Introsort matching libstdc++ std::sort element ordering.
-SORT_THRESHOLD: int = 16
-
-
-def srt_cmp(s: list[int], e: list[int], a: int, b: int) -> bool:
-    if s[a] != s[b]:
-        return s[a] < s[b]
-    return e[a] < e[b]
-
-
-def srt_swap(idx: list[int], i: int, j: int) -> None:
-    t: int = idx[i]
-    idx[i] = idx[j]
-    idx[j] = t
-
-
-def srt_unguarded_linear_insert(idx: list[int], s: list[int], e: list[int], last: int) -> None:
-    value: int = idx[last]
-    nxt: int = last - 1
-    while srt_cmp(s, e, value, idx[nxt]):
-        idx[last] = idx[nxt]
-        last = nxt
-        nxt -= 1
-    idx[last] = value
-
-
-def srt_insertion_sort(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
-    if first == last:
-        return
-    i: int = first + 1
-    while i != last:
-        if srt_cmp(s, e, idx[i], idx[first]):
-            value: int = idx[i]
-            j: int = i
-            while j > first:
-                idx[j] = idx[j - 1]
-                j -= 1
-            idx[first] = value
-        else:
-            srt_unguarded_linear_insert(idx, s, e, i)
-        i += 1

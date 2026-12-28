@@ -18,7 +18,7 @@ def gen_index_set_o2_fp_win64(st: EmitState, f: Func, ins: Inst, hk: int, done: 
     emit2(st, "movsd", src_mop(f, st, ins.uses[2]), "%xmm0")
     emit2(st, "movq", "%xmm0", "%r8")
     emit2(st, "movq", "$" + str(hk), "%r9")
-    emit1(st, "call", "pa_list_set")
+    emit_machine_call(st, "pa_list_set")
     emit1(st, "jmp", done)
     emit(st, done + ":")
 
@@ -44,7 +44,7 @@ def gen_index_set_o2_win64(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "js", neg)
     emit1(st, "xorl", "%r8d, %r8d")
     emit2(st, "movq", "$" + str(hk), "%r9")
-    emit1(st, "call", "pa_list_set")
+    emit_machine_call(st, "pa_list_set")
     emit(st, "\tud2")
     emit(st, neg + ":")
     emit2(st, "addq", "%rax", "%rdx")
@@ -53,7 +53,7 @@ def gen_index_set_o2_win64(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", "%rax", "%rdx")
     emit1(st, "xorl", "%r8d, %r8d")
     emit2(st, "movq", "$" + str(hk), "%r9")
-    emit1(st, "call", "pa_list_set")
+    emit_machine_call(st, "pa_list_set")
     emit(st, "\tud2")
     emit(st, fast + ":")
     if is_fp_ty(f.vtypes[ins.uses[2]]) == 1:
@@ -107,16 +107,16 @@ def gen_index_set_o2_win64(st: EmitState, f: Func, ins: Inst) -> None:
     emit(st, slow + ":")
     emit2(st, "movq", src_mop(f, st, ins.uses[2]), "%r8")
     emit2(st, "movq", "$" + str(hk), "%r9")
-    emit1(st, "call", "pa_list_set")
+    emit_machine_call(st, "pa_list_set")
     emit1(st, "jmp", done)
     emit(st, decunk + ":")
     emit2(st, "movq", "%r11", "%rcx")
-    emit1(st, "call", "pa_rc_dec_unknown")
+    emit_machine_call(st, "pa_rc_dec_unknown")
     emit1(st, "jmp", done)
     if hk == 1:
         emit(st, decheap + ":")
         emit2(st, "movq", "%r11", "%rcx")
-        emit1(st, "call", "pa_rc_dec")
+        emit_machine_call(st, "pa_rc_dec")
     emit(st, done + ":")
 
 
@@ -184,9 +184,9 @@ def o2_fuse_reads(st: EmitState, f: Func, b: Block, i: int) -> int:
     emit1(st, "jmp", done)
     emit(st, slow + ":")
     # Slow path equivalent: s[i] -> ord(...).
-    emit1(st, "call", "pa_str_char_at")
+    emit_machine_call(st, "pa_str_char_at")
     emit2(st, "movq", "%rax", abi_arg_i(st, 0))
-    emit1(st, "call", "pa_ord")
+    emit_machine_call(st, "pa_ord")
     emit(st, done + ":")
     move_to(st, dst_mop(f, st, call.dst), "%rax")
     return 1
@@ -288,7 +288,7 @@ def fp_try_window(st: EmitState, m: Module, f: Func, b: Block, start: int, done:
             offset[v] = 0
             continue
         if x.op == "bin.add" and x.typ == "int":
-            if f.cdef_val[c] < 0 or f.cdef_val[c] > 1048576 or f.def_count[a] != 1 or f.vtypes[a] != "int":
+            if f.cdef_val[c] < 0 or f.cdef_val[c] > 1048576 or f.def_count[a] != 1 or f.def_count[c] != 1 or f.vtypes[a] != "int":
                 return start
             if scaled >= 0:
                 if a != scaled:

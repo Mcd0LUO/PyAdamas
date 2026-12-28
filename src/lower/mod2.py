@@ -296,8 +296,6 @@ def setup_globals(m: IrMod, body: list[Node]) -> Env:
     infer_module_globals(m, body, env)
     # Refine empty list global holes from use-site evidence.
     refine_empty_globals(m, env, body)
-    if m.options.level >= 2:
-        refine_receiver_lists(m, env, body)
     # Recheck whether module-level loop targets must revert to dynamic after refinement.
     for_fix_after_refine(m, body, env)
     # except-as bindings live in handler sub-scope, so module global slot stays unknown.
@@ -654,7 +652,7 @@ def cov_const_truthy(n: Node) -> bool:
     if not h.startswith('Constant('):
         return False
     inner: str = const_inner(h)
-    if inner == 'True':
+    if inner == 'True' or inner == 'Ellipsis':
         return True
     if inner == 'False' or inner == 'None' or len(inner) == 0:
         return False
@@ -663,123 +661,18 @@ def cov_const_truthy(n: Node) -> bool:
         return False
     if inner.find('u64') >= 0 or inner.startswith('big '):
         return False
+    if node_has_label(n, 'float') or node_has_label(n, 'complex'):
+        if n.ftext == '':
+            return False
+        return float(n.ftext) != 0.0
     if inner.find('.') >= 0 or inner.find('e') >= 0:
-        fv: float = float(inner)
-        return fv != 0.0
+        return False
     iv: int = int(inner)
     return iv != 0
 
-def cov_break_node(n: Node) -> bool:
-    if n.kind == 'LEAF':
-        return n.head == 'Break'
-    if n.kind == 'WHILE' or n.kind == 'FOR':
-        return False
-    if n.kind == 'FUNCDEF' or n.kind == 'CLASSDEF' or n.kind == 'LAMBDA':
-        return False
-    i: int = 0
-    while i < len(n.groups):
-        j: int = 0
-        while j < len(n.groups[i].kids):
-            if cov_break_node(n.groups[i].kids[j]):
-                return True
-            j += 1
-        i += 1
-    return False
-
-def cov_break_block(stmts: list[Node]) -> bool:
-    i: int = 0
-    while i < len(stmts):
-        if cov_break_node(stmts[i]):
-            return True
-        i += 1
-    return False
-
-def cov_term_node(n: Node) -> int:
-    k: str = n.kind
-    if k == 'BIN':
-        if n.head == 'Return' or n.head == 'Raise':
-            return 1
-        return 0
-    if k == 'IF':
-        orelse: list[Node] = maybe_grp(n, 'orelse:')
-        if not orelse:
-            return 0
-        j: int = 0
-        while j < len(n.groups):
-            if n.groups[j].label == 'body:':
-                if cov_term_block(n.groups[j].kids) == 0:
-                    return 0
-            j += 1
-        return cov_term_block(orelse)
-    if k == 'WHILE':
-        conds: list[Node] = grp(n, 'cond:')
-        if len(conds) != 1:
-            return 0
-        if not cov_const_truthy(conds[0]):
-            return 0
-        if cov_break_block(grp(n, 'body:')):
-            return 0
-        return 1
-    if k == 'WITH':
-        j = 0
-        while j < len(n.groups):
-            if n.groups[j].label == '':
-                return cov_term_block(n.groups[j].kids)
-            j += 1
-        return 0
-    if k == 'TRY':
-        fb: list[Node] = maybe_grp(n, 'finally:')
-        if len(fb) > 0 and cov_term_block(fb) == 1:
-            return 1
-        bodies: list[Node] = grp(n, 'body:')
-        if cov_term_block(bodies) == 0:
-            return 0
-        nh: int = 0
-        j = 0
-        while j < len(n.groups):
-            lab: str = n.groups[j].label
-            if lab.startswith('except ') and lab != 'finally:':
-                nh += 1
-                if cov_term_block(n.groups[j].kids) == 0:
-                    return 0
-            j += 1
-        if nh == 0:
-            return 0
-        return 1
-    return 0
-
-def cov_term_block(stmts: list[Node]) -> int:
-    i: int = 0
-    while i < len(stmts):
-        if cov_term_node(stmts[i]) == 1:
-            return 1
-        i += 1
-    return 0
-
-def cov_hard_node(n: Node) -> bool:
-    if n.kind == 'TRY' or n.kind == 'MATCH' or n.kind == 'FOR':
-        return True
-    if n.kind == 'FUNCDEF' or n.kind == 'CLASSDEF' or n.kind == 'LAMBDA':
-        return False
-    i: int = 0
-    while i < len(n.groups):
-        j: int = 0
-        while j < len(n.groups[i].kids):
-            if cov_hard_node(n.groups[i].kids[j]):
-                return True
-            j += 1
-        i += 1
-    return False
-
-def cov_hard_block(stmts: list[Node]) -> bool:
-    i: int = 0
-    while i < len(stmts):
-        if cov_hard_node(stmts[i]):
-            return True
-        i += 1
-    return False
-
 def cov_has_yield_node(n: Node) -> int:
+    if n.kind == 'TRY' and cov_has_yield_block(n.elsebody) == 1:
+        return 1
     if n.kind == 'BIN':
         if n.head == 'Yield' or n.head == 'YieldFrom':
             return 1
@@ -834,6 +727,12 @@ def cov_ret_skip(ann: Node) -> bool:
                 return False
         return True
     if ann.kind == 'BIN' and ann.head == 'Subscript':
+        if ann.kids[0].head == 'Name(Optional)':
+            return True
+        if ann.kids[0].head == 'Name(Union)':
+            for member in ann.kids[1].kids:
+                if member.head == 'Constant(None)':
+                    return True
         return False
     return True
 
@@ -846,11 +745,9 @@ def cov_missing_return(n: Node, body: list[Node]) -> None:
     if cov_ret_skip(rets[0]):
         return
     # Cheap statement-only checks before the recursive yield search.
-    if cov_term_block(body) == 1:
+    if (cov_flow_block(n, body) & 1) == 0:
         return
     if cov_stub_block(body):
-        return
-    if cov_hard_block(body):
         return
     if cov_has_yield_block(body) == 1:
         return
@@ -881,16 +778,59 @@ def lower_result(mod: Node, srcpath: str, options: LowerOptions) -> IrMod:
     return m
 
 
+def meta_used_node(n: Node) -> str:
+    if n.kind == "LEAF":
+        if n.head == "Name(__name__)":
+            return "__name__"
+        if n.head == "Name(__file__)":
+            return "__file__"
+        if n.head == "Name(__package__)":
+            return "__package__"
+        if n.head == "Name(__spec__)":
+            return "__spec__"
+    i: int = 0
+    while i < len(n.kids):
+        r: str = meta_used_node(n.kids[i])
+        if r != "":
+            return r
+        i += 1
+    i = 0
+    while i < len(n.groups):
+        j: int = 0
+        while j < len(n.groups[i].kids):
+            r = meta_used_node(n.groups[i].kids[j])
+            if r != "":
+                return r
+            j += 1
+        i += 1
+    return ""
+
+def meta_used_stmts(stmts: list[Node]) -> str:
+    i: int = 0
+    while i < len(stmts):
+        r: str = meta_used_node(stmts[i])
+        if r != "":
+            return r
+        i += 1
+    return ""
+
 def analyze_module(mod: Node, srcpath: str, program_tags: int, links: list[str],
                    identity: ModuleIdentity, options: LowerOptions, policy: EmissionPolicy) -> tuple[IrMod, Env]:
     if mod.kind != "SEQ" or mod.head != "Module":
         unsup("module AST shape")
+    # Scalar profiles have no optional/abspath metadata representation: reject explicit reads,
+    # and later omit metadata initialization/release when the program provably ignores it.
+    if policy.scalar_profile:
+        used_meta: str = meta_used_stmts(mod.kids)
+        if used_meta != "":
+            raise ValueError("arm64: module metadata " + used_meta + " is unsupported in scalar profile")
     # Semantic precheck must run before emitting any IR.
     cov_precheck_module(mod)
     m: IrMod = IrMod(srcpath, identity)
     m.policy = policy
     m.options = options
     m.imports.options = options
+    m.imports.boxed_optionals = policy.dynamic_values
     body: list[Node] = mod.kids
     # lang_gaps trigger check must precede prescan (dc_expand) and mod_scan.
     dynbig_scan_stmts(m, body)
@@ -930,18 +870,19 @@ def analyze_module(mod: Node, srcpath: str, program_tags: int, links: list[str],
     fill_class_deco_tys(m, env)
     # Widen global/class-field slots from AugAssign before lowering.
     aug_prescan_module(m, body)
-    m.semantic.functions.extend(m.fn_names)
-    # Function bodies can read the module identity before entry code exists.
-    gadd(m, "__name__", IR_STR)
-    gadd(m, "__file__", IR_STR)
-    # Entry scripts have __package__ == __spec__ == None.  Imported modules
-    # always have a string package coordinate (empty for top-level modules).
-    # Legacy canonical serializer omits these two metadata globals.
-    if policy.module_metadata:
-        package_ty: str = "str | None" if identity.entry == 1 else IR_STR
-        gadd(m, "__package__", package_ty)
-        if identity.entry == 1:
-            gadd(m, "__spec__", IR_NONE)
+    # Scalar target profiles reject observed metadata and omit unobserved metadata globals.
+    if not policy.scalar_profile:
+        # Function bodies can read the module identity before entry code exists.
+        gadd(m, "__name__", IR_STR)
+        gadd(m, "__file__", IR_STR)
+        # Entry scripts have __package__ == __spec__ == None.  Imported modules
+        # always have a string package coordinate (empty for top-level modules).
+        # Legacy canonical serializer omits these two metadata globals.
+        if policy.module_metadata:
+            package_ty: str = "str | None" if identity.entry == 1 else IR_STR
+            gadd(m, "__package__", package_ty)
+            if identity.entry == 1:
+                gadd(m, "__spec__", IR_NONE)
     m.semantic.signatures_ready = True
     analyze_bodies(m)
     m.semantic.variables.extend(m.globals_n)
@@ -953,6 +894,8 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
                          policy: EmissionPolicy) -> tuple[IrMod, Env, IrFn]:
     # No entry instructions until binding, inference and decorator analysis finish.
     (m, env) = analyze_module(mod, srcpath, program_tags, links, identity, options, policy)
+    if options.level >= 2:
+        env = receiver_emission_env(m, env, mod.kids)
     # Module entry is __pa_main(int); imported modules use __pa_init(None).
     f0: IrFn = IrFn(0, m.identity.label, m.identity.return_type)
     m.funcs.append(f0)
@@ -961,27 +904,28 @@ def lower_prepare_module(mod: Node, srcpath: str, program_tags: int, links: list
     f0.fn_mark = fn_alloc(f0)  # fn_mark entry watermark vreg (%0)
     # Entry-only runtime lang_gaps gate, emitted before __name__/__file__ and user code.
     mod_lang_gaps_enable(m, f0)
-    gi_name: int = gfind(m, "__name__")
-    store_global(m, f0, gi_name, e_const_str(m, f0, intern_str(m, m.identity.runtime_name)))
-    gi_file: int = gfind(m, "__file__")
-    file_v: int = e_const_str(m, f0, intern_str(m, srcpath))
-    if policy.module_metadata:
-        # Normalize __file__ to an absolute path at runtime so compile-time
-        # constants remain reproducible across build directories.
-        file_v = e_call_rt(m, f0, "pa_os_path_abspath", IR_STR, [file_v])
-        rc_temp_push_borrowed(m, f0, file_v)
-    store_global(m, f0, gi_file, file_v)
-    if policy.module_metadata:
-        gi_package: int = gfind(m, "__package__")
-        if identity.entry == 1:
-            package_value: int = e_const_none(m, f0)
-        else:
-            package_name: str = pymod_package_name(m.identity.runtime_name, srcpath)
-            package_value = e_const_str(m, f0, intern_str(m, package_name))
-        store_global(m, f0, gi_package, package_value)
-        if identity.entry == 1:
-            gi_spec: int = gfind(m, "__spec__")
-            store_global(m, f0, gi_spec, e_const_none(m, f0))
+    if not policy.scalar_profile:
+        gi_name: int = gfind(m, "__name__")
+        store_global(m, f0, gi_name, e_const_str(m, f0, intern_str(m, m.identity.runtime_name)))
+        gi_file: int = gfind(m, "__file__")
+        file_v: int = e_const_str(m, f0, intern_str(m, srcpath))
+        if policy.module_metadata:
+            # Normalize __file__ to an absolute path at runtime so compile-time
+            # constants remain reproducible across build directories.
+            file_v = e_call_rt(m, f0, "pa_os_path_abspath", IR_STR, [file_v])
+            rc_temp_push_borrowed(m, f0, file_v)
+        store_global(m, f0, gi_file, file_v)
+        if policy.module_metadata:
+            gi_package: int = gfind(m, "__package__")
+            if identity.entry == 1:
+                package_value: int = e_const_none(m, f0)
+            else:
+                package_name: str = pymod_package_name(m.identity.runtime_name, srcpath)
+                package_value = e_const_str(m, f0, intern_str(m, package_name))
+            store_global(m, f0, gi_package, package_value)
+            if identity.entry == 1:
+                gi_spec: int = gfind(m, "__spec__")
+                store_global(m, f0, gi_spec, e_const_none(m, f0))
     return (m, env, f0)
 
 # Capture semantic facts before local cleanup rewrites. Strings, generator
@@ -1100,6 +1044,27 @@ def lower_capture_facts(m: IrMod) -> None:
             out.gen_flags[resume + 1] = 2
 
 
+def lower_specialize_module(m: IrMod) -> None:
+    # Each pass sees the previous pass completed across the whole module.
+    for fn in m.funcs:
+        if fn.is_coro == 0:
+            str_iadd_refine_fn(fn)
+    if m.options.list_suffix:
+        for suffix_fn in m.funcs:
+            list_suffix_refine_fn(m.imports, suffix_fn)
+    for borrow_fn in m.funcs:
+        borrow_readonly_slots_fn(m.imports, borrow_fn)
+
+
+def lower_finalize_module(m: IrMod) -> None:
+    # Borrowing invalidates exit actions. Rebuild them even at O0 before
+    # devirtualization, then publish ownership before computing frame flags.
+    fixup_early_releases(m)
+    devirt_irmod(m)
+    lower_owned_facts(m)
+    lower_frame_facts(m)
+
+
 def lower_finish_module(m: IrMod, env: Env, f0: IrFn, body: list[Node]) -> None:
     gen_stmts(m, f0, env, body)
     ft_emit_wrappers(m)
@@ -1107,35 +1072,10 @@ def lower_finish_module(m: IrMod, env: Env, f0: IrFn, body: list[Node]) -> None:
     # Exit cleanup: release_slots always; shutdown/global release only in entry.
     mod_entry_tail(m, f0)
     lower_capture_facts(m)
-    i: int = 0
-    # -O2 post-lowering refinements (str_iadd_refine, list_suffix, borrow_opt);
-    # skipped for coroutine functions (resume bodies only run release_slots).
     if m.options.level >= 2:
-        i = 0
-        while i < len(m.funcs):
-            if m.funcs[i].is_coro == 0:
-                str_iadd_refine_fn(m.funcs[i])
-            i += 1
-        # In-place unique-owner list suffix shrink (runs after str_iadd, before borrow;
-        # -O2 only, skipped in canonical -O0 builds).
-        if m.options.list_suffix:
-            i = 0
-            while i < len(m.funcs):
-                list_suffix_refine_fn(m.imports, m.funcs[i])
-                i += 1
-        # Read-only borrow slot refinement (after str_iadd; removes inc/old-load/dec
-        # pairs and exit decs, keeping clearing stores; non-PARAM roots fail closed).
-        i = 0
-        while i < len(m.funcs):
-            borrow_readonly_slots_fn(m.imports, m.funcs[i])
-            i += 1
-    # Patch early-exit slot releases after borrow refinement.
-    fixup_early_releases(m)
-    # Unconditional devirtualization pass at module lowering end.
-    devirt_irmod(m)
-    # Frame flags depend on the final ownership and borrow refinements.
-    lower_owned_facts(m)
-    lower_frame_facts(m)
+        lower_specialize_module(m)
+    lower_finalize_module(m)
+
 
 def lower_source_text(src: str, srcpath: str) -> str:
     mod: Node = parse_source(src)

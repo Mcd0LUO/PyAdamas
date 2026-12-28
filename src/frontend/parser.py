@@ -18,6 +18,8 @@ class Tok:
     ival: int
     fval: float
     raw: bool
+    body_line: int
+    body_col: int
     def __init__(self) -> None:
         self.kind = ''
         self.text = ''
@@ -26,6 +28,8 @@ class Tok:
         self.ival = 0
         self.fval = 0.0
         self.raw = False
+        self.body_line = 0
+        self.body_col = 0
 
 class Group:
     label: str
@@ -60,6 +64,7 @@ class Node:
     # Declare exc_types explicitly so sentinel init works (implicit field inference
     # recognizes only literals/params/locals, not module globals).
     exc_types: list[Node]
+    lambda_mode: int
     def __init__(self) -> None:
         self.kind = ''
         self.head = ''
@@ -90,6 +95,7 @@ class Node:
         self.exc_types = EMPTY_NODE_L
         # Marks dataclass-synthesized methods (prescan treats synthesized __eq__ arg2 as unknown); not dumped.
         self.dc_synth = 0
+        self.lambda_mode = 0
 
 class ArgRec:
     name: str
@@ -179,53 +185,6 @@ def pad(n: int) -> str:
         i += 1
     return out
 
-def dq() -> str:
-    return chr(34)
-
-def quote_str(s: str) -> str:
-    pieces: list[str] = [dq()]
-    for c in s:
-        if c == dq():
-            pieces.append(chr(92) + dq())
-        elif c == chr(92):
-            pieces.append(chr(92) + chr(92))
-        elif ord(c) == 10:
-            pieces.append(chr(92) + 'n')
-        elif ord(c) == 9:
-            pieces.append(chr(92) + 't')
-        else:
-            pieces.append(c)
-    pieces.append(dq())
-    return ''.join(pieces)
-
-def to_latin1_text(c: str) -> str:
-    if ord(c) < 128:
-        return c
-    out: str = ''
-    for b in c.encode():
-        out += chr(b)
-    return out
-
-def quote_bytes(s: str) -> str:
-    pieces: list[str] = [dq()]
-    for c in s:
-        o: int = ord(c)
-        if o == 34:
-            pieces.append(chr(92) + dq())
-        elif o == 92:
-            pieces.append(chr(92) + chr(92))
-        elif o == 10:
-            pieces.append(chr(92) + 'n')
-        elif o == 9:
-            pieces.append(chr(92) + 't')
-        elif o > 255:
-            pieces.append(c)
-        elif o >= 128:
-            pieces.append(chr(57344 + o))
-        else:
-            pieces.append(c)
-    pieces.append(dq())
-    return ''.join(pieces)
 
 def hexval(c: str) -> int:
     if len(c) != 1:
@@ -551,164 +510,64 @@ class Lexer:
             self.emit(name, name)
         else:
             self.emit('NAME', name)
+    def peek_at(self, off: int) -> str:
+        return self.peek(off)
+
+    def advance(self) -> str:
+        return self.adv()
+
     def scan_number(self) -> None:
         start: int = self.pos
-        c0: str = self.peek(0)
-        if c0 == '0' and len(self.peek(1)) == 1:
-            b1: str = self.peek(1).lower()
-            if b1 == 'x' or b1 == 'o' or b1 == 'b':
-                base: int = 2
-                if b1 == 'x':
-                    base = 16
-                elif b1 == 'o':
-                    base = 8
-                self.pos += 2
-                clean: str = ''
-                anyd: bool = False
-                while not self.at_end():
-                    d: str = self.peek(0)
-                    if d == '_':
-                        self.adv()
-                        continue
-                    dv: int = -1
-                    if base == 16:
-                        dv = hexval(d)
-                    elif base == 8:
-                        if d >= '0' and d <= '7':
-                            dv = ord(d) - 48
-                    else:
-                        if d == '0' or d == '1':
-                            dv = ord(d) - 48
-                    if dv < 0 or dv >= base:
-                        break
-                    clean += d
-                    anyd = True
-                    self.adv()
-                if not anyd:
-                    raise ValueError('invalid number literal')
-                t: Tok = Tok()
-                t.line = self.tok_line
-                t.col = self.tok_col
-                if len(clean) <= 15:
-                    t.kind = 'INT'
-                    t.text = clean
-                    val0: int = 0
-                    for dg0 in clean:
-                        dv0: int = hexval(dg0)
-                        if base == 8:
-                            dv0 = ord(dg0) - 48
-                        elif base == 2:
-                            dv0 = ord(dg0) - 48
-                        val0 = val0 * base + dv0
-                    t.ival = val0
-                    self.toks.append(t)
-                    return
-                dex: list[int] = [0]
-                for dg in clean:
-                    dvv: int = hexval(dg)
-                    if dvv < 0:
-                        dvv = ord(dg) - 48
-                    carry: int = dvv
-                    kk3: int = len(dex) - 1
-                    while kk3 >= 0:
-                        cur2: int = dex[kk3] * base + carry
-                        dex[kk3] = cur2 % 10
-                        carry = cur2 // 10
-                        kk3 -= 1
-                    while carry > 0:
-                        dex.insert(0, carry % 10)
-                        carry = carry // 10
-                decstr: str = ''
-                for dd in dex:
-                    decstr += chr(48 + dd)
-                lead2: int = 0
-                while lead2 + 1 < len(decstr) and decstr[lead2] == '0':
-                    lead2 += 1
-                decstr = decstr[lead2:]
-                if len(decstr) < 19 or (len(decstr) == 19 and decstr <= '9223372036854775807'):
-                    t.kind = 'INT'
-                    t.ival = int(decstr)
-                    t.text = decstr
-                elif len(decstr) < 20 or (len(decstr) == 20 and decstr <= '18446744073709551615'):
-                    t.kind = 'INTU64'
-                    t.text = decstr
-                else:
-                    t.kind = 'INTBIG'
-                    t.text = decstr
+        result: tuple[int, str, bool, bool] = number_scan(self, False)
+        base: int = result[0]
+        clean: str = result[1]
+        if base != 10:
+            t: Tok = Tok()
+            t.line = self.tok_line
+            t.col = self.tok_col
+            if len(clean) <= 15:
+                t.kind = 'INT'
+                t.text = clean
+                t.ival = number_base_value(clean, base)
                 self.toks.append(t)
                 return
-        is_float: bool = False
-        while not self.at_end():
-            c: str = self.peek(0)
-            if self.is_digit(c) or c == '_':
-                self.adv()
+            decstr: str = number_base_to_decimal(clean, base)
+            kind: int = number_int_kind(decstr)
+            if kind == 0:
+                t.kind = 'INT'
+                t.ival = int(decstr)
+                t.text = decstr
+            elif kind == 1:
+                t.kind = 'INTU64'
+                t.text = decstr
             else:
-                break
-        if self.peek(0) == '.':
-            is_float = True
-            self.adv()
-            while not self.at_end():
-                c = self.peek(0)
-                if self.is_digit(c) or c == '_':
-                    self.adv()
-                else:
-                    break
-        e: str = self.peek(0)
-        if e == 'e' or e == 'E':
-            is_float = True
-            self.adv()
-            sg: str = self.peek(0)
-            if sg == '+' or sg == '-':
-                self.adv()
-            if not self.is_digit(self.peek(0)):
-                raise ValueError('invalid exponent in number literal')
-            while not self.at_end():
-                c = self.peek(0)
-                if self.is_digit(c) or c == '_':
-                    self.adv()
-                else:
-                    break
-        is_complex: bool = False
-        j: str = self.peek(0)
-        if j == 'j' or j == 'J':
-            is_complex = True
-            self.adv()
+                t.kind = 'INTBIG'
+                t.text = decstr
+            self.toks.append(t)
+            return
         text: str = self.sub(start, self.pos)
-        clean2: str = ''
-        for ch in text:
-            if ch != '_':
-                clean2 += ch
         t2: Tok = Tok()
         t2.text = text
         t2.line = self.tok_line
         t2.col = self.tok_col
-        if is_complex:
+        if result[3]:
             t2.kind = 'COMPLEX'
-            t2.fval = float(clean2[:len(clean2) - 1])
-        elif is_float:
+            t2.fval = float(clean[:len(clean) - 1])
+        elif result[2]:
             t2.kind = 'FLOAT'
-            t2.fval = float(clean2)
+            t2.fval = float(clean)
         else:
-            k: int = 0
-            while k < len(clean2) and clean2[k] == '0':
-                k += 1
-            digits: str = clean2[k:]
-            if len(digits) > 20:
+            digits: str = number_int_digits(clean)
+            kind2: int = number_int_kind(digits)
+            if kind2 == 2:
                 t2.kind = 'INTBIG'
-                t2.text = clean2
-            elif len(digits) == 20:
-                if digits > '18446744073709551615':
-                    t2.kind = 'INTBIG'
-                    t2.text = clean2
-                else:
-                    t2.kind = 'INTU64'
-                    t2.text = digits
-            elif len(digits) == 19 and digits > '9223372036854775807':
+                t2.text = clean
+            elif kind2 == 1:
                 t2.kind = 'INTU64'
                 t2.text = digits
             else:
                 t2.kind = 'INT'
-                t2.ival = int(clean2)
+                t2.ival = int(clean)
         self.toks.append(t2)
 
     def at_triple_end(self, quote: str, triple: bool) -> bool:
@@ -877,6 +736,8 @@ class Lexer:
         if triple:
             self.adv()
             self.adv()
+        body_line: int = self.line
+        body_col: int = self.col()
         self.is_bytes_ = is_bytes
         body: str = ''
         kind: str = 'STRING'
@@ -900,6 +761,8 @@ class Lexer:
         t.raw = is_raw
         t.line = self.tok_line
         t.col = self.tok_col
+        t.body_line = body_line
+        t.body_col = body_col
         self.toks.append(t)
 
     def emit_op2(self, first: str, second: str) -> None:
@@ -1173,5 +1036,3 @@ def pat_tok_text(t: Tok) -> str:
     if t.kind == "FSTRING" or t.kind == "TSTRING":
         return t.kind[0].lower() + quote_str(t.text)
     return t.text
-
-

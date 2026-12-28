@@ -9,13 +9,13 @@ IMPORTS = {
     },
     "asm": {
         "facts": (
-            "RT_DYNAMIC_BYTES RT_FRAME_CFA RT_FRAME_N RT_FRAME_PREV RT_FRAME_SCAN_BASE "
+            "C_SYSV_MEMORY RT_DYNAMIC_BYTES RT_FRAME_CFA RT_FRAME_N RT_FRAME_PREV RT_FRAME_SCAN_BASE "
             "RT_FRAME_SCAN_MASK RT_FRAME_SCAN_ONLY RT_FRAME_SCAN_WORDS RT_FRAME_SLOTS RT_FRAME_UNKNOWN "
             "RT_LIST_DATA_OFFSET RT_MASK_BITS RT_RC_BYTES RT_RC_RC_OFFSET RT_WORD_BYTES "
             "RUNTIME_ABI RuntimeEntry runtime_entry runtime_check_call "
             "BaseSymbols ClassLayout "
             "EXC_TYPE_NAMES EmissionPolicy FrameFacts InlineFacts LoweringFacts ModuleIdentity "
-            "NAT_IR_TYS common_heap_shape extern_global_name generator_elem_ty idx_in_list "
+            "NAT_IR_TYS boxed_optional common_heap_shape extern_global_name generator_elem_ty idx_in_list "
             "source_heap_shape tuple_shape ty_elem_size ty_func_parts ty_union_domain "
             "type_split_args type_trim typing_alias_heap u_utf8"
         ),
@@ -32,11 +32,11 @@ IMPORTS = {
         ),
         "facts": (
             "runtime_entry runtime_check_call "
-            "BaseSymbols BindingIndex BindingScope CDeclaration CDeclarations CField CLayout ClassLayout "
+            "BaseSymbols BindingIndex BindingScope C_SYSV_MEMORY CDeclaration CDeclarations CField CLayout ClassLayout "
             "EXC_TYPE_NAMES EmissionPolicy FrameFacts FunctionFacts FunctionInfo "
             "IROperands operand_args "
             "LowerOptions LoweringFacts ModuleIdentity NAT_IR_TYS ParameterEvidence SP_CLS_TY "
-            "SP_POPEN_TY SemanticModel TYPING_ALIASES async_prim_heap extern_global_name "
+            "SP_POPEN_TY SemanticModel TYPING_ALIASES async_prim_heap boxed_optional extern_global_name "
             "generator_elem_ty idx_in_list source_heap_shape tuple_shape ty_elem_size "
             "ty_func_parts ty_union_domain ty_union_split type_split_args type_trim "
             "typing_alias_heap u_utf8"
@@ -117,7 +117,7 @@ IMPORTS = {
             "strip_end tags_on target_bind_facts target_names_text target_spec un_kind"
         ),
         "desugar": (
-            "desugar_module"
+            "desugar_module node_class"
         ),
         "facts": (
             "EmissionPolicy InlineFacts IROperands LowerOptions LoweringFacts ModuleIdentity u_utf8"
@@ -130,8 +130,8 @@ IMPORTS = {
             "verify_stage_ir"
         ),
         "lower": (
-            "BBlk CABI_GLUE Env IrFn IrMod Rec cabi_scan cm_func_has const_kind dump_ir "
-            "fn_find ft_has_lru_decorator gen_stmts grp head_args leaf_name lower_finish_module "
+            "BBlk CABI_GLUE PyImportContext pymod_lookup_source Env IrFn IrMod Rec cabi_scan const_kind dump_ir "
+            "emit_selected_bodies grp head_args leaf_name lower_body_lanes lower_finish_module lower_publish_bodies "
             "lower_pack_ints lower_prepare_module lower_read_overrides lower_packet_blocks lower_unpack_ints "
             "maybe_grp pool_pub_len rec_sync str_const_value tt_env u_mul64 unsup vt_isolated"
         ),

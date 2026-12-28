@@ -71,6 +71,8 @@ RUN_EXTRA_ENV = [
     ('borrow', 'PYADAMAS_BORROW_OPT', '1'),
     ('vt-isolate', 'PYADAMAS_VT_ISOLATE', '1'),
     ('strict-contract', 'PYADAMAS_STRICT_CONTRACT', '1'),
+    ('rc-page-hint', 'PYADAMAS_RC_PAGE_HINT', '1'),
+    ('rc-index-selftest', 'PYADAMAS_RC_INDEX_SELFTEST', '1'),
 ]
 
 LANG = threading.RLock()  # say() is reentrant (tasks print while holding the lock)

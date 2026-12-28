@@ -47,7 +47,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_int_bit_count "
     "pa_int_bit_length pa_interp_conv pa_interp_expr pa_interp_fmt pa_interp_value pa_template_interps "
     "pa_template_strings pa_template_values pa_truth_unknown pa_weakref_count pa_weakref_get pa_slice_bound_opt",
-    "iii pa_any_contains pa_any_delindex pa_any_index pa_dyn_is_bool pa_dyn_to_optional_scalar "
+    "iii pa_any_contains pa_any_delindex pa_any_index pa_dyn_is_bool pa_dyn_box_optional pa_dyn_to_optional_scalar "
     "pa_hash_value pa_round_i64 "
     "pa_template_new pa_weakref_new",
     "iiii pa_any_setindex",
@@ -68,13 +68,13 @@ RT_PROTOTYPES: list[str] = [
     "pa_re_lastgroup pa_re_lastindex pa_re_pattern_flags pa_re_pattern_groups pa_re_pattern_str "
     "pa_sem_locked",
     "ipf pa_list_contains_f64",
-    "ipi pa_buffer_get_i64 pa_bytes_at pa_datetime_field pa_dict_contains pa_file_truncate pa_int_from_bytes "
+    "ipi pa_buffer_get_i64 pa_bytes_at pa_datetime_field pa_dict_contains pa_dict_contains_numeric pa_file_truncate pa_int_from_bytes "
     "pa_slice_field "
     "pa_is_instance_of pa_list_contains_i64 pa_list_sum_i64 pa_range_contains pa_range_get pa_range_sum_i64 "
     "pa_re_compile pa_re_end pa_re_group pa_re_span pa_re_start pa_str_to_i64 pa_strmap_contains "
     "pa_strmap_get pa_timedelta_field",
     "ipii pa_file_seek pa_gen_send pa_list_contains pa_list_count pa_strmap_get_or",
-    "ipiii pa_dict_get_scalar pa_dict_pop_dynamic pa_next_default pa_path_mkdir",
+    "ipiii pa_dict_get_scalar pa_dict_get_scalar_numeric pa_dict_pop_dynamic pa_next_default pa_path_mkdir",
     "ipiiii pa_bytes_method pa_list_index pa_str_method pa_strvec_split pa_strvec_split_read",
     "ipip pa_gen_send_opt pa_gen_throw_opt pa_tuple_dynamic_get",
     "ipipi pa_re_sub_fn",
@@ -108,7 +108,7 @@ RT_PROTOTYPES: list[str] = [
     "pp pa_asyncgen_aclose pa_asyncgen_anext pa_asyncio_task_exception pa_attr_dict_view pa_b64decode "
     "pa_big_abs pa_big_neg pa_big_not pa_big_str pa_bytes_decode pa_bytes_from_list pa_bytes_fromhex "
     "pa_bytes_hex pa_bytes_to_list pa_class_repr pa_complex_conj pa_complex_neg pa_complex_str "
-    "pa_datetime_isoformat pa_datetime_str pa_dict_copy pa_dict_items pa_dict_keys pa_dict_popitem "
+    "pa_datetime_new_fields pa_datetime_isoformat pa_datetime_str pa_dict_copy pa_dict_items pa_dict_keys pa_dict_popitem "
     "pa_dict_values pa_enumerate_list pa_event_wait pa_exc_class_obj pa_exc_value_args pa_exc_value_cause "
     "pa_input "
     "pa_exc_value_context pa_exc_value_str pa_exc_value_type_name pa_file_encoding pa_file_errors "
@@ -173,6 +173,9 @@ RT_GENERIC: list[RuntimeEntry] = [
     RuntimeEntry("pa_dict_get", "ipi", "", "unknown", True, "throw", "raw"),
     RuntimeEntry("pa_dict_get_opt", "ipi", "", "unknown", True, "throw", "raw"),
     RuntimeEntry("pa_dict_get_or", "ipii", "", "unknown", True, "throw", "raw"),
+    RuntimeEntry("pa_dict_get_numeric", "ipi", "", "unknown", True, "throw", "raw"),
+    RuntimeEntry("pa_dict_get_opt_numeric", "ipi", "", "unknown", True, "throw", "raw"),
+    RuntimeEntry("pa_dict_get_or_numeric", "ipii", "", "unknown", True, "throw", "raw"),
     RuntimeEntry("pa_dict_key_at", "ipi", "", "unknown", True, "throw", "raw"),
     RuntimeEntry("pa_dict_pop", "ipiii", "", "unknown", True, "throw", "raw"),
     RuntimeEntry("pa_dict_pop_last", "ip", "", "unknown", True, "throw", "raw"),
@@ -238,6 +241,7 @@ RT_SPECIAL: list[RuntimeEntry] = [
     RuntimeEntry("pa_round_f64", "ffi", "", "unknown", True, "throw", "fp"),
     RuntimeEntry("pa_big_from_f64", "pf", "", "unknown", True, "throw", "fp"),
     RuntimeEntry("pa_big_cmp_f64", "ipf", "", "unknown", True, "throw", "fp"),
+    RuntimeEntry("pa_num_cmp_i64_f64", "iif", "rr", "scalar", False, "normal", "fp"),
     RuntimeEntry("pa_asyncio_sleep", "pf", "", "unknown", True, "throw", "fp"),
     RuntimeEntry("pa_any_cmp_t", "iiiiii", "", "unknown", True, "throw", "native"),
     RuntimeEntry("pa_any_to_i64_t", "iii", "", "unknown", True, "throw", "native"),

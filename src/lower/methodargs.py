@@ -284,6 +284,79 @@ def bind_fixed_star(m: IrMod, f: IrFn, env: Env, pending: list[int], bound: list
         i += 1
 
 
+def emit_fixed_positional(m: IrMod, f: IrFn, env: Env, defn: Node, pnames: list[str],
+                          want: list[str], pos_i: int, a: Node, pins: list[int],
+                          bound: list[int], bty: list[str]) -> None:
+    expw: str = m.expect
+    m.expect = want[pos_i]
+    aty: str = expr_type(m, env, a)
+    check_dynamic_list_param(m, f, env, defn, pnames[pos_i], a, aty, want[pos_i])
+    av: int = -1
+    if want[pos_i] == "big":
+        aty = "big"
+        av = gen_big_value(m, f, env, a)
+    elif dynamic_dict_literal(a, want[pos_i]):
+        av = gen_dict_literal(m, f, env, a, want[pos_i])
+        aty = want[pos_i]
+    elif boxed_list_literal(a, aty, want[pos_i]):
+        av = gen_list_typed_literal(m, f, env, a, want[pos_i], 1)
+        aty = want[pos_i]
+    else:
+        av = gen_expr(m, f, env, a)
+    m.expect = expw
+    pin_argument(m, f, av, pins)
+    bound[pos_i] = av
+    bty[pos_i] = aty
+
+
+def emit_explicit_keywords(m: IrMod, f: IrFn, env: Env, plan: BindingPlan, defn: Node,
+                           pnames: list[str], want: list[str], pins: list[int], bound: list[int],
+                           bty: list[str], hk: int, kdty: str, kwty: str, kown: int,
+                           pin_dict: bool) -> int:
+    kwd: int = -1
+    for step in plan.keywords:
+        if step.mapping:
+            unsup("dynamic call **kwargs")
+        knm: str = step.name
+        kval: Node = step.value
+        ki: int = step.slot
+        if ki >= 0:
+            if bound[ki] != -1:
+                unsup("got multiple values for argument '" + knm + "'")
+            if dynamic_dict_literal(kval, want[ki]):
+                bound[ki] = gen_dict_literal(m, f, env, kval, want[ki])
+                bty[ki] = want[ki]
+                if pin_dict:
+                    pin_argument(m, f, bound[ki], pins)
+            elif kval.head == "List" and boxed_list_literal(kval, expr_type(m, env, kval), want[ki]):
+                bound[ki] = gen_list_typed_literal(m, f, env, kval, want[ki], 1)
+                bty[ki] = want[ki]
+                pin_argument(m, f, bound[ki], pins)
+            else:
+                bty[ki] = expr_type(m, env, kval)
+                check_dynamic_list_param(m, f, env, defn, pnames[ki], kval, bty[ki], want[ki])
+                bound[ki] = gen_expr(m, f, env, kval)
+                pin_argument(m, f, bound[ki], pins)
+        elif hk == 1:
+            if kwd < 0:
+                d1: int = e_const_int(m, f, 1)
+                d2: int = e_const_int(m, f, 1)
+                d3: int = e_const_int(m, f, kown)
+                dm1: int = e_const_int(m, f, -1)
+                dm2: int = e_const_int(m, f, -1)
+                kwd = e_call_rt(m, f, "pa_dict_new", kdty, [d1, d2, d3, dm1, dm2])
+                rc_temp_push(m, f, kwd)
+            kty: str = expr_type(m, env, kval)
+            kv: int = gen_expr(m, f, env, kval)
+            kv = coerce(m, f, kv, kty, kwty)
+            retain_elem_kind(m, f, kv, kown, kwty)
+            kstr: int = e_const_str(m, f, intern_str(m, knm))
+            e_call_rt_void(m, f, "pa_dict_set", [kwd, kstr, kv])
+        else:
+            unsup("unexpected keyword argument '" + knm + "'")
+    return kwd
+
+
 def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
                    pnames: list[str], meta: list[int], defn: Node,
                    np_sk: int, pins: list[int]) -> list[int]:
@@ -327,7 +400,9 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
         else:
             kwty = "unknown"
         kown = own_kind_of(m.imports, kwty)
-    args: list[Node] = positional_segments(m, env, n)
+    raw: list[str] = []
+    plan: BindingPlan = plan_binding(n, positional_segments(m, env, n), pnames, npos, np_sk, nb, raw)
+    args: list[Node] = plan.positional
     pos_i: int = 0
     i = 0
     while i < len(args):
@@ -363,7 +438,7 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
                     jj += 1
                 i += 1
                 continue
-            if (hv == 0 or (i + 1 == len(args) and pos_i < npos)) and m.policy.call_binding and (ty_is_list_ty(stt) == 1 or ty_is_tuple_ty(stt) == 1):
+            if m.policy.call_binding and plan.deferred_star(i, pos_i, hv, stt, False):
                 pos_i = fixed_star(m, f, env, n, args, i, pos_i, npos, pnames, stt, pending, bty)
                 i += 1
                 continue
@@ -429,32 +504,13 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
             i += 1
             continue
         if pos_i < npos:
-            expw: str = m.expect
-            m.expect = want[pos_i]
-            aty: str = expr_type(m, env, a)
-            check_dynamic_list_param(m, f, env, defn, pnames[pos_i], a, aty, want[pos_i])
-            av: int = -1
-            if want[pos_i] == "big":
-                aty = "big"
-                av = gen_big_value(m, f, env, a)
-            elif dynamic_dict_literal(a, want[pos_i]):
-                av = gen_dict_literal(m, f, env, a, want[pos_i])
-                aty = want[pos_i]
-            elif boxed_list_literal(a, aty, want[pos_i]):
-                av = gen_list_typed_literal(m, f, env, a, want[pos_i], 1)
-                aty = want[pos_i]
-            else:
-                av = gen_expr(m, f, env, a)
-            m.expect = expw
-            pin_argument(m, f, av, pins)
-            bound[pos_i] = av
-            bty[pos_i] = aty
+            emit_fixed_positional(m, f, env, defn, pnames, want, pos_i, a, pins, bound, bty)
             pos_i += 1
         elif hv == 1:
-            aty = expr_type(m, env, a)
+            aty: str = expr_type(m, env, a)
             expv: str = m.expect
             m.expect = vty
-            av = gen_expr(m, f, env, a)
+            av: int = gen_expr(m, f, env, a)
             m.expect = expv
             if vlist < 0:
                 z0: int = e_const_int(m, f, 0)
@@ -474,60 +530,12 @@ def meth_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, want: list[str],
         else:
             unsup("too many positional arguments")
         i += 1
-    kwd = keyword_pack(m, f, env, n, kdty)
+    kwd = emit_keyword_pack(m, f, env, plan, kdty, False)
     method_id: int = -defn.line
     packed: int = kwd
-    i = 0
-    while packed < 0 and i < len(n.groups):
-        g: Group = n.groups[i]
-        lab: str = g.label
-        if not lab.startswith("keyword ") or lab == "args:":
-            i += 1
-            continue
-        if lab == "keyword **:":
-            unsup("dynamic call **kwargs")
-        knm: str = lab[8:len(lab) - 1]
-        kval: Node = g.kids[0]
-        ki: int = -1
-        j: int = np_sk
-        while j < nb:
-            if pnames[j] == knm:
-                ki = j
-                break
-            j += 1
-        if ki >= 0:
-            if bound[ki] != -1:
-                unsup("got multiple values for argument '" + knm + "'")
-            if dynamic_dict_literal(kval, want[ki]):
-                bound[ki] = gen_dict_literal(m, f, env, kval, want[ki])
-                bty[ki] = want[ki]
-            elif kval.head == "List" and boxed_list_literal(kval, expr_type(m, env, kval), want[ki]):
-                bound[ki] = gen_list_typed_literal(m, f, env, kval, want[ki], 1)
-                bty[ki] = want[ki]
-                pin_argument(m, f, bound[ki], pins)
-            else:
-                bty[ki] = expr_type(m, env, kval)
-                check_dynamic_list_param(m, f, env, defn, pnames[ki], kval, bty[ki], want[ki])
-                bound[ki] = gen_expr(m, f, env, kval)
-                pin_argument(m, f, bound[ki], pins)
-        elif hk == 1:
-            if kwd < 0:
-                d1: int = e_const_int(m, f, 1)
-                d2: int = e_const_int(m, f, 1)
-                d3: int = e_const_int(m, f, kown)
-                dm1: int = e_const_int(m, f, -1)
-                dm2: int = e_const_int(m, f, -1)
-                kwd = e_call_rt(m, f, "pa_dict_new", kdty, [d1, d2, d3, dm1, dm2])
-                rc_temp_push(m, f, kwd)
-            kty: str = expr_type(m, env, kval)
-            kv: int = gen_expr(m, f, env, kval)
-            kv = coerce(m, f, kv, kty, kwty)
-            retain_elem_kind(m, f, kv, kown, kwty)
-            kstr: int = e_const_str(m, f, intern_str(m, knm))
-            e_call_rt_void(m, f, "pa_dict_set", [kwd, kstr, kv])
-        else:
-            unsup("unexpected keyword argument '" + knm + "'")
-        i += 1
+    if packed < 0:
+        kwd = emit_explicit_keywords(m, f, env, plan, defn, pnames, want, pins, bound,
+                                     bty, hk, kdty, kwty, kown, False)
     if packed >= 0:
         bind_keyword_pack(m, f, env, packed, np_sk, pnames, pending, bound, bty, meta, defn, want, method_id, -1)
     else:

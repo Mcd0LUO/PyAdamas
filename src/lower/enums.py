@@ -105,7 +105,7 @@ def enum_member_lit(n: Node) -> bool:
         return False
     if len(inner) > 1 and inner[0] == "b" and (inner[1] == chr(34) or inner[1] == chr(39)):
         return False
-    if node_has_label(n, "float"):
+    if node_has_label(n, "float") or node_has_label(n, "complex"):
         return False
     if inner.startswith("big "):
         return False

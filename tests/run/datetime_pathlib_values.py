@@ -16,7 +16,13 @@ print(t.weekday())
 
 n = datetime.now()
 print(n.year > 2000)
-print(len(n.isoformat()))
+# Live clocks can land exactly on a second. Validate both representations.
+assert 0 <= n.microsecond < 1000000
+if n.microsecond:
+    assert n.isoformat() == n.strftime("%Y-%m-%dT%H:%M:%S.%f")
+else:
+    assert n.isoformat() == n.strftime("%Y-%m-%dT%H:%M:%S")
+print(len(n.replace(microsecond=0).isoformat()))
 
 p = pathlib.Path("/tmp/py23_dt_dir/file.tar.gz")
 print(p.name, p.stem, p.suffix)

@@ -245,8 +245,9 @@ def pgo_load_profile(plan: OutputPlan, path: str, target: str) -> None:
     if plan.pgo_source != "" and src != plan.pgo_source:
         pgo_warn(plan, "profile source mismatch: " + path)
         return
-    plan.pgo_source = src
-    plan.pgo_opt = opt
+    # Keep caller expectations separate from the profile's own claims.
+    plan.pgo_cfg_checked = 0
+    plan.pgo_used_branches = 0
     plan.pgo_target = tgt
     plan.pgo_cfg = cfg
     plan.pgo_blocks = blocks
@@ -282,6 +283,9 @@ def pgo_configure(plan: OutputPlan, target: str) -> None:
     if train == "1":
         if schema == "":
             pgo_warn(plan, "PYADAMAS_PGO_SCHEMA required for training")
+            return
+        if plan.pgo_source == "" or (plan.pgo_opt != "2" and plan.pgo_opt != "3"):
+            pgo_warn(plan, "PGO training requires source and opt level 2 or 3")
             return
         plan.pgo_train = 1
         plan.pgo_schema = schema
@@ -356,7 +360,7 @@ def pgo_write_confirm(m: Module) -> None:
     pgo_capture_cfg(m)
     status: str = "none"
     if plan.pgo_requested == 1:
-        if plan.pgo_valid == 1:
+        if pgo_validate_profile(m) == 1:
             if plan.pgo_used_branches > 0:
                 status = "used"
             else:
@@ -365,6 +369,19 @@ def pgo_write_confirm(m: Module) -> None:
             status = "ignored"
     lines: list[str] = ["PYADAMAS-PGO-CONFIRM 1", "status " + status]
     if status == "used" or status == "no_hit":
+        binding: str = "cfg_only"
+        if plan.pgo_source != "" and plan.pgo_opt != "":
+            binding = "full"
+        elif plan.pgo_source != "":
+            binding = "source_only"
+        elif plan.pgo_opt != "":
+            binding = "opt_only"
+        lines.append("binding " + binding)
+        lines.append("target " + plan.pgo_target)
+        if plan.pgo_source != "":
+            lines.append("source " + plan.pgo_source)
+        if plan.pgo_opt != "":
+            lines.append("opt " + plan.pgo_opt)
         lines.append("cfg " + plan.pgo_cfg_pre)
         lines.append("profile_cfg " + plan.pgo_cfg)
         lines.append("used_branches " + str(plan.pgo_used_branches))

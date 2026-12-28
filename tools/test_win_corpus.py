@@ -36,17 +36,43 @@ class WinCorpusPolicyTests(unittest.TestCase):
         return {
             "host": "windows", "target": "x86_64-win64", "opt": 2,
             "compiler_sha256": "c" * 64, "runtime_sha256": "r" * 64,
-            "selected": 3,
+            "selected": 3, "runnable": 2, "skipped_by_reason": {"posix-only": 1},
             "totals": {"ok": 2, "skipped": 1},
             "cases": [
-                {"file": "a.py", "state": "ok"},
-                {"file": "b.py", "state": "ok"},
-                {"file": "c.py", "state": "skipped", "reason": "posix-only"},
+                {"file": "a.py", "state": "ok", "opt": 2, "rc": 0},
+                {"file": "b.py", "state": "ok", "opt": 2, "rc": 0},
+                {"file": "c.py", "state": "skipped", "opt": 2,
+                 "reason": "posix-only", "tags": ["posix-only"]},
             ],
         }
 
     def test_verify_report_accepts_valid(self):
         wc.verify_report(self.sample_report(), "c" * 64, "r" * 64, 2, ["c.py", "b.py", "a.py"])
+
+    def test_rejects_invalid_rows_even_with_green_totals(self):
+        for index, key, value in (
+            (0, "state", "failed"), (0, "state", None), (0, "opt", 0), (0, "opt", 2.0),
+            (0, "rc", None), (0, "rc", False), (0, "rc", 1), (0, "reason", "posix-only"),
+            (1, "file", "a.py"), (2, "opt", 0), (2, "rc", 0), (2, "tags", []),
+            (2, "reason", None), (2, "reason", []),
+        ):
+            report = self.sample_report()
+            row = report["cases"][index]
+            if value is None:
+                del row[key]
+            else:
+                row[key] = value
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                wc.verify_report(report, "c" * 64, "r" * 64, 2)
+
+    def test_recounts_rows_and_skip_reasons(self):
+        for field, value in (("runnable", 3), ("totals", {"ok": 1, "skipped": 2}),
+                             ("totals", {"ok": 2, "skipped": True}),
+                             ("skipped_by_reason", {"requires-curl": 1})):
+            report = self.sample_report()
+            report[field] = value
+            with self.subTest(report=report), self.assertRaises(ValueError):
+                wc.verify_report(report, "c" * 64, "r" * 64, 2)
 
     def test_verify_report_rejects_tampering(self):
         bad_cases = []

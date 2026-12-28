@@ -80,6 +80,6 @@ fi
 if PYADAMAS_WIN64_RT="$TMP/nonexistent.o" "$BIN" build --target=win64 "$ROOT/tests/run/scalar_ops_strings.py" -o "$TMP/x.exe" >"$TMP/l2.out" 2>"$TMP/l2.err"; then
     echo "FAIL: 缺运行期对象时链接本应失败，却返回 0"; exit 1
 fi
-grep -q "缺少 Win64 运行期对象" "$TMP/l2.err" || { echo "FAIL: 缺运行期时报错信息不明确"; head -3 "$TMP/l2.err"; exit 1; }
+grep -Fq "missing Win64 runtime object (missing runtime object): $TMP/nonexistent.o" "$TMP/l2.err" || { echo "FAIL: 缺运行期时报错信息不明确"; head -3 "$TMP/l2.err"; exit 1; }
 
 echo "win64 可用性：asm $asm_n 例 + build -c $build_n 例（COFF）+ 链接 PE32+（全运行期）+ wine 实跑 $run_n 例（输出逐字节一致）"

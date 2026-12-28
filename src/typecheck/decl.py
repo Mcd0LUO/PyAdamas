@@ -288,14 +288,8 @@ class Checker:
     def narrow_apply(self, name: str, pos: int) -> None:
         _Checker_narrow_apply(self, name, pos)
 
-    def narrow_target(self, cond: Node) -> str:
-        return _Checker_narrow_target(self, cond)
-
     def narrow_cond(self, cond: Node, truth: int) -> None:
         _Checker_narrow_cond(self, cond, truth)
-
-    def record_merge(self, names: list[str], tys: list[Ty], name: str, ty: Ty) -> None:
-        _Checker_record_merge(self, names, tys, name, ty)
 
     def exec_if(self, st: Node, conds: list[Node], bodies: list[list[Node]], orelse: list[Node]) -> None:
         _Checker_exec_if(self, st, conds, bodies, orelse)
@@ -339,9 +333,6 @@ class Checker:
     def builtin_ty(self, fname: str, arg_tys: list[Ty], arg_nodes: list[Node], kw_names: list[str], kw_tys: list[Ty], line: int) -> Ty:
         return _Checker_builtin_ty(self, fname, arg_tys, arg_nodes, kw_names, kw_tys, line)
 
-    def has_break(self, st: Node) -> bool:
-        return _Checker_has_break(self, st)
-
     def has_yield(self, st: Node) -> bool:
         return _Checker_has_yield(self, st)
 
@@ -368,4 +359,3 @@ class Checker:
 
     def has_yield_in(self, stmts: list[Node]) -> bool:
         return _Checker_has_yield_in(self, stmts)
-

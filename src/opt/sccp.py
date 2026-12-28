@@ -152,21 +152,6 @@ def sccp_bad_layout(f: IRFunc) -> int:
     return 0
 
 
-def sccp_count_defs(f: IRFunc, nv: int) -> list[int]:
-    ndefs: list[int] = ir_zero_list(nv)
-    bi: int = 0
-    while bi < len(f.blocks):
-        insts: list[IRInst] = f.blocks[bi].insts
-        ii: int = 0
-        while ii < len(insts):
-            d: int = insts[ii].dst
-            if d >= 0 and d < nv:
-                ndefs[d] += 1
-            ii += 1
-        bi += 1
-    return ndefs
-
-
 # A branch folds only for a definite boolean constant.
 def sccp_branch_select(ins: IRInst, result: SCCPResult) -> int:
     if ins.op != "branch" or len(ins.uses) != 1:
@@ -618,13 +603,13 @@ def sccp_analyze(f: IRFunc) -> SCCPResult:
             result.reachable[i] = 1
             i += 1
         return result
-    ndefs = sccp_count_defs(f, nv)
+    ndefs = opt_count_defs(f, nv)
     i = 0
     while i < nv:
         if ndefs[i] != 1:
             result.kind[i] = SCCP_OVER
         i += 1
-    dtype = opt_def_types(f, nv)
+    dtype = opt_def_types(f, nv, ndefs)
     exe = ir_zero_list(nb)
     if nb > 0:
         exe[0] = 1

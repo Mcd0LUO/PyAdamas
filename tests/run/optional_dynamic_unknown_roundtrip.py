@@ -1,8 +1,6 @@
 # Dynamic unknown/object domain must preserve None tag and integer 0:
 # dict get, generator next defaults and object pass-through must not confuse them.
-# Optional[int] shares the pa_dyn_none() singleton with dynamic domain;
-# Optional[bool]/Optional[float] still use False/0.0 sentinels;
-# boundary diagnostics writing unknown into numeric Optional slots covered by optional_dynamic_numeric_boundary_diagnostic.py.
+# Numeric optionals share the None singleton with the dynamic domain.
 
 
 def ident(value: object) -> object:

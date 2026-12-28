@@ -87,7 +87,7 @@ def pymod_ensure(imports_ctx: PyImportContext, srcpath: str, mod: str) -> bool:
     sp: str = pymod_find_source(imports_ctx, srcpath, mod)
     if sp == "":
         return False
-    src: str = read_source(sp)
+    src: str = pymod_read_input(imports_ctx, srcpath, mod, sp)
     tree: Node = parse_source(src)
     if tree.kind != "SEQ" or tree.head != "Module":
         return False
@@ -350,16 +350,16 @@ def pymod_gen_import(m: IrMod, f: IrFn, n: Node) -> bool:
     i = 0
     while i < cnt:
         if not pymod_is_module(m.imports, imports[i].mod):
-            unsup("import " + imports[i].mod + " (混合 native/纯 Python 模块导入未建模)")
+            unsup("import " + imports[i].mod + "  (mixed native/pure-Python module import not modeled)")
         i += 1
     i = 0
     while i < cnt:
         mname: str = imports[i].mod
         bind: str = imports[i].bind
         if mname.find(".") >= 0 and bind == mname:
-            unsup("import " + mname + " (请使用 as 别名)")
+            unsup("import " + mname + "  (use an as alias)")
         if not pymod_ensure(m.imports, m.srcpath, mname):
-            unsup("import " + mname + " (模块源未找到/接口提取失败)")
+            unsup("import " + mname + "  (module source not found or interface extraction failed)")
         pymod_emit_alias(m, f, bind, mname)
         i += 1
     return True
@@ -507,8 +507,29 @@ def pymod_from_ty(imports_ctx: PyImportContext, nm: str) -> str:
     return pymod_from_row(imports_ctx, nm).ty
 
 
-def pymod_from_ret(imports_ctx: PyImportContext, nm: str) -> str:
-    binding: PySymbolBinding = pymod_from_row(imports_ctx, nm)
+class MemberCallTarget:
+    def __init__(self, ref: PyMemberRef, native: bool, error: str) -> None:
+        self.ref: PyMemberRef = ref
+        self.native: bool = native
+        self.error: str = error
+
+
+def resolve_call_member(imports: PyImportContext, fn: Node) -> MemberCallTarget:
+    # Native tables take precedence. A recognized but unsupported name
+    # must not fall through to a Python module or a receiver method.
+    ref: PyMemberRef = mod_resolve_attr(imports, fn)
+    native: bool = ref.kind != 0
+    if not native:
+        ref = pymod_attr_resolve(imports, fn)
+    error: str = ""
+    if (native and ref.kind == 2) or ref.kind == 3:
+        error = "import " + ref.mod + " member " + ref.member + " (module member table not modeled)"
+    elif ref.kind == 2:
+        error = "import " + ref.mod + " member " + ref.member + " is not callable (a constant)"
+    return MemberCallTarget(ref, native, error)
+
+
+def pymod_from_ret(imports_ctx: PyImportContext, binding: PySymbolBinding) -> str:
     if binding.kind == 1:
         fi: int = pymod_fn_row(imports_ctx, binding.mod, binding.member)
         if fi < 0:
@@ -609,7 +630,7 @@ def pymod_default_emit(m: IrMod, f: IrFn, want: str, enc: str) -> int:
     elif enc[0:1] == "y":
         v = e_const_str_ty(m, f, intern_bytes(m, enc[1:len(enc)]), "bytes")
     else:
-        unsup("模块函数默认值未建模")
+        unsup("module function default values not modeled")
         return -1
     if want == "big" and (ty == IR_INT or ty == "u64"):
         if ty == "u64":
@@ -651,7 +672,7 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
                gi_bind: int) -> int:
     fi: int = pymod_fn_row(m.imports, mod, member)
     if fi < 0:
-        unsup("import " + mod + " member " + member + " (模块成员表未建模)")
+        unsup("import " + mod + " member " + member + " (module member table not modeled)")
     params: list[str] = m.imports.functions[fi].params
     defs: list[str] = m.imports.functions[fi].defaults
     ret: str = m.imports.functions[fi].ret
@@ -664,27 +685,13 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         callee = e_load_global(m, f, gi_bind, fty)
     else:
         callee = pymod_access(m, f, fn.kids[0], mod, member, fty, -1)
-    args: list[Node] = maybe_grp(n, "args:")
-    # Evaluate all provided args (positional then keyword order) before filling defaults in param order.
-    kw_name: list[str] = []
-    kw_node: list[Node] = []
-    i: int = 0
-    while i < len(n.groups):
-        lab: str = n.groups[i].label
-        if lab.startswith("keyword "):
-            kw_name.append(lab[8:len(lab) - 1])
-            kw_node.append(n.groups[i].kids[0])
-        i += 1
-    # kwonly params follow the "*" marker.
-    npos: int = 0
-    while npos < len(params):
-        if params[npos][0:1] == "*":
-            break
-        npos += 1
+    binding: BindingPlan = imported_binding_plan(n, params, m.imports.functions[fi].names)
+    args: list[Node] = binding.positional
+    npos: int = binding.npos
     vals: list[int] = []
     hasv: list[int] = []
     atys: list[str] = []
-    i = 0
+    i: int = 0
     while i < len(params):
         vals.append(-1)
         hasv.append(0)
@@ -701,9 +708,9 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         if args[pos].kind == "BIN" and args[pos].head == "Starred" and len(args[pos].kids) == 1:
             # Splice *dims into the packed *args list.
             if pos < npos:
-                unsup("import " + mod + " member " + member + " (*args 展开不支持固定位置形参)")
+                unsup("import " + mod + " member " + member + "  (*args expansion does not support fixed positional parameters)")
             if vty == "":
-                unsup("import " + mod + " member " + member + " (位置实参过多)")
+                unsup("import " + mod + " member " + member + "  (too many positional arguments)")
             inner_s: Node = args[pos].kids[0]
             stt_s: str = expr_type(m, env, inner_s)
             sv: int = gen_expr(m, f, env, inner_s)
@@ -721,7 +728,7 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
             continue
         if pos >= npos:
             if vty == "":
-                unsup("import " + mod + " member " + member + " (位置实参过多)")
+                unsup("import " + mod + " member " + member + "  (too many positional arguments)")
             exp_v: str = m.expect
             m.expect = vty
             aty_v: str = expr_type(m, env, args[pos])
@@ -745,33 +752,25 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         atys[pos] = aty0
         pos += 1
     # Pass A2: evaluate keyword args in source order.
-    j: int = 0
-    while j < len(kw_name):
-        pi: int = -1
-        k2: int = 0
-        while k2 < len(params):
-            if params[k2] != "*":
-                if pymod_param_name(m.imports, fi, k2) == kw_name[j]:
-                    pi = k2
-            k2 += 1
+    for segment in binding.keywords:
+        pi: int = segment.slot
         if pi < 0:
-            unsup("import " + mod + " member " + member + " (未知关键字实参 " + kw_name[j] + ")")
+            unsup("import " + mod + " member " + member + "  (unknown keyword argument " + segment.name + ")")
         if hasv[pi] == 1:
-            unsup("import " + mod + " member " + member + " (重复实参 " + kw_name[j] + ")")
+            unsup("import " + mod + " member " + member + "  (duplicate argument " + segment.name + ")")
         pty1: str = params[pi]
         exp_p1: str = m.expect
         m.expect = pty1
-        aty1: str = pymod_actual_type(m, f, env, fi, pi, kw_node[j])
-        if boxed_list_literal(kw_node[j], aty1, pty1):
-            av1: int = gen_list_typed_literal(m, f, env, kw_node[j], pty1, 1)
+        aty1: str = pymod_actual_type(m, f, env, fi, pi, segment.value)
+        if boxed_list_literal(segment.value, aty1, pty1):
+            av1: int = gen_list_typed_literal(m, f, env, segment.value, pty1, 1)
             aty1 = pty1
         else:
-            av1 = gen_expr(m, f, env, kw_node[j])
+            av1 = gen_expr(m, f, env, segment.value)
         m.expect = exp_p1
         vals[pi] = av1
         hasv[pi] = 1
         atys[pi] = aty1
-        j += 1
     # Pass A3: coerce all evaluated args in parameter order.
     i = 0
     while i < len(params):
@@ -798,10 +797,10 @@ def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
         if hasv[i] == 0:
             if i < len(defs) and defs[i] != "":
                 if defs[i] == "x":
-                    unsup("import " + mod + " member " + member + " 默认值不可字面化")
+                    unsup("import " + mod + " member " + member + " default value is not literalizable")
                 vals[i] = pymod_call_default(m, f, fn, callee, i, pty, defs[i])
             else:
-                unsup("import " + mod + " member " + member + " (实参不足)")
+                unsup("import " + mod + " member " + member + "  (too few arguments)")
         argv.append(vals[i])
         i += 1
     pymod_box_unknown_float_args(m, f, params, hasv, atys, argv)

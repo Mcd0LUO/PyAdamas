@@ -447,7 +447,8 @@ def word_loop(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> bool:
             return False
         if a[5].op != "store.slot" or a[5].sidx != a[3].sidx or len(a[5].uses) != 1 or a[5].uses[0] != a[4].dst:
             return False
-        if fold_slot_ok(f, a[3].sidx, "int") == 0 or step < 0 or f.cdef_val[step] != 1:
+        if (fold_slot_ok(f, a[3].sidx, "int") == 0 or step < 0 or
+                f.def_count[step] != 1 or f.cdef_val[step] != 1):
             return False
         acc = slot_mop(f, a[3].sidx)
         if acc == cursor or f.fp_reserved != 0:

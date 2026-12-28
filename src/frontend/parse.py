@@ -5,6 +5,11 @@ class Parser:
     pending_annots: list[Node]
     pending_kinds: list[str]
     err_line: int
+    err_col: int
+    err_end_line: int
+    err_end_col: int
+    walrus_ok: int
+    canonical_parse: int
     def __init__(self, toks: list[Tok]) -> None:
         _Parser___init__(self, toks)
 
@@ -43,6 +48,9 @@ class Parser:
 
     def parse_statement(self) -> Node:
         return _Parser_parse_statement(self)
+
+    def parse_stmt_line(self, out: list[Node]) -> None:
+        _Parser_parse_stmt_line(self, out)
 
     def parse_statement_body(self) -> Node:
         return _Parser_parse_statement_body(self)

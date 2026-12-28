@@ -110,7 +110,7 @@ fixing one without scanning all is fixing half a bug:
 | Semantics | Known sites | Consequence of missing one |
 |---|---|---|
 | float -> int conversion | codegen `cvttsd2siq` (int target / fixed-width target) + `rt_math.c` floor/ceil/trunc (round already checked) | Fixing only codegen leaves `math.floor(inf)` silently returning MIN |
-| unknown kind dispatch | `rt_dict.c` key_kind / `rt_list.c` list_value_eq + chain_elem_eq / `rt_any.c` pa_any_cmp (+ `_t`) / `rt_list.c` sort kind | Fixing only dict leaves `in`/index/`==`/`sorted` wrong for mixed containers |
+| unknown kind dispatch | `rt_dict.c` key_kind / `rt_list_compare.c` list_value_eq + chain_elem_eq / `rt_any.c` pa_any_cmp (+ `_t`) / `rt_sort.c` sort kind | Fixing only dict leaves `in`/index/`==`/`sorted` wrong for mixed containers |
 | `del` slice / slice assignment | Runtime entry (assign/del) + lowering (del once reused assign's "empty sequence" path) | Extended-step `del a[::2]` throws ValueError |
 | Dynamic comparison | `pa_any_cmp` and `pa_any_cmp_t` (with type tags on, `_t` actually runs while IR text prints the non-`_t` name) | Fixing one symbol has no effect |
 

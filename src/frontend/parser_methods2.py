@@ -66,31 +66,56 @@ def _Parser_parse_primary(self: Parser) -> Node:
                         gen.kids.append(self.parse_comp_for())
                     call.kids.append(gen)
                 else:
+                    seen_kw: int = 0
+                    seen_dstar: int = 0
+                    kw_seen: dict[str, int] = {}
                     while True:
                         if self.at('*'):
+                            if seen_dstar == 1:
+                                raise ValueError('iterable argument unpacking follows keyword argument unpacking')
                             ln_st: int = self.cur().line
                             self.adv()
                             st: Node = new_node('BIN', 'Starred')
                             st.line = ln_st
+                            wc0: int = self.walrus_ok
+                            self.walrus_ok = 1
                             st.kids.append(self.parse_namedexpr())
+                            self.walrus_ok = wc0
                             call.kids.append(st)
                         elif self.at('**'):
+                            seen_kw = 1
+                            seen_dstar = 1
                             self.adv()
+                            wc1: int = self.walrus_ok
+                            self.walrus_ok = 0
                             kw: Node = self.parse_namedexpr()
+                            self.walrus_ok = wc1
                             g: Group = Group()
                             g.label = 'keyword **:'
                             g.kids = [kw]
                             call.groups.append(g)
                         elif self.at('NAME') and self.pk(1).kind == '=':
                             kn: str = self.adv().text
+                            if kn in kw_seen:
+                                raise ValueError('keyword argument repeated: ' + kn)
+                            kw_seen[kn] = 1
+                            seen_kw = 1
                             self.adv()
+                            wc2: int = self.walrus_ok
+                            self.walrus_ok = 0
                             kv: Node = self.parse_namedexpr()
+                            self.walrus_ok = wc2
                             g2: Group = Group()
                             g2.label = 'keyword ' + kn + ':'
                             g2.kids = [kv]
                             call.groups.append(g2)
                         else:
+                            if seen_kw == 1:
+                                raise ValueError('positional argument follows keyword argument')
+                            wc3: int = self.walrus_ok
+                            self.walrus_ok = 1
                             call.kids.append(self.parse_namedexpr())
+                            self.walrus_ok = wc3
                         if not self.eat(','):
                             break
                         if self.at(')'):
@@ -165,7 +190,10 @@ def _Parser_parse_atom_impl(self: Parser) -> Node:
         return fnode
     if k == 'COMPLEX':
         t5: Tok = self.adv()
-        return new_node('LEAF', 'Constant(' + format(t5.fval, '.6g') + 'j)')
+        cnode: Node = new_node('LEAF', 'Constant(' + format(t5.fval, '.6g') + 'j)')
+        cnode.labels.append('complex')
+        cnode.ftext = format(t5.fval, '.17e')
+        return cnode
     if k == 'STRING' or k == 'FSTRING' or k == 'TSTRING':
         parts: list[Tok] = []
         while self.at('STRING') or self.at('FSTRING') or self.at('TSTRING'):
@@ -251,9 +279,12 @@ def _Parser_at_yield_end(self: Parser) -> bool:
 
 
 def _Parser_parse_paren(self: Parser) -> Node:
+    w: int = self.walrus_ok
+    self.walrus_ok = 1
     self.adv()
     if self.at(')'):
         self.adv()
+        self.walrus_ok = w
         return new_node('SEQ', 'Tuple')
     if self.looks_like_genexp():
         gen: Node = new_node('SCGE', 'GeneratorExp')
@@ -261,6 +292,7 @@ def _Parser_parse_paren(self: Parser) -> Node:
         while self.at('for') or self.at('async'):
             gen.kids.append(self.parse_comp_for())
         self.expect(')')
+        self.walrus_ok = w
         return gen
     first: Node = self.parse_namedexpr()
     if self.at(','):
@@ -271,15 +303,20 @@ def _Parser_parse_paren(self: Parser) -> Node:
                 break
             t.kids.append(self.parse_namedexpr())
         self.expect(')')
+        self.walrus_ok = w
         return t
     self.expect(')')
+    self.walrus_ok = w
     return first
 
 
 def _Parser_parse_list_or_comp(self: Parser) -> Node:
+    w: int = self.walrus_ok
+    self.walrus_ok = 1
     self.adv()
     if self.at(']'):
         self.adv()
+        self.walrus_ok = w
         return new_node('SEQ', 'List')
     first: Node = self.parse_namedexpr()
     if self.at('for') or (self.at('async') and self.pk(1).kind == 'for'):
@@ -288,6 +325,7 @@ def _Parser_parse_list_or_comp(self: Parser) -> Node:
         while self.at('for') or self.at('async'):
             n.kids.append(self.parse_comp_for())
         self.expect(']')
+        self.walrus_ok = w
         return n
     n2: Node = new_node('SEQ', 'List')
     n2.kids.append(first)
@@ -296,13 +334,17 @@ def _Parser_parse_list_or_comp(self: Parser) -> Node:
             break
         n2.kids.append(self.parse_namedexpr())
     self.expect(']')
+    self.walrus_ok = w
     return n2
 
 
 def _Parser_parse_dict_or_set(self: Parser) -> Node:
+    w: int = self.walrus_ok
+    self.walrus_ok = 1
     self.adv()
     if self.at('}'):
         self.adv()
+        self.walrus_ok = w
         return new_node('LABELED', 'Dict')
     if self.at('**'):
         n: Node = new_node('LABELED', 'Dict')
@@ -321,6 +363,7 @@ def _Parser_parse_dict_or_set(self: Parser) -> Node:
             if self.at('}'):
                 break
         self.expect('}')
+        self.walrus_ok = w
         return n
     first: Node = self.parse_namedexpr()
     if self.at(':'):
@@ -333,6 +376,7 @@ def _Parser_parse_dict_or_set(self: Parser) -> Node:
             while self.at('for') or self.at('async'):
                 dc.kids.append(self.parse_comp_for())
             self.expect('}')
+            self.walrus_ok = w
             return dc
         dn: Node = new_node('LABELED', 'Dict')
         one_group(dn, 'key:', first)
@@ -350,6 +394,7 @@ def _Parser_parse_dict_or_set(self: Parser) -> Node:
             one_group(dn, 'key:', k2)
             one_group(dn, 'value:', self.parse_namedexpr())
         self.expect('}')
+        self.walrus_ok = w
         return dn
     if self.at('for') or self.at('async'):
         sc: Node = new_node('SCGE', 'SetComp')
@@ -357,6 +402,7 @@ def _Parser_parse_dict_or_set(self: Parser) -> Node:
         while self.at('for') or self.at('async'):
             sc.kids.append(self.parse_comp_for())
         self.expect('}')
+        self.walrus_ok = w
         return sc
     sn: Node = new_node('SEQ', 'Set')
     sn.kids.append(first)
@@ -365,6 +411,7 @@ def _Parser_parse_dict_or_set(self: Parser) -> Node:
             break
         sn.kids.append(self.parse_namedexpr())
     self.expect('}')
+    self.walrus_ok = w
     return sn
 
 
@@ -443,6 +490,53 @@ def _Parser_maybe_func_arrow(self: Parser, e: Node) -> Node:
     sub.kids.append(tup)
     return sub
 
+
+def _Parser_fstring_pos(tok: Tok, idx: int) -> tuple[int, int]:
+    s: str = tok.text
+    ln: int = tok.body_line
+    col: int = tok.body_col
+    if ln <= 0:
+        ln = tok.line
+    if col <= 0:
+        col = tok.col
+    k: int = 0
+    while k < idx and k < len(s):
+        if ord(s[k]) == 10:
+            ln += 1
+            col = 1
+        else:
+            col += 1
+        k += 1
+    return (ln, col)
+
+def _Parser_fstring_sub_index(expr_src: str, sub_line: int, sub_col: int) -> int:
+    idx: int = 0
+    if sub_line <= 1:
+        idx = sub_col - 2
+    else:
+        ln: int = 1
+        pos: int = 0
+        while ln < sub_line and pos < len(expr_src):
+            if ord(expr_src[pos]) == 10:
+                ln += 1
+            pos += 1
+        idx = pos + sub_col - 1
+    if idx < 0:
+        idx = 0
+    if idx > len(expr_src) + 1:
+        idx = len(expr_src) + 1
+    return idx
+
+def _Parser_fstring_map_lines(n: Node, delta: int) -> None:
+    if n.line > 0:
+        n.line = n.line + delta
+    for k in n.kids:
+        _Parser_fstring_map_lines(k, delta)
+    for g in n.groups:
+        for k in g.kids:
+            _Parser_fstring_map_lines(k, delta)
+    for d in n.dec_exprs:
+        _Parser_fstring_map_lines(d, delta)
 
 def _Parser_parse_fstring_values(self: Parser, tok: Tok) -> list[Node]:
     out: list[Node] = []
@@ -567,6 +661,9 @@ def _Parser_parse_fstring_values(self: Parser, tok: Tok) -> list[Node]:
         if lead < 0:
             raise ValueError('empty expression in f-string')
         expr_src = expr_src[lead:]
+        expr_off: int = expr_start + lead
+        base_pos: tuple[int, int] = _Parser_fstring_pos(tok, expr_off)
+        base_line: int = base_pos[0]
         if self_doc:
             out.append(new_node('LEAF', 'Constant(' + quote_str(raw) + ')'))
         conv: int = -1
@@ -574,8 +671,47 @@ def _Parser_parse_fstring_values(self: Parser, tok: Tok) -> list[Node]:
             conv = 114
         wrapped: str = '(' + expr_src + ')'
         sub: Parser = Parser(Lexer(wrapped).run())
-        ve: Node = sub.parse_fstring_expr()
+        ve: Node = Node()
+        try:
+            ve = sub.parse_fstring_expr()
+        except ValueError:
+            sl: int = sub.err_line
+            sc: int = sub.err_col
+            sel: int = sub.err_end_line
+            sec: int = sub.err_end_col
+            if sc == 0:
+                spos: int = sub.pos
+                if spos >= len(sub.toks):
+                    spos = len(sub.toks) - 1
+                if spos < 0:
+                    spos = 0
+                st: Tok = sub.toks[spos]
+                sl = st.line
+                sc = st.col
+                wd: int = len(st.text)
+                if st.kind in ('STRING', 'BYTES', 'FSTRING', 'TSTRING'):
+                    wd = 1
+                if wd < 1:
+                    wd = 1
+                sel = st.line
+                sec = st.col + wd
+            si: int = _Parser_fstring_sub_index(expr_src, sl, sc)
+            ei: int = _Parser_fstring_sub_index(expr_src, sel, sec)
+            p0: tuple[int, int] = _Parser_fstring_pos(tok, expr_off + si)
+            p1: tuple[int, int] = _Parser_fstring_pos(tok, expr_off + ei)
+            self.err_line = p0[0]
+            self.err_col = p0[1]
+            self.err_end_line = p1[0]
+            self.err_end_col = p1[1]
+            raise
+        if self.canonical_parse == 0:
+            _Parser_fstring_map_lines(ve, base_line - 1)
         fv: Node = new_node('FMT', 'FormattedValue(conv=' + str(conv) + ')')
+        if self.canonical_parse == 0:
+            if ve.line > 0:
+                fv.line = ve.line
+            else:
+                fv.line = base_line
         if tok.kind == 'TSTRING':
             fv.params = expr_src.strip()
         one_group(fv, 'value:', ve)
@@ -592,8 +728,6 @@ def _Parser_parse_fstring_values(self: Parser, tok: Tok) -> list[Node]:
                 else:
                     raise ValueError('invalid conversion in f-string')
                 p += 1
-            if spec_pos >= 0 and spec_pos > conv_pos:
-                p = spec_pos
             if p < i and s[p] != ':' and s[p] != '}':
                 raise ValueError('unexpected chars after conversion')
             fv.head = 'FormattedValue(conv=' + str(conv) + ')'
@@ -603,6 +737,11 @@ def _Parser_parse_fstring_values(self: Parser, tok: Tok) -> list[Node]:
             stok.kind = 'FSTRING'
             stok.text = spec_src
             stok.raw = tok.raw
+            if self.canonical_parse == 0:
+                spos2: tuple[int, int] = _Parser_fstring_pos(tok, spec_pos + 1)
+                stok.line = spos2[0]
+                stok.body_line = spos2[0]
+                stok.body_col = spos2[1]
             spec_vals: list[Node] = self.parse_fstring_values(stok)
             if len(spec_vals) > 0:
                 spec_node: Node = new_node('SEQ', 'JoinedStr')
@@ -625,6 +764,8 @@ def _Parser_parse_fstring_expr(self: Parser) -> Node:
 
 
 def _Parser_parse_subscript_slice(self: Parser) -> Node:
+    w: int = self.walrus_ok
+    self.walrus_ok = 1
     first: Node = Node()
     has_first: bool = False
     if not self.at(':'):
@@ -645,6 +786,7 @@ def _Parser_parse_subscript_slice(self: Parser) -> Node:
         first = s
         has_first = True
     if not self.at(','):
+        self.walrus_ok = w
         return first
     t: Node = new_node('SEQ', 'Tuple')
     t.line = first.line
@@ -671,6 +813,7 @@ def _Parser_parse_subscript_slice(self: Parser) -> Node:
                     one_group(s2, 'step:', self.parse_namedexpr())
             item = s2
         t.kids.append(item)
+    self.walrus_ok = w
     return t
 
 
@@ -692,3 +835,118 @@ def _Parser_looks_like_genexp(self: Parser) -> bool:
         i += 1
     return False
 
+
+def dq() -> str:
+    return chr(34)
+
+def quote_str(s: str) -> str:
+    pieces: list[str] = [dq()]
+    for c in s:
+        if c == dq():
+            pieces.append(chr(92) + dq())
+        elif c == chr(92):
+            pieces.append(chr(92) + chr(92))
+        elif ord(c) == 10:
+            pieces.append(chr(92) + 'n')
+        elif ord(c) == 9:
+            pieces.append(chr(92) + 't')
+        else:
+            pieces.append(c)
+    pieces.append(dq())
+    return ''.join(pieces)
+
+def to_latin1_text(c: str) -> str:
+    if ord(c) < 128:
+        return c
+    out: str = ''
+    for b in c.encode():
+        out += chr(b)
+    return out
+
+def quote_bytes(s: str) -> str:
+    pieces: list[str] = [dq()]
+    for c in s:
+        o: int = ord(c)
+        if o == 34:
+            pieces.append(chr(92) + dq())
+        elif o == 92:
+            pieces.append(chr(92) + chr(92))
+        elif o == 10:
+            pieces.append(chr(92) + 'n')
+        elif o == 9:
+            pieces.append(chr(92) + 't')
+        elif o > 255:
+            pieces.append(c)
+        elif o >= 128:
+            pieces.append(chr(57344 + o))
+        else:
+            pieces.append(c)
+    pieces.append(dq())
+    return ''.join(pieces)
+
+def _Parser_is_compound_stmt(k: str) -> bool:
+    return k == 'IF' or k == 'WHILE' or k == 'FOR' or k == 'FUNCDEF' or k == 'CLASSDEF' or k == 'TRY' or k == 'WITH' or k == 'MATCH' or k == 'STRUCTDEF'
+
+def _Parser_parse_stmt_line(self: Parser, out: list[Node]) -> None:
+    s: Node = self.parse_statement()
+    out.append(s)
+    if _Parser_is_compound_stmt(s.kind):
+        return
+    while True:
+        k: str = self.cur().kind
+        if k == ';':
+            self.adv()
+            if self.at('NEWLINE') or self.at('END') or self.at('DEDENT'):
+                break
+            if self.at(';'):
+                raise ValueError('invalid syntax')
+            line0: int = self.cur().line
+            s2: Node = self.parse_simple_statement()
+            s2.line = line0
+            out.append(s2)
+            continue
+        if k == 'NEWLINE' or k == 'END' or k == 'DEDENT':
+            break
+        raise ValueError('unexpected token after statement')
+    if self.at('NEWLINE'):
+        self.adv()
+def _Parser_parse_import(self: Parser) -> Node:
+    self.adv()
+    head: str = 'Import'
+    bound: list[str] = []
+    while True:
+        nm: str = self.parse_dotted_name()
+        bname: str = nm
+        if self.at('as'):
+            self.adv()
+            bname = self.expect('NAME').text
+            nm = nm + ' as ' + bname
+        head += ' ' + nm
+        bound.append(bname)
+        if not self.eat(','):
+            break
+    n: Node = new_node('LEAF', head)
+    n.imp_names = bound
+    return n
+
+
+def _Parser_parse_cimport(self: Parser) -> Node:
+    self.adv()
+    head: str = 'CImport'
+    while True:
+        nm: str = self.parse_dotted_name()
+        if self.at('as'):
+            self.adv()
+            nm = nm + ' as ' + self.expect('NAME').text
+        head += ' ' + nm
+        if not self.eat(','):
+            break
+    return new_node('LEAF', head)
+
+
+def _Parser_parse_dotted_name(self: Parser) -> str:
+    nm: str = self.expect('NAME').text
+    while self.at('.'):
+        self.adv()
+        nm += '.' + self.expect('NAME').text
+    return nm

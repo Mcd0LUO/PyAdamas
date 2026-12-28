@@ -133,19 +133,34 @@ static void mt_time_seed(PyAdamasRandom* r) {
     mt_seed_i64(r, (int64_t)(x >> 1));
 }
 
-PyAdamasRandom* pa_random_new(int64_t seed) {
-    PyAdamasRandom* r = (PyAdamasRandom*)rc_alloc((int64_t)sizeof(PyAdamasRandom), NULL, NULL,
-                                          PYADAMAS_RC_OBJ_RANDOM);
-    pa_random_seed(r, seed);
+static PyAdamasRandom* random_alloc(void) {
+    return (PyAdamasRandom*)rc_alloc((int64_t)sizeof(PyAdamasRandom), NULL, NULL,
+                                     PYADAMAS_RC_OBJ_RANDOM);
+}
+
+PyAdamasRandom* pa_random_new_i64(int64_t seed) {
+    PyAdamasRandom* r = random_alloc();
+    mt_seed_i64(r, seed);
     return r;
 }
 
+PyAdamasRandom* pa_random_new_auto(void) {
+    PyAdamasRandom* r = random_alloc();
+    mt_time_seed(r);
+    return r;
+}
+
+void pa_random_seed_i64(PyAdamasRandom* r, int64_t seed) { mt_seed_i64(r, seed); }
+void pa_random_seed_auto(PyAdamasRandom* r) { mt_time_seed(r); }
+
+/* Keep sentinel decoding confined to entry points used by older emitters. */
+PyAdamasRandom* pa_random_new(int64_t seed) {
+    return seed == INT64_MIN ? pa_random_new_auto() : pa_random_new_i64(seed);
+}
+
 void pa_random_seed(PyAdamasRandom* r, int64_t seed) {
-    // INT64_MIN sentinel means omitted seed: seed from time + pid.
-    if (seed == INT64_MIN)
-        mt_time_seed(r);
-    else
-        mt_seed_i64(r, seed);
+    if (seed == INT64_MIN) mt_time_seed(r);
+    else mt_seed_i64(r, seed);
 }
 
 double pa_random_next(PyAdamasRandom* r) { return mt_next_double(r); }
@@ -184,14 +199,25 @@ static int g_rng_ready = 0;
 
 static PyAdamasRandom* global_rng(void) {
     if (!g_rng_ready) {
-        pa_random_seed(&g_rng, INT64_MIN);
+        mt_time_seed(&g_rng);
         g_rng_ready = 1;
     }
     return &g_rng;
 }
 
+void pa_random_gseed_i64(int64_t seed) {
+    mt_seed_i64(&g_rng, seed);
+    g_rng_ready = 1;
+}
+
+void pa_random_gseed_auto(void) {
+    mt_time_seed(&g_rng);
+    g_rng_ready = 1;
+}
+
 void pa_random_gseed(int64_t seed) {
-    pa_random_seed(global_rng(), seed);
+    if (seed == INT64_MIN) pa_random_gseed_auto();
+    else pa_random_gseed_i64(seed);
 }
 
 double pa_random_gnext(void) { return mt_next_double(global_rng()); }

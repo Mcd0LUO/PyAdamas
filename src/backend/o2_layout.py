@@ -912,42 +912,13 @@ def o2_layout_plan(m: Module, f: Func) -> None:
     f.layout_next = nxt
 
 
-def lay_emit_func_blocks(st: EmitState, m: Module, f: Func, skip0: int) -> int:
-    # Emit blocks in layout order and return the last emitted block index.
-    # Align hot loop bodies (.p2align 4) before filtered loop headers (.p2align 5).
-    # skip0=1 omits bb0 when entry peeling is active.
-    order: list[int] = f.layout_order
-    if len(order) != len(f.blocks):
-        bi: int = 0
-        for b in f.blocks:
-            if bi != b.blk:
-                fail("non-contiguous block labels in " + f.irname)
-            if skip0 == 1 and bi == 0:
-                bi += 1
-                continue
-            if f.loop_header[bi] == 1:
-                emit(st, "\t.p2align 5")
-            emit(st, block_label(f.idx, bi) + ":")
-            emit_block(st, m, f, b, bi)
-            bi += 1
-        return len(f.blocks) - 1
-    k: int = 0
-    while k < len(order):
-        bi = order[k]
-        prev_falls: int = 0
-        if k > 0:
-            prev_falls = lay_prev_falls(f, order[k - 1], bi)
-        body_align: bool = False
-        if f.layout_hot_body[bi] == 1:
-            body_align = True
-            if prev_falls == 1:
-                if f.layout_backedge[order[k - 1]] == 1:
-                    body_align = False
-        if body_align:
-            emit(st, "\t.p2align 4")
-        elif f.layout_raw_lh[bi] == 1 and prev_falls == 0:
-            emit(st, "\t.p2align 5")
-        emit(st, block_label(f.idx, bi) + ":")
-        emit_block(st, m, f, f.blocks[bi], bi)
-        k += 1
-    return order[len(order) - 1]
+def layout_alignment(f: Func, order: list[int], k: int) -> int:
+    bi: int = order[k]
+    prev_falls: int = 0
+    if k > 0:
+        prev_falls = lay_prev_falls(f, order[k - 1], bi)
+    if f.layout_hot_body[bi] == 1 and not (prev_falls == 1 and f.layout_backedge[order[k - 1]] == 1):
+        return 4
+    if f.layout_raw_lh[bi] == 1 and prev_falls == 0:
+        return 5
+    return 0

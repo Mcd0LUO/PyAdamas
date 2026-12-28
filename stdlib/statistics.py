@@ -101,40 +101,61 @@ def _fmean(data: list[float]) -> float:
     return math.fsum(data) / n
 
 
-def _center(data: list[float], mu: object) -> float:
-    if mu is None:
-        return _fmean(data)
-    return float(mu)
-
-
-def _ss(data: list[float], mu: object) -> float:
-    """sum((x - mu)**2); use the fsum mean when mu is None.
-
-    With nan/inf present, follow CPython's _ss special-value branch: sum the
-    non-finite values when mu is omitted (so inf/-inf/nan propagate), or sum
-    (x - mu)**2 when mu is given explicitly.
-    """
-    n = len(data)
-    if n < 1:
-        return 0.0
+def _spread(data: list[float], mu: object, divisor: int, root: bool) -> float:
+    """Scale before subtracting or squaring; undo scaling after division/root."""
+    peak = 0.0
     special = 0.0
     has_special = False
     for v in data:
-        if math.isnan(v) or math.isinf(v):
+        if not math.isfinite(v):
             has_special = True
             if mu is None:
-                special = special + v
+                special += v
             else:
                 d = v - float(mu)
-                special = special + d * d
+                special += d * d
+        elif abs(v) > peak:
+            peak = abs(v)
+    if mu is not None and not math.isfinite(float(mu)) and not has_special:
+        has_special = True
+        special = float(mu) * float(mu)
     if has_special:
+        if root:
+            raise ValueError("inf or nan encountered in data")
         return special
-    c = _center(data, mu)
-    devs: list[float] = []
+
+    if mu is not None and abs(float(mu)) > peak:
+        peak = abs(float(mu))
+    # Binary factors preserve significands and leave room for a list-length sum.
+    scale = 1.0
+    if peak > 1e140:
+        scale = math.pow(2.0, 576.0)
+    elif peak > 0.0 and peak < 1e-130:
+        scale = math.pow(2.0, -576.0)
+    origin = 0.0
+    if mu is not None:
+        center = float(mu) / scale
+    elif scale == 1.0:
+        center = math.fsum(data) / len(data)
+    else:
+        # Shift first so even adjacent large floats retain their spread.
+        origin = data[0] / scale
+        offsets: list[float] = []
+        for v in data:
+            offsets.append(v / scale - origin)
+        center = math.fsum(offsets) / len(data)
+    squares: list[float] = []
     for v in data:
-        d = v - c
-        devs.append(d * d)
-    return math.fsum(devs)
+        d = (v / scale - origin) - center
+        squares.append(d * d)
+    result = math.fsum(squares) / divisor
+    if root:
+        result = math.sqrt(result) * scale
+    else:
+        result = result * scale * scale
+    if math.isinf(result):
+        raise OverflowError("integer division result too large for a float")
+    return result
 
 
 def _sqrtprod(x: float, y: float) -> float:
@@ -211,6 +232,7 @@ def mean(data: list[float]) -> float:
     pos_inf = False
     neg_inf = False
     has_nan = False
+    peak = 0.0
     for v in data:
         if math.isnan(v):
             has_nan = True
@@ -219,6 +241,8 @@ def mean(data: list[float]) -> float:
                 pos_inf = True
             else:
                 neg_inf = True
+        elif abs(v) > peak:
+            peak = abs(v)
     if has_nan:
         return math.nan
     if pos_inf and neg_inf:
@@ -227,6 +251,20 @@ def mean(data: list[float]) -> float:
         return math.inf
     if neg_inf:
         return -math.inf
+    if peak > 1e308 / n:
+        # Keep the intermediate sum finite without rounding each term by n.
+        scale = 1.0
+        while scale < n:
+            scale *= 2.0
+        scaled: list[float] = []
+        for v in data:
+            scaled.append(v / scale)
+        avg = math.fsum(scaled) / (n / scale)
+        if avg > peak:
+            return peak
+        if avg < -peak:
+            return -peak
+        return avg
     return math.fsum(data) / n
 
 
@@ -444,7 +482,7 @@ def pvariance(data: list[float], mu: object = None) -> float:
     n = len(data)
     if n < 1:
         raise StatisticsError("pvariance requires at least one data point")
-    return _ss(data, mu) / n
+    return _spread(data, mu, n, False)
 
 
 def variance(data: list[float], xbar: object = None) -> float:
@@ -455,21 +493,19 @@ def variance(data: list[float], xbar: object = None) -> float:
     n = len(data)
     if n < 2:
         raise StatisticsError("variance requires at least two data points")
-    return _ss(data, xbar) / (n - 1)
+    return _spread(data, xbar, n - 1, False)
 
 
 def pstdev(data: list[float], mu: object = None) -> float:
-    mss = pvariance(data, mu)
-    if math.isnan(mss) or math.isinf(mss):
-        raise ValueError("inf or nan encountered in data")
-    return math.sqrt(mss)
+    if len(data) < 1:
+        raise StatisticsError("pstdev requires at least one data point")
+    return _spread(data, mu, len(data), True)
 
 
 def stdev(data: list[float], xbar: object = None) -> float:
-    mss = variance(data, xbar)
-    if math.isnan(mss) or math.isinf(mss):
-        raise ValueError("inf or nan encountered in data")
-    return math.sqrt(mss)
+    if len(data) < 2:
+        raise StatisticsError("stdev requires at least two data points")
+    return _spread(data, xbar, len(data) - 1, True)
 
 
 # -- quantiles ---------------------------------------------------------

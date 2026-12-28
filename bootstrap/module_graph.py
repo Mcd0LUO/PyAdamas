@@ -4,6 +4,7 @@ are resolved against declarations from the entire graph, not the previous module
 """
 import ast
 import builtins
+from collections import Counter
 from dataclasses import dataclass
 import symtable
 
@@ -41,6 +42,51 @@ class InitScan(splice._LoadScanner):
     def __init__(self):
         super().__init__()
         self.calls = {}
+        self.stores = Counter()
+        self.aliases = {}
+
+    def scan(self, node):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            self.stores.update(arg.arg for arg in ast.iter_child_nodes(node.args)
+                               if isinstance(arg, ast.arg))
+        for stmt in node.body:
+            self.visit(stmt)
+        # Only straight-line, single-name assignments can establish aliases.
+        declarations = splice.top_binding_nodes(node)
+        for name, stmt, kind in declarations:
+            if kind == "global" and isinstance(stmt.value, ast.Name) and self.stores[name] == 1:
+                self.aliases[name] = stmt.value.id
+        return declarations
+
+    def visit_Name(self, node):
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            self.stores[node.id] += 1
+        super().visit_Name(node)
+
+    def visit_ClassDef(self, node):
+        self.stores[node.name] += 1
+        # Class members do not rebind names in the enclosing scope.
+        outer = self.stores
+        self.stores = Counter()
+        super().visit_ClassDef(node)
+        self.stores = outer
+
+    def visit_Match(self, node):
+        for case in node.cases:
+            for part in ast.walk(case.pattern):
+                if isinstance(part, (ast.MatchAs, ast.MatchStar)) and part.name:
+                    self.stores[part.name] += 1
+                elif isinstance(part, ast.MatchMapping) and part.rest:
+                    self.stores[part.rest] += 1
+        self.generic_visit(node)
+
+    def visit_alias(self, node):
+        self.stores[node.asname or node.name.split(".")[0]] += 1
+
+    def visit_ExceptHandler(self, node):
+        if node.name:
+            self.stores[node.name] += 1
+        self.generic_visit(node)
 
     def record(self, target):
         if isinstance(target, ast.Name):
@@ -50,6 +96,8 @@ class InitScan(splice._LoadScanner):
         elif (isinstance(target, ast.Attribute) and isinstance(target.value, ast.Call)
               and isinstance(target.value.func, ast.Name)):
             key = (target.value.func.id, target.attr)
+        elif not isinstance(target, ast.Attribute):
+            raise ValueError(f"indirect initializer call at line {target.lineno}: {ast.unparse(target)}")
         else:
             return
         self.calls.setdefault(key, target.lineno)
@@ -59,6 +107,7 @@ class InitScan(splice._LoadScanner):
         self.generic_visit(node)
 
     def _visit_def_header(self, node):
+        self.stores[node.name] += 1
         for decorator in node.decorator_list:
             self.record(decorator)
         super()._visit_def_header(node)
@@ -80,19 +129,44 @@ def body_effects(fn, cls):
             bindings.pop(name, None)
         bindings.update(dict.fromkeys(scope["locals"]))
         scan = InitScan()
-        for stmt in node.body:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                bindings[stmt.name] = (stmt, bindings)
-            scan.visit(stmt)
+        for name, stmt, kind in scan.scan(node):
+            if name not in scope["locals"] or scan.stores[name] != 1:
+                continue
+            if kind == "def":
+                bindings[name] = (stmt, bindings)
+            elif name in scan.aliases:
+                # A string denotes a global; tuples carry the defining closure.
+                source = scan.aliases[name]
+                bindings[name] = bindings.get(source, source)
+        captured = enclosing.keys() - scope["locals"] - scope["globals"]
+        for name in sorted(scan.stores.keys() & captured):
+            raise ValueError(f"indirect initializer writes captured binding {name} at line {node.lineno}")
         effects.loads.update(scan.loads - bindings.keys())
         for (name, method), line in scan.calls.items():
             if name not in bindings:
                 effects.calls[name, method] = line
             elif method and name == "self" and cls:
                 effects.calls[cls, method] = line
+            elif isinstance(bindings[name], str):
+                effects.calls[bindings[name], method] = line
             elif bindings[name] is not None and not method:
                 todo.append(bindings[name])
+            elif not method:
+                raise ValueError(f"indirect initializer call at line {line}: {name}")
     return effects
+
+
+def reachable_effects(provider, decl, method):
+    # units._declarations removes bodies from cached/parallel trees. Recover
+    # only reachable definitions and retain the original diagnostic lines.
+    text = "".join(provider.lines[decl.lineno - 1:decl.end_lineno])
+    node = ast.parse(text).body[0]
+    ast.increment_lineno(node, decl.lineno - 1)
+    if isinstance(node, ast.ClassDef):
+        fn = next((m for m in node.body if isinstance(m, ast.FunctionDef)
+                   and m.name == (method or "__init__")), None)
+        return body_effects(fn, node.name) if fn else InitScan()
+    return InitScan() if method else body_effects(node, "")
 
 
 def initializer_dependencies(root, modules, owners, definitions, cache):
@@ -101,32 +175,33 @@ def initializer_dependencies(root, modules, owners, definitions, cache):
     deps = {owners[s] for s in root.eager.loads if s in owners and owners[s] != root.name}
     seen = set()
     for call, line in sorted(root.eager.calls.items(), key=lambda item: item[1]):
-        todo = [call]
+        todo = [(call, root)]
         while todo:
-            key = todo.pop()
+            key, caller = todo.pop()
+            name, method = key
+            if not method and name in caller.writes:
+                raise ValueError(f"{root.name}:{line}: indirect initializer call through {name}")
             if key in seen:
                 continue
             seen.add(key)
-            name, method = key
-            if name not in definitions:
+            if name not in owners:
                 continue
             provider = modules[owners[name]]
+            scan = provider.eager
+            if name in scan.aliases:
+                todo.append(((scan.aliases[name], method), provider))
+                continue
+            if not method and (name not in definitions or scan.stores[name] > 1):
+                raise ValueError(f"{root.name}:{line}: indirect initializer call through {name}")
+            if name not in definitions:
+                continue
             if key not in cache:
-                # units._declarations removes bodies from cached/parallel trees.
-                # Recover only reachable definitions from their original lines.
-                decl = definitions[name]
-                text = "".join(provider.lines[decl.lineno - 1:decl.end_lineno])
-                node = ast.parse(text).body[0]
-                if isinstance(node, ast.ClassDef):
-                    fn = next((m for m in node.body if isinstance(m, ast.FunctionDef)
-                               and m.name == (method or "__init__")), None)
-                    cache[key] = body_effects(fn, name) if fn else InitScan()
-                elif not method:
-                    cache[key] = body_effects(node, "")
-                else:
-                    continue
+                try:
+                    cache[key] = reachable_effects(provider, definitions[name], method)
+                except ValueError as exc:
+                    raise ValueError(f"{root.name}:{line}: in {provider.name}.{name}: {exc}") from exc
             effects = cache[key]
-            todo.extend(effects.calls)
+            todo.extend((target, provider) for target in effects.calls)
             for symbol in effects.loads:
                 if symbol not in owners:
                     continue
@@ -149,14 +224,19 @@ def parse(name, text, tree):
     local = {s.get_name() for s in table.get_symbols() if s.is_assigned() or s.is_imported()}
     reads, writes = set(), {}
     global_accesses(table, reads, writes)
+    scan = InitScan()
+    # A nested global write invalidates an otherwise single-assignment alias.
+    scan.stores.update(s for s, explicit in writes.items() if explicit)
+    declarations = scan.scan(tree)
+    for symbol, stmt, _ in declarations:
+        source = scan.aliases.get(symbol)
+        if source in exports and exports[source]["line"] > stmt.lineno:
+            del scan.aliases[symbol]
     # A function cannot manufacture an undeclared global in the shared namespace.
     # Keep ordinary top-level loop variables/imports for conflict checks only.
     writes = {s: explicit for s, explicit in writes.items() if s not in exports}
     # u64 is a built-in fixed-width scalar type (local annotations show up in symtable globals), not a module export.
     reads -= local | {"__conditional_annotations__", "u64"}
-    scan = InitScan()
-    for node in tree.body:
-        scan.visit(node)
     return Module(name, tree, lines, exports, reads, writes, scan)
 
 

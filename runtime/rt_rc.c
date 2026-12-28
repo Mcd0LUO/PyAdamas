@@ -26,8 +26,9 @@ void pa_rc_inc_slow(void* p) {
     if (rc_stats_on) stat_rc_inc++;
     if (!p) return;
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
-    if (h->rc <= 0) panic_c("refcount increment on a freed object");
+    uint32_t count = pa_rc_count_snapshot(h);
+    if (count == PYADAMAS_RC_IMMORTAL) return;
+    if (count == 0) panic_c("refcount increment on a freed object");
     if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
         __atomic_add_fetch(&h->rc, 1, __ATOMIC_SEQ_CST);
         return;
@@ -78,13 +79,13 @@ static void rc_destroy_drain(void) {
 void pa_rc_dec_slow(void* p) {
     /* Entry fast path for zero-RC SSO strings in exact-RC mode: return straight to str_pool
        when stats, GC phase, atomic RC, weakref hooks, and diagnostics are all inactive. */
-    if (__builtin_expect(p != NULL, 1)) {
+    if (__builtin_expect(p != NULL && !pa_rc_atomic_enabled, 1)) {
         PyAdamasRc* fh = (PyAdamasRc*)p - 1;
         /* Check kind first so non-strings bail out in minimal instructions. */
         if (__builtin_expect(fh->kind == PYADAMAS_RC_STR && pa_str_sso_fast &&
                                  (fh->marked & ~PYADAMAS_STR_SPECIAL) == PYADAMAS_RC_UNTRACKED &&
                                  fh->rc == 1 && pa_gc_phase_fast == 0 &&
-                                 !pa_rc_atomic_enabled && pa_weak_hook == NULL,
+                                 pa_weak_hook == NULL,
                              0)) {
             if (fh->marked & PYADAMAS_STR_SPECIAL) {
                 /* Inline strings cannot own a view or a Unicode index. */
@@ -108,7 +109,7 @@ void pa_rc_dec_slow(void* p) {
                                  fh->rc == 1 &&
                                  fh->size == (uint32_t)((int64_t)sizeof(PyAdamasList) +
                                                         PYADAMAS_LIST_INLINE_BYTES) &&
-                                 pa_gc_phase_fast == 0 && !pa_rc_atomic_enabled &&
+                                 pa_gc_phase_fast == 0 &&
                                  pa_weak_hook == NULL,
                              0)) {
             PyAdamasList* l = (PyAdamasList*)p;
@@ -123,7 +124,7 @@ void pa_rc_dec_slow(void* p) {
     if (rc_stats_on) stat_rc_dec++;
     if (!p) return;
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
+    if (pa_rc_count_snapshot(h) == PYADAMAS_RC_IMMORTAL) return;
     if (gc_phase) {
         // During GC collection, only adjust counts or record pending edges; never free re-entrantly.
         gc_phase_dec(h, p);
@@ -224,8 +225,6 @@ static void rc_release_zeroed(PyAdamasRc* h, void* p) {
     if (__builtin_expect(pa_diag_rc_on != 0, 0)) pa_diag_rc_free(p, (int32_t)h->kind);
     // Clean inline integer tuple (LIST + UNTRACKED|ITUPLE): return directly to dedicated pool.
     if (h->kind == PYADAMAS_RC_LIST && (h->marked & PYADAMAS_RC_ITUPLE)) {
-        /* Known gap: ITUPLE rc_index entries registered by pa_tuple_inline_finish are not
-           deregistered on this fast path (skipped when the program has no unknown domain). */
         h->rc = 0;
         tuple_itup_pool_put(h);
         return;
@@ -311,7 +310,6 @@ void pa_rc_dec_heap_slice_fast(int64_t* vals, int64_t n) {
             // Clean inline integer tuple fast return (dedicated pool invariant).
             if (kind_marked == (uint16_t)(PYADAMAS_RC_LIST |
                                           ((PYADAMAS_RC_UNTRACKED | PYADAMAS_RC_ITUPLE) << 8))) {
-                /* Known gap: ITUPLE rc_index entries are not deregistered on this fast path. */
                 h->rc = 0;
                 tuple_itup_pool_put(h);
                 continue;
@@ -379,8 +377,9 @@ void pa_rc_dec_heap_batch_ranges(int64_t* base, int64_t a0, int64_t b0, int64_t 
 void pa_rc_inc(void* p) {
     if (!p) return;
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
-    if (h->rc <= 0) { pa_rc_inc_slow(p); return; }
+    uint32_t count = pa_rc_count_snapshot(h);
+    if (count == PYADAMAS_RC_IMMORTAL) return;
+    if (count == 0) { pa_rc_inc_slow(p); return; }
     if (pa_rc_stats_on_fast) { pa_rc_inc_slow(p); return; }
     if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
         __atomic_add_fetch(&h->rc, 1, __ATOMIC_SEQ_CST);
@@ -392,7 +391,7 @@ void pa_rc_inc(void* p) {
 void pa_rc_dec(void* p) {
     if (!p) return;
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
+    if (pa_rc_count_snapshot(h) == PYADAMAS_RC_IMMORTAL) return;
     if (__builtin_expect(pa_rc_atomic_enabled, 0)) {
         pa_rc_dec_slow(p);   /* atomic mode always takes slow path */
         return;

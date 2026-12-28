@@ -371,51 +371,6 @@ class Lexer:
             return True
         return c == "t" or c == "T"
 
-    def is_ascii_alnum(self, c: str) -> bool:
-        o: int = ord(c)
-        if o >= 48 and o <= 57:
-            return True
-        if o >= 97 and o <= 122:
-            return True
-        return o >= 65 and o <= 90
-
-    def digit_value(self, c: str) -> int:
-        o: int = ord(c)
-        if o >= 48 and o <= 57:
-            return o - 48
-        if o >= 97 and o <= 102:
-            return o - 97 + 10
-        if o >= 65 and o <= 70:
-            return o - 65 + 10
-        return -1
-
-    def is_base_digit(self, c: str, base: int) -> bool:
-        dv: int = self.digit_value(c)
-        return dv >= 0 and dv < base
-
-    def valid_underscores(self, text: str, base: int) -> bool:
-        n: int = len(text)
-        i: int = 0
-        while i < n:
-            if text[i] != "_":
-                i += 1
-                continue
-            if i == 0 or i + 1 >= n:
-                return False
-            prev: str = text[i - 1]
-            nxt: str = text[i + 1]
-            if not self.is_base_digit(nxt, base):
-                return False
-            if self.is_base_digit(prev, base):
-                i += 1
-                continue
-            if base != 10 and i == 2 and text[0] == "0":
-                if prev == "x" or prev == "X" or prev == "o" or prev == "O" or prev == "b" or prev == "B":
-                    i += 1
-                    continue
-            return False
-        return True
-
     def handle_line_start(self) -> bool:
         width: int = 0
         start_pos: int = self.pos
@@ -572,104 +527,31 @@ class Lexer:
             return
         self.emit_cur("NAME", "  \"" + name + "\"")
 
+    def sub(self, a: int, b: int) -> str:
+        return self.src[a:b]
+
     def scan_number(self) -> None:
-        start: int = self.pos
-        c1: str = self.peek_at(1)
-        if self.peek() == "0" and (c1 == "x" or c1 == "X" or c1 == "o" or c1 == "O" or c1 == "b" or c1 == "B"):
-            base: int = 2
-            if c1 == "x" or c1 == "X":
-                base = 16
-            elif c1 == "o" or c1 == "O":
-                base = 8
-            self.advance()
-            self.advance()
-            mag: u64 = cast_u64(0)
-            maxu: u64 = 18446744073709551615
-            base64: u64 = cast_u64(base)
-            need_big: bool = False
-            any_digit: bool = False
-            while not self.at_end():
-                d: str = self.peek()
-                if d == "_":
-                    self.advance()
-                    continue
-                dv: int = self.digit_value(d)
-                if dv < 0 or dv >= base:
-                    break
-                if not need_big:
-                    dv64: u64 = cast_u64(dv)
-                    if mag > (maxu - dv64) // base64:
-                        need_big = True
-                    else:
-                        mag = mag * base64 + dv64
-                any_digit = True
-                self.advance()
-            text: str = self.src[start:self.pos]
-            if not any_digit:
-                raise ValueError("invalid number literal")
-            if not self.valid_underscores(text, base):
-                raise ValueError("invalid underscore in number literal")
-            if self.is_ascii_alnum(self.peek()):
-                raise ValueError("invalid digit in base literal")
-            ival: int = 0
-            if not need_big:
-                ival = cast_i64(mag)
-            self.emit_cur("INT", f"  value={ival}")
-            return
-        while not self.at_end() and (self.is_digit_ch(self.peek()) or self.peek() == "_"):
-            self.advance()
-        is_float: bool = False
-        if self.peek() == ".":
-            is_float = True
-            self.advance()
-            while not self.at_end() and (self.is_digit_ch(self.peek()) or self.peek() == "_"):
-                self.advance()
-        if self.peek() == "e" or self.peek() == "E":
-            is_float = True
-            self.advance()
-            if self.peek() == "+" or self.peek() == "-":
-                self.advance()
-            if not self.is_digit_ch(self.peek()):
-                raise ValueError("invalid exponent in number literal")
-            while not self.at_end() and (self.is_digit_ch(self.peek()) or self.peek() == "_"):
-                self.advance()
-        is_complex: bool = False
-        if self.peek() == "j" or self.peek() == "J":
-            is_complex = True
-            self.advance()
-        text2: str = self.src[start:self.pos]
-        if not self.valid_underscores(text2, 10):
-            raise ValueError("invalid underscore in number literal")
-        clean: str = ""
-        i2: int = 0
-        while i2 < len(text2):
-            if text2[i2] != "_":
-                clean = clean + text2[i2]
-            i2 += 1
-        if is_complex:
+        result: tuple[int, str, bool, bool] = number_scan(self, True)
+        base: int = result[0]
+        clean: str = result[1]
+        if result[3]:
             self.emit_cur("COMPLEX", "")
             return
-        if is_float:
+        if result[2]:
             fv: float = float(clean)
             self.emit_cur("FLOAT", "  value=" + fmt_float_value(fv))
             return
-        mag2: u64 = cast_u64(0)
-        maxu2: u64 = 18446744073709551615
-        ten: u64 = cast_u64(10)
-        overflow: bool = False
-        i3: int = 0
-        while i3 < len(clean):
-            dv2: int = ord(clean[i3]) - 48
-            dv264: u64 = cast_u64(dv2)
-            if overflow or mag2 > (maxu2 - dv264) // ten:
-                overflow = True
-            else:
-                mag2 = mag2 * ten + dv264
-            i3 += 1
-        ival2: int = 0
-        if not overflow:
-            ival2 = cast_i64(mag2)
-        self.emit_cur("INT", f"  value={ival2}")
+        mag: u64 = cast_u64(0)
+        maxu: u64 = 18446744073709551615
+        radix: u64 = cast_u64(base)
+        for ch in clean:
+            digit: u64 = cast_u64(number_digit_value(ch))
+            if mag > (maxu - digit) // radix:
+                mag = cast_u64(0)
+                break
+            mag = mag * radix + digit
+        ival: int = cast_i64(mag)
+        self.emit_cur("INT", f"  value={ival}")
 
     def at_triple_end(self, quote: str, triple: bool) -> bool:
         if not triple:

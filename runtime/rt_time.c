@@ -5,6 +5,7 @@
 #include "rt_internal.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -109,22 +110,35 @@ static void tuple_to_tm(PyAdamasList* l, struct tm* t) {
     t->tm_isdst = (int)v[8];
 }
 
-PyAdamasList* pa_time_localtime(double secs) {
+static time_t timestamp_seconds(double secs) {
+    if (isnan(secs)) pa_raise_c("ValueError", "Invalid value NaN (not a number)");
+    /* Both target ABIs use signed time_t. Check before casting; INT64_MAX
+       rounds up to the invalid upper endpoint in double precision. */
+    double limit = sizeof(time_t) == 8 ? 0x1p63 : 0x1p31;
+    if (secs < -limit || secs >= limit)
+        pa_raise_c("OverflowError", "timestamp out of range for platform time_t");
+    return (time_t)floor(secs);
+}
+
+static PyAdamasList* time_fields(time_t tt, int local) {
     struct tm tmv;
-    time_t tt;
-    if (secs <= -1e299) tt = time(NULL);
-    else tt = (time_t)secs;
-    localtime_r(&tt, &tmv);
+    if (!(local ? localtime_r(&tt, &tmv) : gmtime_r(&tt, &tmv)))
+        pa_raise_c("OSError", "timestamp out of range");
     return tm_to_tuple(&tmv);
 }
 
+PyAdamasList* pa_time_localtime_now(void) { return time_fields(time(NULL), 1); }
+PyAdamasList* pa_time_gmtime_now(void) { return time_fields(time(NULL), 0); }
+PyAdamasList* pa_time_localtime_at(double secs) { return time_fields(timestamp_seconds(secs), 1); }
+PyAdamasList* pa_time_gmtime_at(double secs) { return time_fields(timestamp_seconds(secs), 0); }
+
+/* Only legacy emitters encode the current time as a numeric sentinel. */
+PyAdamasList* pa_time_localtime(double secs) {
+    return secs <= -1e299 ? pa_time_localtime_now() : pa_time_localtime_at(secs);
+}
+
 PyAdamasList* pa_time_gmtime(double secs) {
-    struct tm tmv;
-    time_t tt;
-    if (secs <= -1e299) tt = time(NULL);
-    else tt = (time_t)secs;
-    gmtime_r(&tt, &tmv);
-    return tm_to_tuple(&tmv);
+    return secs <= -1e299 ? pa_time_gmtime_now() : pa_time_gmtime_at(secs);
 }
 
 

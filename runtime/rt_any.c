@@ -2,7 +2,7 @@
 //
 // Floats entering the unknown domain are boxed as PYADAMAS_RC_CPYFLOAT so
 // they stay distinguishable from ints/None/bools via heap probe + RC kind.
-// Typed paths do not call into this file.
+// Mixed scalar comparisons share the exact numeric comparison below.
 
 #include "rt_internal.h"
 
@@ -50,7 +50,7 @@ static void any_decode(int64_t v, AnyVal* o);
 /* desc matches any_desc in src/lower_expr_ops.cpp: 'i' int/bool, 'f' raw
    double bits, 's' str, 'b' bigint, 'o' heap object, 'x' unknown. */
 static void any_decode_typed(int64_t v, int64_t desc, AnyVal* o) {
-    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
+    if (desc != 'f' && pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
     switch (desc) {
         case 'i':
             if (pa_nanbox_is_int(v)) v = pa_nanbox_untag_int(v);
@@ -156,7 +156,6 @@ static void any_decode(int64_t v, AnyVal* o) {
     }
 }
 
-static void any_fcache_roots_ensure(void);
 /* Unbox a float argument passed via the uniform calling convention. Call sites
    box only statically float arguments, so integer arguments may arrive raw. */
 double pa_dyn_unbox_f64(int64_t w) {
@@ -172,8 +171,6 @@ double pa_dyn_unbox_f64(int64_t w) {
 }
 
 static int64_t any_float_box(double d) {
-    /* Register cache roots lazily before the first box enters the cache. */
-    any_fcache_roots_ensure();
     int64_t* p = (int64_t*)rc_alloc((int64_t)sizeof(int64_t), NULL, NULL,
                                     PYADAMAS_RC_CPYFLOAT);
     memcpy(p, &d, sizeof d);
@@ -243,158 +240,11 @@ int64_t pa_nanbox_int_lenient(int64_t v) {
     if (pa_nanbox_int_tag && pa_nanbox_is_int(v)) return pa_nanbox_untag_int(v);
     return v;
 }
-static int64_t pa_dyn_none_slot;
-static int64_t pa_dyn_false_slot;
-static int64_t pa_dyn_true_slot;
-
-static int64_t dyn_singleton(int64_t* slot, int64_t kind, int64_t payload) {
-    if (__builtin_expect(*slot != 0, 1)) return *slot;
-    int64_t* p = (int64_t*)rc_alloc_leaf(sizeof(int64_t), NULL, NULL, kind);
-    if (!p) panic_c("out of memory");
-    *p = payload;
-    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)(uintptr_t)p -
-                                            (uint64_t)PYADAMAS_RC_HDR);
-    h->rc = PYADAMAS_RC_IMMORTAL;
-    *slot = (int64_t)(uintptr_t)p;
-    return *slot;
-}
-
-int64_t pa_dyn_none(void) {
-    return dyn_singleton(&pa_dyn_none_slot, PYADAMAS_RC_JSONNULL, 0);
-}
-
-int64_t pa_dyn_bool(int64_t b) {
-    if (b) return dyn_singleton(&pa_dyn_true_slot, PYADAMAS_RC_JSONBOOL, 1);
-    return dyn_singleton(&pa_dyn_false_slot, PYADAMAS_RC_JSONBOOL, 0);
-}
-
-int64_t pa_dyn_is_bool(int64_t v, int64_t want) {
-    if (pa_nanbox_is_imm(v)) return pa_nanbox_imm_payload(v) == (want ? 2 : 1) ? 1 : 0;
-    if (!pa_unknown_is_heap(v)) return 0;
-    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
-    if (h->kind != PYADAMAS_RC_JSONBOOL) return 0;
-    return (*(int64_t*)(uintptr_t)v != 0 ? 1 : 0) == (want ? 1 : 0) ? 1 : 0;
-}
-
-int64_t pa_dyn_from_optional(int64_t v) {
-    return v == 0 ? pa_dyn_none() : v;
-}
-
-/* Tag-preserving variant for type-tagged builds: static -> unknown passes
-   tuple/set/bytes/class tags through (their heap headers share LIST/DICT/STR
-   kinds). Returns {value, tag}; a null static pointer becomes the canonical
-   None singleton with HEAP tag so pa_dyn_borrow normalizes it to NONE. */
-PaAnyPair pa_dyn_from_optional_t(int64_t v, int64_t tag) {
-    PaAnyPair r;
-    r.v = v == 0 ? pa_dyn_none() : v;
-    r.tag = v == 0 ? PA_TAG_HEAP : tag;
-    return r;
-}
-
-int64_t pa_dyn_to_optional(int64_t v) {
-    return pa_any_is_none(v) ? 0 : v;
-}
-
-/* Optional[int] (want_bool==2) shares the pa_dyn_none() sentinel with the
-   dynamic domain; Optional[bool] and Optional[float] still use False/0.0 as
-   their static empty sentinel, so tagged None cannot enter them losslessly. */
-int64_t pa_dyn_to_optional_scalar(int64_t v, int64_t want_bool) {
-    if (want_bool == 2) return pa_any_is_none(v) ? pa_dyn_none() : pa_any_to_i64(v);
-    if (pa_any_is_none(v)) {
-        pa_raise_c("TypeError",
-                   want_bool
-                       ? "cannot convert None to Optional[bool]: False is the static null sentinel; keep the value as object/unknown or use a tagged container"
-                       : "cannot convert None to Optional[int]: 0 is the static null sentinel; keep the value as object/unknown or use a tagged container");
-        return 0;
-    }
-    return want_bool ? pa_truth_unknown(v) : pa_any_to_i64(v);
-}
-
-double pa_dyn_to_optional_f64(int64_t v) {
-    if (pa_any_is_none(v)) {
-        pa_raise_c("TypeError",
-                   "cannot convert None to Optional[float]: 0.0 is the static null sentinel; keep the value as object/unknown or use a tagged container");
-        return 0.0;
-    }
-    return pa_any_to_f64(v);
-}
 
 int64_t pa_any_is_str(int64_t v) {
     AnyVal a;
     any_decode(v, &a);
     return a.kind == ANY_STR;
-}
-
-static int64_t pa_dyn_is_tagged_none(int64_t v) {
-    PyAdamasRc* h;
-    if (!pa_unknown_is_heap(v)) return 0;
-    h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
-    return h->kind == PYADAMAS_RC_JSONNULL;
-}
-
-/* Reject tagged None boxes before converting containers into numeric Optional
-   slots whose static empty sentinel collides with 0/False/0.0. */
-int64_t pa_dyn_optional_container_guard(
-        int64_t container, int64_t is_dict,
-        int64_t check_keys, int64_t check_values) {
-    if (container == 0) return 0;
-    if (is_dict) {
-        PyAdamasDict* d = (PyAdamasDict*)(uintptr_t)container;
-        if (d->len <= 0 || d->entries == NULL) return 0;
-        if ((check_values && d->val_own != 0) ||
-            (check_keys && d->key_own != 0)) {
-            int64_t i;
-            for (i = 0; i < d->nent; ++i) {
-                PyAdamasDictEntry* e = &d->entries[i];
-                if (e->hash == 0) continue;
-                if (check_keys && d->key_own != 0 &&
-                    pa_dyn_is_tagged_none(e->key)) {
-                    pa_raise_c("TypeError",
-                        "cannot convert a tagged dynamic None in a container key to a numeric Optional slot: 0/false/0.0 is the static empty sentinel; keep the tagged container or explicitly validate and convert elements");
-                    return 0;
-                }
-                if (check_values && d->val_own != 0 &&
-                    pa_dyn_is_tagged_none(e->val)) {
-                    pa_raise_c("TypeError",
-                        "cannot convert a tagged dynamic None in a container value to a numeric Optional slot: 0/false/0.0 is the static empty sentinel; keep the tagged container or explicitly validate and convert elements");
-                    return 0;
-                }
-            }
-        }
-        return 0;
-    }
-
-    PyAdamasList* l = (PyAdamasList*)(uintptr_t)container;
-    if (l->len <= 0 || l->data == NULL) return 0;
-    if (l->elem_kind == 0 || l->elem_kind == 4) return 0;
-    if (!check_values) return 0;
-    int64_t i;
-    for (i = 0; i < l->len; ++i) {
-        if (pa_dyn_is_tagged_none(l->data[i])) {
-            pa_raise_c("TypeError",
-                "cannot convert a tagged dynamic None in a container element to a numeric Optional slot: 0/false/0.0 is the static empty sentinel; keep list[object]/list[unknown] or explicitly validate and convert elements");
-            return 0;
-        }
-    }
-    return 0;
-}
-
-/* Only None and str may enter Optional[str]; integer 0 must not masquerade as NULL. */
-int64_t pa_dyn_to_optional_str(int64_t v) {
-    if (pa_any_is_none(v)) return 0;
-    if (!pa_any_is_str(v)) {
-        pa_raise_c("TypeError", "expected str or None when converting to Optional[str]");
-        return 0;
-    }
-    return v;
-}
-
-int64_t pa_any_is_none(int64_t v) {
-    if (pa_nanbox_is_imm(v)) return pa_nanbox_imm_payload(v) == 0 ? 1 : 0;
-    if (pa_dyn_none_slot != 0 && v == pa_dyn_none_slot) return 1;
-    if (!pa_unknown_is_heap(v)) return 0;
-    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
-    return h->kind == PYADAMAS_RC_JSONNULL ? 1 : 0;
 }
 
 int64_t pa_nanbox_untag_value(int64_t v) {
@@ -487,6 +337,9 @@ static void any_fcache_roots_ensure(void) {
 
 int64_t pa_any_from_f64(double v) {
     if (pa_any_stats_on) ++pa_stat_any_from_f64;
+    /* A cached RC box and its GC root belong to the original heap only. */
+    if (pa_mt_concurrent_mode()) return any_float_box(v);
+    any_fcache_roots_ensure();
     uint64_t bits;
     memcpy(&bits, &v, sizeof bits);
     /* Use top 8 bits after mixing: common float constants have zero low mantissa
@@ -726,18 +579,80 @@ static PaAnyPair any_big_arith(int64_t op, AnyVal x, AnyVal y) {
     return (PaAnyPair){(int64_t)(uintptr_t)r, PA_TAG_BIG};
 }
 
-static int64_t any_big_cmp(AnyVal x, AnyVal y) {
-    if (y.kind == ANY_FLOAT) return pa_big_cmp_f64(any_big_ptr(x), y.f);
-    if (x.kind == ANY_FLOAT) {
-        int64_t c = pa_big_cmp_f64(any_big_ptr(y), x.f);
-        return c == -2 ? c : -c;
+/* No int64 value rounds to a different integer on the comparison path.
+   Guard both limits before converting: INT64_MAX rounds up to 2^63. */
+int64_t pa_num_cmp_i64_f64(int64_t i, double d) {
+    if (isnan(d)) return PA_NUM_UNORDERED;
+    if (d >= 0x1p63) return -1;
+    if (d < -0x1p63) return 1;
+    int64_t whole = (int64_t)d;
+    if (i != whole) return i < whole ? -1 : 1;
+    /* If d has a fractional part, whole fits exactly in the significand. */
+    return ((double)whole > d) - ((double)whole < d);
+}
+
+static int numeric_compare(AnyVal x, AnyVal y) {
+    if (x.kind == ANY_BIG) {
+        if (y.kind == ANY_BIG) return (int)pa_big_cmp(any_big_ptr(x), any_big_ptr(y));
+        if (y.kind == ANY_FLOAT) return (int)pa_big_cmp_f64(any_big_ptr(x), y.f);
+        return pa_big_cmp_i64(any_big_ptr(x), y.i);
     }
-    int64_t mark = pa_rc_mark();
-    PyAdamasBig* a = any_big_operand(x);
-    PyAdamasBig* b = any_big_operand(y);
-    int64_t c = pa_big_cmp(a, b);
-    pa_rc_cleanup(mark);
-    return c;
+    if (y.kind == ANY_BIG || (x.kind == ANY_FLOAT && y.kind == ANY_INT)) {
+        int cmp = numeric_compare(y, x);
+        return cmp == PA_NUM_UNORDERED ? cmp : -cmp;
+    }
+    if (x.kind == ANY_INT && y.kind == ANY_INT) return (x.i > y.i) - (x.i < y.i);
+    if (x.kind == ANY_INT) return (int)pa_num_cmp_i64_f64(x.i, y.f);
+    if (isnan(x.f) || isnan(y.f)) return PA_NUM_UNORDERED;
+    return (x.f > y.f) - (x.f < y.f);
+}
+
+/* Raw integer and double slots are data, not tagged pointers. */
+static AnyVal numeric_word(int64_t word, int kind) {
+    AnyVal value;
+    if (kind == 0) return (AnyVal){.kind = ANY_INT, .i = word};
+    if (kind == 4) {
+        value = (AnyVal){.kind = ANY_FLOAT};
+        memcpy(&value.f, &word, sizeof word);
+    } else any_decode(word, &value);
+    return value;
+}
+
+int pa_num_cmp_words(int64_t a, int ka, int64_t b, int kb) {
+    AnyVal x = numeric_word(a, ka), y = numeric_word(b, kb);
+    if (!any_num(x) || !any_num(y)) return PA_NUM_NONNUMERIC;
+    return numeric_compare(x, y);
+}
+
+/* Convert a dynamic probe to a typed key only when it preserves equality.
+   Every word is a valid key, so a miss must travel separately. */
+int pa_num_probe_key(int64_t word, int64_t kind, int64_t* key) {
+    AnyVal x;
+    any_decode(word, &x);
+    if (!any_num(x)) return 0;
+    if (kind == 2) {
+        double d;
+        if (x.kind == ANY_FLOAT) d = x.f;
+        else if (x.kind == ANY_BIG) {
+            if (!pa_big_exact_f64(any_big_ptr(x), &d)) return 0;
+        } else {
+            d = (double)x.i;
+            if (pa_num_cmp_i64_f64(x.i, d) != 0) return 0;
+        }
+        memcpy(key, &d, sizeof d);
+        return 1;
+    }
+    if (x.kind == ANY_FLOAT) {
+        if (!(x.f >= -0x1p63 && x.f < 0x1p63)) return 0;
+        *key = (int64_t)x.f;
+        return pa_num_cmp_i64_f64(*key, x.f) == 0;
+    }
+    if (x.kind == ANY_BIG) {
+        *key = pa_big_to_i64(any_big_ptr(x));
+        return pa_big_cmp_i64(any_big_ptr(x), *key) == 0;
+    }
+    *key = x.i;
+    return 1;
 }
 
 static int64_t pa_nanbox_encode_any_result(int64_t r) {
@@ -864,7 +779,6 @@ int64_t pa_any_neg(int64_t v, int64_t dv) {
    compares elementwise. */
 static int any_unknown_eq(int64_t a, int64_t b, int depth) {
     if (a == b) return 1;
-    if (depth > 32) return 0;  /* guard against cyclic containers */
     {
         int64_t av = 0, bv = 0;
         const int abox = pa_any_intlike_box_value(a, &av);
@@ -905,30 +819,13 @@ static int any_unknown_eq(int64_t a, int64_t b, int depth) {
     return 0;
 }
 
-int64_t pa_any_cmp(int64_t op, int64_t a, int64_t b, int64_t desc_a, int64_t desc_b) {
-    AnyVal x, y;
-    any_decode_typed(a, desc_a, &x);
-    any_decode_typed(b, desc_b, &y);
+static int64_t any_compare(int64_t op, int64_t a, int64_t b, AnyVal x, AnyVal y) {
     int eq = 0, lt = 0, gt = 0;
-
-    bool x_num = (x.kind == ANY_INT || x.kind == ANY_FLOAT);
-    bool y_num = (y.kind == ANY_INT || y.kind == ANY_FLOAT);
-    if (any_num(x) && any_num(y) && (x.kind == ANY_BIG || y.kind == ANY_BIG)) {
-        int64_t c = any_big_cmp(x, y);
+    if (any_num(x) && any_num(y)) {
+        int c = numeric_compare(x, y);
         eq = c == 0;
         lt = c == -1;
         gt = c == 1;
-    } else if (x.kind == ANY_INT && y.kind == ANY_INT) {
-        /* Compare ints exactly in int64 to avoid precision loss above 2^53. */
-        eq = x.i == y.i;
-        lt = x.i < y.i;
-        gt = x.i > y.i;
-    } else if (x_num && y_num) {
-        double da = x.kind == ANY_FLOAT ? x.f : (double)x.i;
-        double db = y.kind == ANY_FLOAT ? y.f : (double)y.i;
-        eq = da == db;
-        lt = da < db;
-        gt = da > db;
     } else if (x.kind == ANY_STR && y.kind == ANY_STR) {
         int64_t c = pa_str_cmp(x.s, y.s);
         eq = c == 0;
@@ -960,10 +857,12 @@ int64_t pa_any_cmp(int64_t op, int64_t a, int64_t b, int64_t desc_a, int64_t des
     }
 }
 
-/* Side-channel for unknown parameter tags across calls; callees consume and
-   clear both fields and ignore them on length mismatch. */
-PA_MT_TLS int64_t pa_ptag_in;
-PA_MT_TLS int64_t pa_ptag_len;
+int64_t pa_any_cmp(int64_t op, int64_t a, int64_t b, int64_t desc_a, int64_t desc_b) {
+    AnyVal x, y;
+    any_decode_typed(a, desc_a, &x);
+    any_decode_typed(b, desc_b, &y);
+    return any_compare(op, a, b, x, y);
+}
 
 static void any_decode_tag(int64_t v, int64_t tag, AnyVal* o) {
     if (tag == PA_TAG_HEAP) {
@@ -1032,52 +931,6 @@ static void any_decode_tag(int64_t v, int64_t tag, AnyVal* o) {
             any_decode(v, o);
             return;
     }
-}
-
-int64_t pa_any_load_tag(int64_t v) {
-    if (!pa_unknown_is_heap(v)) return PA_TAG_INT;
-    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
-    if (h->kind == PYADAMAS_RC_CPYFLOAT) return PA_TAG_FBOX;
-    if (h->kind == PYADAMAS_RC_STR) return PA_TAG_STR;
-    if (h->kind == PYADAMAS_RC_BIGINT) return PA_TAG_BIG;
-    return PA_TAG_HEAP;
-}
-
-/* Only the legacy boundary probes untyped words. A known tag is authoritative. */
-PaDynamic pa_dyn_borrow(int64_t v, int64_t tag) {
-    if (tag == PA_TAG_UNK) tag = pa_any_load_tag(v);
-    if (tag == PA_TAG_HEAP && v) {
-        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)v - 1;
-        if (h->kind == PYADAMAS_RC_ANYINT) return (PaDynamic){*(int64_t*)(uintptr_t)v, PA_TAG_INT};
-        if (h->kind == PYADAMAS_RC_JSONBOOL) return (PaDynamic){*(int64_t*)(uintptr_t)v, PA_TAG_BOOL};
-        if (h->kind == PYADAMAS_RC_JSONNULL) return (PaDynamic){0, PA_TAG_NONE};
-    }
-    return (PaDynamic){v, tag};
-}
-
-static int dyn_has_reference(PaDynamic value) {
-    switch (value.tag) {
-        case PA_TAG_FBOX: case PA_TAG_STR: case PA_TAG_HEAP: case PA_TAG_TUPLE:
-        case PA_TAG_SET: case PA_TAG_BYTES: case PA_TAG_CLASS: case PA_TAG_BIG:
-            return value.v != 0;
-        default: return 0;
-    }
-}
-
-PaDynamic pa_dyn_retain(PaDynamic value) {
-    if (dyn_has_reference(value)) pa_rc_inc((void*)(uintptr_t)value.v);
-    return value;
-}
-
-PaDynamic pa_dyn_move(PaDynamic* slot) {
-    PaDynamic value = *slot;
-    *slot = (PaDynamic){0, PA_TAG_NONE};
-    return value;
-}
-
-void pa_dyn_release(PaDynamic* slot) {
-    PaDynamic value = pa_dyn_move(slot);
-    if (dyn_has_reference(value)) pa_rc_dec((void*)(uintptr_t)value.v);
 }
 
 /* Reuse a uniquely owned CPYFLOAT box in place (rc becomes 2: slot + result). */
@@ -1281,53 +1134,7 @@ int64_t pa_any_cmp_t(int64_t op, int64_t a, int64_t tag_a,
     AnyVal x, y;
     any_decode_tag(a, tag_a, &x);
     any_decode_tag(b, tag_b, &y);
-    int eq = 0, lt = 0, gt = 0;
-    bool x_num = (x.kind == ANY_INT || x.kind == ANY_FLOAT);
-    bool y_num = (y.kind == ANY_INT || y.kind == ANY_FLOAT);
-    if (any_num(x) && any_num(y) && (x.kind == ANY_BIG || y.kind == ANY_BIG)) {
-        int64_t c = any_big_cmp(x, y);
-        eq = c == 0;
-        lt = c == -1;
-        gt = c == 1;
-    } else if (x.kind == ANY_INT && y.kind == ANY_INT) {
-        eq = x.i == y.i;
-        lt = x.i < y.i;
-        gt = x.i > y.i;
-    } else if (x_num && y_num) {
-        double da = x.kind == ANY_FLOAT ? x.f : (double)x.i;
-        double db = y.kind == ANY_FLOAT ? y.f : (double)y.i;
-        eq = da == db;
-        lt = da < db;
-        gt = da > db;
-    } else if (x.kind == ANY_STR && y.kind == ANY_STR) {
-        int64_t c = pa_str_cmp(x.s, y.s);
-        eq = c == 0;
-        lt = c < 0;
-        gt = c > 0;
-    } else if (op == PA_ANY_EQ || op == PA_ANY_NE) {
-        eq = any_unknown_eq(a, b, 0);
-    } else {
-        /* Synthesize ordering from __lt__ slot (slot 1) and equality. */
-        int64_t(*fa)(int64_t, int64_t) =
-            (int64_t(*)(int64_t, int64_t))pa_instance_dunder_fn((void*)(uintptr_t)a, 1);
-        int64_t(*fb)(int64_t, int64_t) =
-            (int64_t(*)(int64_t, int64_t))pa_instance_dunder_fn((void*)(uintptr_t)b, 1);
-        if (!fa && !fb)
-            pa_raise_c("TypeError", "unsupported comparison between different types");
-        if (fa && fa(a, b)) lt = 1;
-        else if (fb && fb(b, a)) gt = 1;
-        else if (any_unknown_eq(a, b, 0)) eq = 1;
-        else gt = 1;
-    }
-    switch (op) {
-        case PA_ANY_EQ: return eq;
-        case PA_ANY_NE: return !eq;
-        case PA_ANY_LT: return lt;
-        case PA_ANY_LE: return lt || eq;
-        case PA_ANY_GT: return gt;
-        case PA_ANY_GE: return gt || eq;
-        default: return 0;
-    }
+    return any_compare(op, a, b, x, y);
 }
 
 int64_t pa_any_is_float_t(int64_t v, int64_t tag) {
@@ -1377,145 +1184,4 @@ int64_t pa_any_to_i64_t(int64_t v, int64_t tag) {
             pa_raise_c("TypeError", "int() argument must be a number, not object");
             return 0;
     }
-}
-
-
-/* Runtime type codes and isinstance predicates.
-   - Exact tags (NONE/BOOL/FBOX/STR/BYTES/TUPLE/SET/CLASS) resolve directly.
-   - tag==HEAP inspects the object header kind.
-   - tag==UNK runs the heap probe first, then inspects header kind.
-   Known boundary: untagged heap values loaded from containers/fields share
-   header kinds (tuple/list -> LIST, set/dict -> DICT, bytes/ASCII str -> STR);
-   untagged non-heap values report INT. */
-enum {
-    PA_TYPE_NONE   = 0,
-    PA_TYPE_BOOL   = 1,
-    PA_TYPE_INT    = 2,
-    PA_TYPE_FLOAT  = 3,
-    PA_TYPE_STR    = 4,
-    PA_TYPE_BYTES  = 5,
-    PA_TYPE_LIST   = 6,
-    PA_TYPE_DICT   = 7,
-    PA_TYPE_TUPLE  = 8,
-    PA_TYPE_SET    = 9,
-    PA_TYPE_OBJECT = 10,
-    PA_TYPE_CLASS  = 11,
-    PA_TYPE_OTHER  = 12,
-    PA_TYPE_BIG    = 13,
-};
-
-static int64_t any_type_from_heap(int64_t v) {
-    if (pa_nanbox_is_ptr(v)) v = pa_nanbox_untag_ptr(v);
-    PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)((uint64_t)v - (uint64_t)PYADAMAS_RC_HDR);
-    switch (h->kind) {
-        case PYADAMAS_RC_STR: return PA_TYPE_STR;
-        case PYADAMAS_RC_LIST: return PA_TYPE_LIST;
-        case PYADAMAS_RC_DICT: return PA_TYPE_DICT;
-        case PYADAMAS_RC_CPYFLOAT: return PA_TYPE_FLOAT;
-        case PYADAMAS_RC_BIGINT: return PA_TYPE_BIG;
-        case PYADAMAS_RC_OBJ_DATETIME: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_TIMEDELTA: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_PATH: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_DEQUE: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_FILE: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_AWAIT: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_TIMEOUT: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_COMPLEX: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_EXCVALUE: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_TB: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_RANDOM: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_MATCH: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_REGEX: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_PROC: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_POPEN: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_EVENT: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_LOCK: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_QUEUE: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_TASKGROUP: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_TEMPLATE: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_INTERP: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_VT: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_CHAN: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_SEM: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_INSTANCE: return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_JSONNULL: return PA_TYPE_NONE;
-        case PYADAMAS_RC_JSONBOOL: return PA_TYPE_BOOL;
-        case PYADAMAS_RC_ANYINT: return PA_TYPE_INT;
-        case PYADAMAS_RC_OBJ_GEN:
-            return PA_TYPE_OBJECT;
-        case PYADAMAS_RC_OBJ_CLASS: {
-            /* Only payloads matching PYADAMAS_CLASS_MAGIC are class objects. */
-            if (h->size >= (int64_t)sizeof(PyAdamasClass)) {
-                PyAdamasClass* c = (PyAdamasClass*)(uintptr_t)v;
-                if (c->magic == PYADAMAS_CLASS_MAGIC) return PA_TYPE_CLASS;
-            }
-            return PA_TYPE_OBJECT;
-        }
-        default: return PA_TYPE_OBJECT;
-    }
-}
-
-int64_t pa_any_type(int64_t v, int64_t tag) {
-    switch (tag) {
-        case PA_TAG_NONE: return PA_TYPE_NONE;
-        case PA_TAG_BOOL: return PA_TYPE_BOOL;
-        case PA_TAG_INT: return PA_TYPE_INT;
-        case PA_TAG_FRAW: case PA_TAG_FBOX: return PA_TYPE_FLOAT;
-        case PA_TAG_STR: return PA_TYPE_STR;
-        case PA_TAG_BYTES: return PA_TYPE_BYTES;
-        case PA_TAG_TUPLE: return PA_TYPE_TUPLE;
-        case PA_TAG_SET: return PA_TYPE_SET;
-        case PA_TAG_CLASS: return PA_TYPE_CLASS;
-        case PA_TAG_BIG: return PA_TYPE_BIG;
-        case PA_TAG_HEAP: return any_type_from_heap(v);
-        default: /* PA_TAG_UNK */
-            if (pa_nanbox_is_imm(v))
-                return pa_nanbox_imm_payload(v) == 0 ? PA_TYPE_NONE : PA_TYPE_BOOL;
-            if (!pa_unknown_is_heap(v)) return PA_TYPE_INT;
-            return any_type_from_heap(v);
-    }
-}
-
-PyAdamasStr* pa_any_type_name(int64_t v) {
-    if (v >= 65536 && pa_unknown_is_heap(v) && pa_is_slice((void*)(uintptr_t)v))
-        return str_new("slice", 5);
-    int64_t t = pa_any_type(v, PA_TAG_UNK);
-    if (t == PA_TYPE_CLASS) return pa_class_name_any(v);
-    if (t == PA_TYPE_OBJECT) {
-        PyAdamasStr* nm = pa_instance_type_name(v);
-        if (nm) return nm;
-        return str_new("object", 6);
-    }
-    const char* n = "object";
-    switch (t) {
-        case PA_TYPE_NONE: n = "NoneType"; break;
-        case PA_TYPE_BOOL: n = "bool"; break;
-        case PA_TYPE_INT: n = "int"; break;
-        case PA_TYPE_FLOAT: n = "float"; break;
-        case PA_TYPE_STR: n = "str"; break;
-        case PA_TYPE_BYTES: n = "bytes"; break;
-        case PA_TYPE_LIST: n = "list"; break;
-        case PA_TYPE_DICT: n = "dict"; break;
-        case PA_TYPE_TUPLE: n = "tuple"; break;
-        case PA_TYPE_SET: n = "set"; break;
-        case PA_TYPE_BIG: n = "int"; break;
-        default: n = "object"; break;
-    }
-    return str_new(n, (int64_t)strlen(n));
-}
-
-int64_t pa_any_type_is(int64_t v, int64_t tag, int64_t code) {
-    if (code == PA_TYPE_OBJECT) return 1;
-    int64_t t;
-    if (tag == PA_TAG_UNK) {
-        if (pa_nanbox_is_imm(v))
-            t = pa_nanbox_imm_payload(v) == 0 ? PA_TYPE_NONE : PA_TYPE_BOOL;
-        else if (pa_nanbox_is_int(v)) t = PA_TYPE_INT;
-        else if (!pa_unknown_is_heap(v)) t = PA_TYPE_INT;
-        else t = any_type_from_heap(v);
-    } else {
-        t = pa_any_type(v, tag);
-    }
-    if (code == PA_TYPE_INT) return t == PA_TYPE_INT || t == PA_TYPE_BOOL || t == PA_TYPE_BIG;
-    return t == code ? 1 : 0;
 }

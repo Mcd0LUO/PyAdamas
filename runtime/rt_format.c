@@ -475,17 +475,22 @@ PyAdamasStr* pa_fmt_complex(PyAdamasComplex* v, PyAdamasStr* spec) {
 PyAdamasStr* pa_repr_str(PyAdamasStr* v) {
     int quote = '\'';
     int has_single = 0, has_double = 0;
+    const unsigned char* data = (const unsigned char*)v->data;
+    /* Two bytes per input byte cover quoted characters and UTF-8 line
+       separators. A single-byte control may expand to four. */
+    size_t capacity = (size_t)v->len * 2 + 3;
     for (int64_t i = 0; i < v->len; ++i) {
+        if (data[i] < 0x20 || data[i] == 0x7f) capacity += 2;
         if (v->data[i] == '\'') has_single = 1;
         else if (v->data[i] == '"') has_double = 1;
     }
     if (has_single && !has_double) quote = '"';
-    char* out = (char*)malloc((size_t)v->len * 2 + 3);
+    char* out = (char*)malloc(capacity);
     if (!out) panic_c("out of memory");
-    int j = 0;
+    int64_t j = 0;
     out[j++] = (char)quote;
     for (int64_t i = 0; i < v->len; ++i) {
-        char c = v->data[i];
+        unsigned char c = data[i];
         if (c == '\\' || c == (char)quote) {
             out[j++] = '\\';
             out[j++] = c;
@@ -498,8 +503,22 @@ PyAdamasStr* pa_repr_str(PyAdamasStr* v) {
         } else if (c == '\r') {
             out[j++] = '\\';
             out[j++] = 'r';
+        } else if (c < 0x20 || c == 0x7f ||
+                   (c == 0xc2 && i + 1 < v->len && data[i + 1] >= 0x80 && data[i + 1] <= 0x9f)) {
+            /* C0, DEL and C1 (including NEL) use two lowercase hex digits. */
+            static const char hex[] = "0123456789abcdef";
+            if (c == 0xc2) c = data[++i];
+            out[j++] = '\\';
+            out[j++] = 'x';
+            out[j++] = hex[c >> 4];
+            out[j++] = hex[c & 15];
+        } else if (c == 0xe2 && i + 2 < v->len && data[i + 1] == 0x80 &&
+                   (data[i + 2] == 0xa8 || data[i + 2] == 0xa9)) {
+            memcpy(out + j, data[i + 2] == 0xa8 ? "\\u2028" : "\\u2029", 6);
+            j += 6;
+            i += 2;
         } else {
-            out[j++] = c;
+            out[j++] = (char)c;
         }
     }
     out[j++] = (char)quote;

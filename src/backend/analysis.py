@@ -1,8 +1,20 @@
 # Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
-def rescan_machine_order(f: Func, nv: int) -> list[object]:
-    # Recompute order-dependent position/liveness inputs after the machine
-    # scheduler moves pure integer ALU rows. Types, string pools, constants and
-    # RC marks are per-vreg facts and remain valid from the first scan.
+class MachineOrder:
+    # Scratch bitsets belong to one instruction order; solving consumes use.
+    def __init__(self, nb: int) -> None:
+        self.block_start: list[int] = zero_list(nb)
+        self.blk_use: list[list[int]] = []
+        self.blk_def: list[list[int]] = []
+        self.active_words: list[list[int]] = []
+        self.total_pos: int = 0
+
+
+def machine_unique_def(f: Func, v: int) -> bool:
+    return v >= 0 and v < len(f.def_count) and f.def_count[v] == 1
+
+
+def scan_machine_order(f: Func) -> MachineOrder:
+    nv: int = f.nv
     nb: int = len(f.blocks)
     nw: int = (nv + 31) >> 5
     use_count: list[int] = zero_list(nv)
@@ -11,10 +23,11 @@ def rescan_machine_order(f: Func, nv: int) -> list[object]:
     def_block: list[int] = neg_list(nv)
     first_use: list[int] = big_list(nv)
     last_use: list[int] = neg_list(nv)
-    block_start: list[int] = zero_list(nb)
-    blk_use: list[list[int]] = []
-    blk_def: list[list[int]] = []
-    active_words: list[list[int]] = []
+    order: MachineOrder = MachineOrder(nb)
+    block_start: list[int] = order.block_start
+    blk_use: list[list[int]] = order.blk_use
+    blk_def: list[list[int]] = order.blk_def
+    active_words: list[list[int]] = order.active_words
     b: int = 0
     while b < nb:
         blk_use.append(zero_list(nw))
@@ -53,8 +66,8 @@ def rescan_machine_order(f: Func, nv: int) -> list[object]:
     f.def_block = def_block
     f.first_use = first_use
     f.last_use = last_use
-    return [use_count, def_pos, def_count, def_block, first_use, last_use,
-            block_start, blk_use, blk_def, active_words, pos]
+    order.total_pos = pos
+    return order
 
 
 def analyze_func(m: Module, f: Func) -> None:
@@ -94,7 +107,7 @@ def src_mop(f: Func, st: EmitState, v: int) -> str:
         return st.cv_str[v]
     if st.alias_gen[v] == st.gen:
         return st.alias[v]
-    if v < len(f.gimm_val) and f.gimm_val[v] != BIG:
+    if v < len(f.gimm_val) and f.gimm_val[v] != BIG and machine_unique_def(f, v):
         return "$" + str(f.gimm_val[v])
     return f.machine.vregs[v].text
 
@@ -119,10 +132,15 @@ def emit(st: EmitState, s: str) -> None:
 def emit2(st: EmitState, mn: str, a: str, b: str) -> None:
     if mn == "movq":
         st.out.append("\tmovq " + a + ", " + b)
+        if a == "%rax":
+            st.rax_store_end = len(st.out)
+            st.rax_store_dst = b
     else:
         st.out.append("\t" + mn + " " + a + ", " + b)
 
 def emit1(st: EmitState, mn: str, a: str) -> None:
+    if st.in_step and mn.startswith("j"):
+        st.steps[len(st.steps) - 1].jumps.append(mn + " " + a)
     st.out.append("\t" + mn + " " + a)
 
 def move_to(st: EmitState, dst: str, src: str) -> None:
@@ -137,6 +155,7 @@ def move_to(st: EmitState, dst: str, src: str) -> None:
 
 def comment(st: EmitState, s: str) -> None:
     emit(st, "\t# " + s)
+    st.comment_end = len(st.out)
 
 def set_loc(st: EmitState, f: Func, line: int, origin: int) -> None:
     # set_loc uses origin as source fi (<0 = current function), deduped by (line, fi)
@@ -392,7 +411,7 @@ def tuple_owner_kind(types: TargetTypes, ty: str) -> int:
         e: str = ty_strip_optional(es[i])
         if e in ("", "unknown"):
             n3 += 1
-        elif ty_is_heap(types, e):
+        elif ty_is_heap(types, es[i]):
             nh += 1
         else:
             nn += 1
@@ -409,7 +428,7 @@ def tuple_owner_kind(types: TargetTypes, ty: str) -> int:
 def generator_slot_heap(types: TargetTypes, ty: str) -> bool:
     # Optimizers may add resume slots. Follow the original source policy,
     # including local aliases, not the broader target representation rule.
-    if typing_alias_heap(ty) == 1:
+    if typing_alias_heap(ty) == 1 or (types.boxed_optionals and boxed_optional(ty)):
         return True
     t: str = ty_strip_optional(ty)
     if source_heap_shape(t) == 1 or is_exc_ty(t):
@@ -420,6 +439,8 @@ def generator_slot_heap(types: TargetTypes, ty: str) -> bool:
 
 
 def ty_is_heap(types: TargetTypes, t: str) -> bool:
+    if types.boxed_optionals and boxed_optional(t):
+        return True
     t2: str = ty_strip_optional(t)
     if common_heap_shape(t2) == 1 or t2 == "func" or t2.startswith("asyncio."):
         return True
@@ -431,7 +452,9 @@ def ty_is_heap(types: TargetTypes, t: str) -> bool:
 
 def ty_class(types: TargetTypes, t: str) -> int:
     # 0 = non-heap scalar; 1 = heap; 2 = unknown; -1 = unclassifiable (fail closed).
-    # Optional[T] classifies using inner T (same machine-word representation).
+    # Boxed nullable values own a reference even when the payload is zero.
+    if types.boxed_optionals and boxed_optional(t):
+        return 1
     t = ty_strip_optional(t)
     if t == "" or t == "int" or t == "bool" or t == "float" or t == "None":
         return 0
@@ -464,7 +487,9 @@ def ty_maybe_pointer(t: str) -> bool:
     if t2.startswith("method "):
         return True
     return False
-def analyze_liveness(m: Module, f: Func) -> int:
+
+
+def rewrite_machine_inputs(m: Module, f: Func) -> None:
     if m.plan.pgo_train == 1 or m.plan.pgo_valid == 1:
         pgo_capture_cfg(m)
         pgo_validate_profile(m)
@@ -488,111 +513,78 @@ def analyze_liveness(m: Module, f: Func) -> int:
     f.nv = nv
     text_decimal_pairs(f, nv)
     strvec_forward(f, nv)
-    # const.str vreg lookup table.
-    ctxt: list[str] = [""] * nv
-    clen: list[int] = neg_list(nv)
+
+
+def collect_machine_values(m: Module, f: Func) -> list[int]:
+    # Definition counts are complete. Share this walk with the text NN fallback.
+    nv: int = f.nv
     vt: list[str] = [""] * nv
-    use_count: list[int] = zero_list(nv)
-    def_pos: list[int] = neg_list(nv)
-    def_count: list[int] = zero_list(nv)
-    def_block: list[int] = neg_list(nv)
-    first_use: list[int] = big_list(nv)
-    last_use: list[int] = neg_list(nv)
-    i: int = 0
-    has_data: bool = False
-    cdef: list[int] = neg_list(nv)
+    nn: list[int] = zero_list(nv)
     rc_marks: list[int] = zero_list(nv)
-    nb: int = len(f.blocks)
-    block_start: list[int] = zero_list(nb)
-    # Block liveness uses 32-bit word bitsets (32 vregs per word) to reduce fixed-point cost.
-    nw: int = (nv + 31) >> 5
-    blk_use: list[list[int]] = []
-    blk_def: list[list[int]] = []
-    active_words: list[list[int]] = []
-    b: int = 0
-    while b < nb:
-        blk_use.append(zero_list(nw))
-        blk_def.append(zero_list(nw))
-        used_words: list[int] = []
-        active_words.append(used_words)
-        b += 1
-    pos: int = 0
-    b = 0
-    while b < nb:
-        block_start[b] = pos
-        db: list[int] = blk_def[b]
-        ub: list[int] = blk_use[b]
-        for ins in f.blocks[b].insts:
-            for u in ins.uses:
-                use_count[u] += 1
-                if pos < first_use[u]:
-                    first_use[u] = pos
-                last_use[u] = pos
-                uw: int = u >> 5
-                um: int = 1 << (u & 31)
-                if (db[uw] & um) == 0:
-                    if ub[uw] == 0:
-                        active_words[b].append(uw)
-                    ub[uw] = ub[uw] | um
-            if ins.dst >= 0:
-                vt[ins.dst] = ins.typ
-                if ins.op == "field.get" and ins.ival == RT_LIST_DATA_OFFSET and ins.typ == "int":
-                    has_data = True
-                elif ins.op == "const.str" and ins.typ != "bytes":
-                    lit: str = m.strings[ins.sidx]
-                    ctxt[ins.dst] = lit
-                    clen[ins.dst] = len(lit.encode())
-                if ins.op == "call.rt" and ins.rt == "pa_rc_mark":
-                    rc_marks[ins.dst] = 1
-                # Only the first definition can be a unique constant.
-                if def_count[ins.dst] != 0:
-                    cdef[ins.dst] = -1
-                elif ins.op == "const.int":
-                    cdef[ins.dst] = ins.ival
-                def_pos[ins.dst] = pos
-                def_block[ins.dst] = b
-                def_count[ins.dst] += 1
-                dw: int = ins.dst >> 5
-                db[dw] = db[dw] | (1 << (ins.dst & 31))
-            pos += 1
-        b += 1
-    total_pos: int = pos
-    f.use_count = use_count
-    f.def_count = def_count
-    f.def_pos = def_pos
-    f.def_block = def_block
-    f.cstr_txt = ctxt
-    f.cstr_len = clen
+    has_data: bool = False
+    pub_txt: list[str] = [""] * nv
+    pub_len: list[int] = neg_list(nv)
+    pub_cdef: list[int] = [CDEF_UNKNOWN] * nv
+    pub_known: list[int] = zero_list(nv)
+    for bb in f.blocks:
+        for ins in bb.insts:
+            v: int = ins.dst
+            if v < 0:
+                continue
+            vt[v] = ins.typ
+            if ins.op == "field.get" and ins.ival == RT_LIST_DATA_OFFSET and ins.typ == "int":
+                has_data = True
+            if ins.op == "call.rt" and ins.rt == "pa_rc_mark":
+                rc_marks[v] = 1
+            # One positive arm of a join proves neither a value nor a sign.
+            if not machine_unique_def(f, v):
+                continue
+            if ins.op == "const.int":
+                if ins.ival >= 0:
+                    nn[v] = 1
+                pub_cdef[v] = ins.ival
+                pub_known[v] = 1
+            elif ins.op == "const.str" and ins.typ != "bytes":
+                lit: str = m.strings[ins.sidx]
+                pub_txt[v] = lit
+                pub_len[v] = len(lit.encode())
+            else:
+                asm_nn_propagate(ins, nn)
+    f.cstr_txt = pub_txt
+    f.cstr_len = pub_len
+    f.cdef_val = pub_cdef
+    f.cdef_known = pub_known
     f.vtypes = vt
     # --opt=pipe can also emit raw pointers; do not infer list_data_ptr from emission level.
     if has_data:
         f.raw_base = anal_raw_bases(f)
-    # Non-negative tracking (recomputed from text at -O0; overridden by handoff pool at -O2).
-    nn: list[int] = asm_nn_text(f, nv)
-    f.cdef_val = cdef
+    f.nn = nn
+    return rc_marks
+
+
+def analyze_liveness(m: Module, f: Func) -> int:
+    rewrite_machine_inputs(m, f)
+    order: MachineOrder = scan_machine_order(f)
+    rc_marks: list[int] = collect_machine_values(m, f)
+    # Container specialization changes opcodes and callees, not def/use edges.
     strvec_plan(m, f)
-    # Private string containers can replace index operations with runtime
-    # calls. Select only after this last rewrite, before machine liveness.
     machine_select(f)
     machine_bind_calls(f)
     if machine_schedule(m, f) > 0:
-        res: list[object] = rescan_machine_order(f, nv)
-        use_count = res[0]
-        def_pos = res[1]
-        def_count = res[2]
-        def_block = res[3]
-        first_use = res[4]
-        last_use = res[5]
-        block_start = res[6]
-        blk_use = res[7]
-        blk_def = res[8]
-        active_words = res[9]
-        total_pos = res[10]
-    # For-range non-negative window bits plus -O2 handoff pool.
-    asm_nn_window(f, nn)
-    f.nn = nn
-    f.first_use = first_use
-    f.last_use = last_use
+        # Scheduling only permutes rows: value facts remain valid.
+        order = scan_machine_order(f)
+    asm_nn_window(f, f.nn)
+    mark_machine_cross_block(f, order.block_start)
+    solve_machine_liveness(f, order, rc_marks)
+    return f.nv
+
+
+def mark_machine_cross_block(f: Func, block_start: list[int]) -> None:
+    nv: int = f.nv
+    def_block: list[int] = f.def_block
+    def_count: list[int] = f.def_count
+    first_use: list[int] = f.first_use
+    last_use: list[int] = f.last_use
     cross_block: list[int] = zero_list(nv)
     # Instructions have consecutive positions within a block. A use outside
     # the defining block exists iff either endpoint lies outside its range.
@@ -609,43 +601,69 @@ def analyze_liveness(m: Module, f: Func) -> int:
                 cross_block[vcb] = 1
         vcb += 1
     f.cross_block = cross_block
+
+
+def solve_machine_liveness(f: Func, order: MachineOrder, rc_marks: list[int]) -> None:
+    nb: int = len(f.blocks)
+    nw: int = (f.nv + 31) >> 5
+    block_start: list[int] = order.block_start
+    blk_def: list[list[int]] = order.blk_def
+    active_words: list[list[int]] = order.active_words
     succ: list[list[int]] = f.machine.succ
     # Backward monotone data flow. A word enters the per-block work list
     # only on its first nonzero live-in bit. The def mask never changes.
-    live_in: list[list[int]] = blk_use
+    live_in: list[list[int]] = order.blk_use
     live_out: list[list[int]] = []
-    b = 0
+    b: int = 0
     while b < nb:
         live_out.append(zero_list(nw))
         b += 1
-    chg: bool = True
-    guard: int = 0
-    while chg and guard < 4000:
-        guard += 1
-        chg = False
-        b = nb - 1
-        while b >= 0:
-            lin: list[int] = live_in[b]
-            lout: list[int] = live_out[b]
-            db2: list[int] = blk_def[b]
-            for sc in succ[b]:
-                sl: list[int] = live_in[sc]
-                for w in active_words[sc]:
-                    ow: int = lout[w] | sl[w]
-                    if ow != lout[w]:
-                        lout[w] = ow
-                        iw: int = lin[w] | (ow & (FULL32 ^ db2[w]))
-                        if iw != lin[w]:
-                            if lin[w] == 0:
-                                active_words[b].append(w)
-                            lin[w] = iw
-                            chg = True
-            b -= 1
+    pred: list[list[int]] = []
+    b = 0
+    while b < nb:
+        pred.append([])
+        b += 1
+    b = 0
+    while b < nb:
+        for sc in succ[b]:
+            pred[sc].append(b)
+        b += 1
+    work: list[int] = []
+    inq: list[int] = zero_list(nb)
+    b = 0
+    while b < nb:
+        work.append(b)
+        inq[b] = 1
+        b += 1
+    while len(work) > 0:
+        b = work.pop()
+        inq[b] = 0
+        lin: list[int] = live_in[b]
+        lout: list[int] = live_out[b]
+        db2: list[int] = blk_def[b]
+        changed: bool = False
+        for sc in succ[b]:
+            sl: list[int] = live_in[sc]
+            for w in active_words[sc]:
+                ow: int = lout[w] | sl[w]
+                if ow != lout[w]:
+                    lout[w] = ow
+                    iw: int = lin[w] | (ow & (FULL32 ^ db2[w]))
+                    if iw != lin[w]:
+                        if lin[w] == 0:
+                            active_words[b].append(w)
+                        lin[w] = iw
+                        changed = True
+        if changed:
+            for pb in pred[b]:
+                if inq[pb] == 0:
+                    inq[pb] = 1
+                    work.append(pb)
     # The reverse instruction sweep only contributed explicit uses and the
     # two block boundaries. live_in = use | (live_out & ~def) already holds
     # after every union above, including the last iteration of a loop.
-    live_first: list[int] = first_use[:]
-    live_last: list[int] = last_use[:]
+    live_first: list[int] = f.first_use[:]
+    live_last: list[int] = f.last_use[:]
     b = 0
     while b < nb:
         bstart: int = block_start[b]
@@ -653,11 +671,22 @@ def analyze_liveness(m: Module, f: Func) -> int:
         mark_live_bits(live_in[b], live_first, live_last, bstart)
         b += 1
     # Keep the converged envelopes for cross-block register sharing only.
-    if f.plan.opt2 == 1 and f.plan.linear_ra == 1 and not chg:
+    if f.plan.opt2 == 1 and f.plan.linear_ra == 1:
         f.live_lo = live_first
         f.live_hi = live_last
         f.live_in_bits = live_in
         f.live_out_bits = live_out
+    assign_machine_intervals(f, order.total_pos, rc_marks, live_first, live_last)
+
+
+def assign_machine_intervals(f: Func, total_pos: int, rc_marks: list[int],
+                             live_first: list[int], live_last: list[int]) -> None:
+    nv: int = f.nv
+    def_pos: list[int] = f.def_pos
+    def_count: list[int] = f.def_count
+    first_use: list[int] = f.first_use
+    last_use: list[int] = f.last_use
+    cross_block: list[int] = f.cross_block
     rs_v: list[int] = []
     rs_s: list[int] = []
     rs_e: list[int] = []
@@ -698,7 +727,7 @@ def analyze_liveness(m: Module, f: Func) -> int:
         rs_e.append(end)
         v += 1
     machine_assign_spills(f, rs_v, rs_s, rs_e, dead, total_pos)
-    return nv
+
 
 def analyze_slot_regs(m: Module, f: Func, nv: int) -> None:
     nb: int = len(f.blocks)

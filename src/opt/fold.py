@@ -165,8 +165,23 @@ def opt_parse_float_text(txt: str) -> float:
     return float(txt)
 
 
-# Returns (is_int, int_vals, is_float, float_vals); no dominance checks.
-def opt_const_table(f: IRFunc, nv: int) -> tuple[list[int], list[int], list[int], list[float]]:
+def opt_count_defs(f: IRFunc, nv: int) -> list[int]:
+    ndefs: list[int] = ir_zero_list(nv)
+    bi: int = 0
+    while bi < len(f.blocks):
+        insts: list[IRInst] = f.blocks[bi].insts
+        ii: int = 0
+        while ii < len(insts):
+            d: int = insts[ii].dst
+            if d >= 0 and d < nv:
+                ndefs[d] += 1
+            ii += 1
+        bi += 1
+    return ndefs
+
+
+# A verified use has a reaching definition, but the IR is not necessarily SSA.
+def opt_const_table(f: IRFunc, nv: int, ndefs: list[int]) -> tuple[list[int], list[int], list[int], list[float]]:
     isc: list[int] = ir_zero_list(nv)
     cv: list[int] = ir_zero_list(nv)
     isf: list[int] = ir_zero_list(nv)
@@ -182,7 +197,7 @@ def opt_const_table(f: IRFunc, nv: int) -> tuple[list[int], list[int], list[int]
         ii: int = 0
         while ii < len(insts):
             ins: IRInst = insts[ii]
-            if ins.dst >= 0 and ins.dst < nv:
+            if ins.dst >= 0 and ins.dst < nv and ndefs[ins.dst] == 1:
                 if ins.op == "const.int":
                     isc[ins.dst] = 1
                     cv[ins.dst] = ir_parse_int_text(ins.operands.immediate, "const.int")
@@ -194,7 +209,7 @@ def opt_const_table(f: IRFunc, nv: int) -> tuple[list[int], list[int], list[int]
     return (isc, cv, isf, cf)
 
 
-def opt_def_types(f: IRFunc, nv: int) -> list[str]:
+def opt_def_types(f: IRFunc, nv: int, ndefs: list[int]) -> list[str]:
     out: list[str] = []
     i: int = 0
     while i < nv:
@@ -206,16 +221,22 @@ def opt_def_types(f: IRFunc, nv: int) -> list[str]:
         ii: int = 0
         while ii < len(insts):
             ins: IRInst = insts[ii]
-            if ins.dst >= 0 and ins.dst < nv:
+            if ins.dst >= 0 and ins.dst < nv and ndefs[ins.dst] == 1:
                 out[ins.dst] = ins.typ
             ii += 1
         bi += 1
     return out
 
 
+# High-half u64 words need the backend sticky-bit conversion. Adding 2**64
+# after a signed conversion can round twice, including in mixed operations.
+def opt_high_u64(dtype: list[str], cv: list[int], v: int) -> bool:
+    return dtype[v] == "u64" and cv[v] < 0
+
+
 # Returns 1 if folded (updating constant tables in place), else 0.
 def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
-                  cf: list[float], nv: int, dtype: list[str]) -> int:
+                  cf: list[float], nv: int, dtype: list[str], ndefs: list[int]) -> int:
     op: str = ins.op
     vs2: list[int] = ins.uses
     if op == "branch" and ins.dst < 0:
@@ -239,7 +260,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
             tgt = tg[0]
         ir_set_jump(ins, tgt)
         return 1
-    if ins.dst < 0 or ins.dst >= nv:
+    if ins.dst < 0 or ins.dst >= nv or ndefs[ins.dst] != 1:
         return 0
     dst: int = ins.dst
     t: str = ins.typ
@@ -254,6 +275,8 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
             return 0
         if t == "float":
             if ir_op_in(IR_BIN_FLOAT_SAFE, op) == 0:
+                return 0
+            if opt_high_u64(dtype, cv, a) or opt_high_u64(dtype, cv, b):
                 return 0
             xf: float = opt_val_f(cv, cf, isf, a)
             yf: float = opt_val_f(cv, cf, isf, b)
@@ -299,7 +322,7 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
         if isc[a] != 1 and isf[a] != 1:
             return 0
         if t == "float":
-            if op != "un.neg":
+            if op != "un.neg" or opt_high_u64(dtype, cv, a):
                 return 0
             # Use unary minus to preserve -0.0; (0.0 - x) drops the sign bit.
             vf = -opt_val_f(cv, cf, isf, a)
@@ -384,9 +407,8 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
             vf = 0.0
             if isf[a] == 1:
                 vf = cf[a]
-            elif a < len(dtype) and dtype[a] == "u64" and cv[a] < 0:
-                # Interpret negative i64 bit patterns as unsigned >= 2^63 for u64 -> float.
-                vf = float(cv[a]) + 18446744073709551616.0
+            elif opt_high_u64(dtype, cv, a):
+                return 0
             else:
                 vf = float(cv[a])
             ir_set_number(ins, dst, "const.float", opt_float_text(vf))
@@ -404,6 +426,8 @@ def opt_fold_inst(ins: IRInst, isc: list[int], cv: list[int], isf: list[int],
             return 0
         res: int = 0
         if isf[a] == 1 or isf[b] == 1:
+            if opt_high_u64(dtype, cv, a) or opt_high_u64(dtype, cv, b):
+                return 0
             xf = opt_val_f(cv, cf, isf, a)
             yf = opt_val_f(cv, cf, isf, b)
             if op == "cmp.lt":
@@ -493,12 +517,13 @@ def opt_inst_pure(ins: IRInst) -> int:
 
 def opt_fold_func(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
     nv: int = ir_func_vreg_count(f)
-    ct: tuple[list[int], list[int], list[int], list[float]] = opt_const_table(f, nv)
+    ndefs: list[int] = opt_count_defs(f, nv)
+    ct: tuple[list[int], list[int], list[int], list[float]] = opt_const_table(f, nv, ndefs)
     isc: list[int] = ct[0]
     cv: list[int] = ct[1]
     isf: list[int] = ct[2]
     cf: list[float] = ct[3]
-    dtype: list[str] = opt_def_types(f, nv)
+    dtype: list[str] = opt_def_types(f, nv, ndefs)
     folded: int = 0
     branches: int = 0
     bi: int = 0
@@ -507,7 +532,7 @@ def opt_fold_func(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
         ii: int = 0
         while ii < len(insts):
             ins: IRInst = insts[ii]
-            hit: int = opt_fold_inst(ins, isc, cv, isf, cf, nv, dtype)
+            hit: int = opt_fold_inst(ins, isc, cv, isf, cf, nv, dtype, ndefs)
             if hit == 1:
                 if ins.op == "jump" and ins.dst < 0:
                     branches += 1

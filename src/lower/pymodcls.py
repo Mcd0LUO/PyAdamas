@@ -392,9 +392,7 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
     params: list[str] = signature.params
     defs: list[str] = signature.defaults
     pnames: list[str] = signature.names
-    # Variadic module class methods (*args/**kwargs) use standard meth_bind_args (same as
-    # bind_args: positional/keyword-only first, then *args list and **kwargs dict).
-    # The legacy non-variadic path stays unchanged (byte-identical IR).
+    # Variadic methods use compressed fixed slots; ordinary signatures retain "*".
     has_va: int = 0
     has_kw: int = 0
     npos_fixed: int = 0
@@ -419,21 +417,10 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
     if has_va == 1 or has_kw == 1:
         return pymodcls_bind_args_var(m, f, env, n, signature,
                                        diag, has_va, has_kw, npos_fixed)
-    args: list[Node] = maybe_grp(n, "args:")
-    kw_name: list[str] = []
-    kw_node: list[Node] = []
+    plan: BindingPlan = imported_binding_plan(n, params, pnames)
+    args: list[Node] = plan.positional
     i: int = 0
-    while i < len(n.groups):
-        lab: str = n.groups[i].label
-        if lab.startswith("keyword ") and lab != "args:":
-            kw_name.append(lab[8:len(lab) - 1])
-            kw_node.append(n.groups[i].kids[0])
-        i += 1
-    npos: int = 0
-    while npos < len(params):
-        if params[npos] == "*":
-            break
-        npos += 1
+    npos: int = plan.npos
     if len(args) > npos:
         unsup(diag + ": positional argument count mismatch")
     vals: list[int] = []
@@ -460,28 +447,22 @@ def pymodcls_bind_args(m: IrMod, f: IrFn, env: Env, n: Node,
         hasv[pos] = 1
         pos += 1
     # Pass A2: evaluate keyword args in source order.
-    j: int = 0
-    while j < len(kw_name):
-        pi: int = -1
-        for k2, item in enumerate(params):
-            if item != "*":
-                if k2 < len(pnames) and pnames[k2] == kw_name[j]:
-                    pi = k2
+    for step in plan.keywords:
+        pi: int = step.slot
         if pi < 0:
-            unsup(diag + ": unknown keyword argument " + kw_name[j])
+            unsup(diag + ": unknown keyword argument " + step.name)
         if hasv[pi] == 1:
-            unsup(diag + ": duplicate argument " + kw_name[j])
+            unsup(diag + ": duplicate argument " + step.name)
         pty2: str = params[pi]
         exp_pd2: str = m.expect
         m.expect = pty2
-        aty2: str = expr_type(m, env, kw_node[j])
-        av2: int = gen_expr(m, f, env, kw_node[j])
+        aty2: str = expr_type(m, env, step.value)
+        av2: int = gen_expr(m, f, env, step.value)
         m.expect = exp_pd2
         if aty2 != pty2:
-            av2 = bind_value_arg(m, f, env, kw_node[j], av2, aty2, pty2, kw_name[j] in signature.dynamic_lists)
+            av2 = bind_value_arg(m, f, env, step.value, av2, aty2, pty2, step.name in signature.dynamic_lists)
         vals[pi] = av2
         hasv[pi] = 1
-        j += 1
     # Pass B: fill missing args with consts in parameter order (bind_args pass 2).
     argv: list[int] = []
     i = 0
@@ -517,16 +498,7 @@ def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
     #     module class bodies are compiled by this compiler in source order
     #     (lower_decl.abi_param_names), so call sites must match; the reference
     #     pos->kwonly->*args->kwargs order is only for canonical output.
-    args: list[Node] = maybe_grp(n, "args:")
-    kw_name: list[str] = []
-    kw_node: list[Node] = []
     i: int = 0
-    while i < len(n.groups):
-        lab: str = n.groups[i].label
-        if lab.startswith("keyword ") and lab != "args:" and lab != "keyword **:":
-            kw_name.append(lab[8:len(lab) - 1])
-            kw_node.append(n.groups[i].kids[0])
-        i += 1
     # Parameter list sections: positional/keyword-only (source order), *args, **kwargs.
     pos_params: list[str] = []
     pos_defs: list[str] = []
@@ -558,7 +530,10 @@ def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
             else:
                 pos_names.append("")
         i += 1
-    npos: int = npos_fixed
+    raw: list[str] = []
+    plan: BindingPlan = plan_binding(n, maybe_grp(n, "args:"), pos_names, npos_fixed, 0, len(pos_params), raw)
+    args: list[Node] = plan.positional
+    npos: int = plan.npos
     vals: list[int] = []
     hasv: list[int] = []
     i = 0
@@ -598,41 +573,37 @@ def pymodcls_bind_args_var(m: IrMod, f: IrFn, env: Env, n: Node,
     # Keyword args: bind by name to params; unbound ones go into **kwargs.
     kwd: int = -1
     kdty: str = "dict[str, " + kty + "]"
-    j: int = 0
-    while j < len(kw_name):
-        pi: int = -1
-        for k2 in range(len(pos_params)):
-            if k2 < len(pos_names) and pos_names[k2] == kw_name[j]:
-                pi = k2
-                break
+    for step in plan.keywords:
+        # This adapter only accepts explicit keys; retain its existing mapping behavior.
+        if step.mapping:
+            continue
+        pi: int = step.slot
         if pi >= 0:
             if hasv[pi] == 1:
-                unsup(diag + ": duplicate argument " + kw_name[j])
+                unsup(diag + ": duplicate argument " + step.name)
             pty2: str = pos_params[pi]
             exp_d2: str = m.expect
             m.expect = pty2
-            aty2: str = expr_type(m, env, kw_node[j])
-            av2: int = gen_expr(m, f, env, kw_node[j])
+            aty2: str = expr_type(m, env, step.value)
+            av2: int = gen_expr(m, f, env, step.value)
             m.expect = exp_d2
             if aty2 != pty2:
-                av2 = bind_value_arg(m, f, env, kw_node[j], av2, aty2, pty2, kw_name[j] in signature.dynamic_lists)
+                av2 = bind_value_arg(m, f, env, step.value, av2, aty2, pty2, step.name in signature.dynamic_lists)
             vals[pi] = av2
             hasv[pi] = 1
-            j += 1
             continue
         if has_kw == 1:
             if kwd < 0:
                 kwd = pymod_kw_empty(m, f, kdty, kty)
-            kty_a: str = expr_type(m, env, kw_node[j])
-            kv: int = gen_expr(m, f, env, kw_node[j])
+            kty_a: str = expr_type(m, env, step.value)
+            kv: int = gen_expr(m, f, env, step.value)
             kv = coerce(m, f, kv, kty_a, kty)
-            kstr: int = e_const_str(m, f, intern_str(m, kw_name[j]))
+            kstr: int = e_const_str(m, f, intern_str(m, step.name))
             e_call_rt_void(m, f, "pa_dict_set", [kwd, kstr, kv])
-            j += 1
             continue
-        unsup(diag + ": unknown keyword argument " + kw_name[j])
+        unsup(diag + ": unknown keyword argument " + step.name)
     # Fill missing args with consts in parameter order (bind_args pass 2), then emit in source order:
-    # pos -> *args -> kwonly -> **kwargs。
+    # pos -> *args -> kwonly -> **kwargs.
     argv: list[int] = []
     i = 0
     while i < npos:
@@ -778,14 +749,14 @@ def pymodcls_enum_construct(m: IrMod, f: IrFn, env: Env, n: Node, ci: int) -> in
 def pymodcls_construct(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int:
     ci: int = pymodcls_of_attr(m.imports, mod, member)
     if ci < 0:
-        unsup("import " + mod + " member " + member + " (模块成员表未建模)")
+        unsup("import " + mod + " member " + member + " (module member table not modeled)")
     if m.imports.layouts[ci].is_enum == 1:
         return pymodcls_enum_construct(m, f, env, n, ci)
     if m.imports.layouts[ci].unsupported == 1:
-        unsup("module class " + mod + "." + member + " (类形态未建模)")
+        unsup("module class " + mod + "." + member + "  (class form not modeled)")
     if m.imports.layouts[ci].is_exc == 1 and m.imports.layouts[ci].rich == 0:
         unsup("module exception class " + mod + "." + member +
-              " as value (异常值构造未建模)")
+              " as value  (exception value construction not modeled)")
     fty: str = pymodcls_ctor_ty(m.imports, ci)
     sym: str = pymodcls_symbol(m.imports.layouts[ci].mod, m.imports.layouts[ci].name)
     gi: int = gadd(m, sym, fty)

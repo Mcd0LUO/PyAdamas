@@ -9,7 +9,7 @@
 
 def join(*parts: str) -> str: pass
 def exists(path: str) -> bool: pass
-def isdir(path: str) -> bool: pass
+def isdir(s: str) -> bool: pass
 def isfile(path: str) -> bool: pass
 def islink(path: str) -> bool: pass
 def isabs(s: str) -> bool: pass

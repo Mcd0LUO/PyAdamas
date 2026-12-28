@@ -1132,7 +1132,7 @@ def gen_to_bool(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
         return e_call_rt(m, f, "pa_big_truth", IR_BOOL, [v])
     if from_ty == "complex":
         return e_call_rt(m, f, "pa_complex_truth", IR_BOOL, [v])
-    if from_ty == "unknown":
+    if from_ty == "unknown" or numeric_optional(m, from_ty):
         return e_call_rt(m, f, "pa_truth_unknown", IR_BOOL, [v])
     if ty_is_cls(m.imports, from_ty) or pymodcls_is_ty(m.imports, from_ty) or natcls_is_ty(from_ty):
         return class_bool_value(m, f, v, from_ty)

@@ -273,37 +273,42 @@ def merge(*iterables: list, key: object = None,
     key= compares by key value; reverse=True merges descending input, also stably.
     """
     out: list = []
-    n = len(iterables)
+    # Keep active streams in input order so ties favor the earlier stream.
+    streams: list[int] = []
     idx: list[int] = []
-    i = 0
-    while i < n:
-        idx.append(0)
-        i += 1
-    while True:
-        best = -1
-        best_k: object = None
-        i = 0
-        while i < n:
-            if idx[i] < len(iterables[i]):
-                x = iterables[i][idx[i]]
-                k = x
-                if not (key is None):
-                    k = key(x)
-                if best < 0:
+    keys: list = []
+    for i in range(len(iterables)):
+        if len(iterables[i]) > 0:
+            streams.append(i)
+            idx.append(0)
+            x = iterables[i][0]
+            if key is None:
+                keys.append(x)
+            else:
+                keys.append(key(x))
+    while len(streams) > 1:
+        best = 0
+        for i in range(1, len(streams)):
+            if reverse:
+                if keys[i] > keys[best]:
                     best = i
-                    best_k = k
-                else:
-                    if reverse:
-                        if k > best_k:
-                            best = i
-                            best_k = k
-                    else:
-                        if k < best_k:
-                            best = i
-                            best_k = k
-            i += 1
-        if best < 0:
-            break
-        out.append(iterables[best][idx[best]])
-        idx[best] = idx[best] + 1
+            elif keys[i] < keys[best]:
+                best = i
+        stream = streams[best]
+        out.append(iterables[stream][idx[best]])
+        idx[best] += 1
+        if idx[best] == len(iterables[stream]):
+            streams.pop(best)
+            idx.pop(best)
+            keys.pop(best)
+        else:
+            x = iterables[stream][idx[best]]
+            if key is None:
+                keys[best] = x
+            else:
+                keys[best] = key(x)
+    # CPython drains the last stream without evaluating any more keys.
+    if len(streams) == 1:
+        for i in range(idx[0], len(iterables[streams[0]])):
+            out.append(iterables[streams[0]][i])
     return out

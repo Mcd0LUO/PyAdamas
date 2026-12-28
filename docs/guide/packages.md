@@ -18,14 +18,14 @@ util = { path = "../util" }
 mathx = { git = "https://example.com/mathx.git", tag = "v1.2.0" }
 
 [modules]
-myutil = "util"
+myutil = "util.py"
 ```
 
 - `[package]`: `name` and `version` identify the package.
 - `[dependencies]`: each dependency is either a local `path` or a `git` URL.
   Git dependencies must pin an exact `tag` or `rev`; branches and version ranges
   are not supported. `git` may also be written as `url`.
-- `[modules]`: maps logical module names to relative paths inside the package.
+- `[modules]`: maps logical module names to `.py` files provided by this package, not dependency aliases.
   Paths must stay inside the package (no `..`), must not override standard
   library modules, and must not collide with another dependency's module names.
 

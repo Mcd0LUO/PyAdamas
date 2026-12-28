@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# tools/build_win64_rt.sh -- parallel mingw build of the full Win64 runtime static library
-# Called from a CMake custom command; env overrides supported: CC / SRC_DIR / OBJ_DIR / OUT / AR / JOBS.
+# tools/build_win64_rt.sh -- parallel MinGW/Clang build of the full Win64 runtime static library.
+# Kept for standalone callers; CMake cross-builds object rules directly with depfiles.
+# Env overrides: CC / SRC_DIR / OBJ_DIR / OUT / AR / JOBS / LAUNCHER / WIN64_SEED_RT.
 # When LAUNCHER is non-empty, wrap each cross-compile with it (CMake passes the repo's
-# tools/ccache_wrapper.sh when PYADAMAS_USE_CCACHE=ON, with the same BASE_DIR/COMPILERCHECK
-# semantics as the Linux build); empty/unset compiles directly, same behavior as before;
-# cache hits only affect wall clock, object bytes are determined by the compiler.
+# tools/ccache_wrapper.sh when PYADAMAS_USE_CCACHE=ON); empty compiles directly.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CC=${CC:-x86_64-w64-mingw32-gcc}
@@ -43,23 +42,48 @@ if [[ ! -f $OBJ_DIR/compiler.key || $(<"$OBJ_DIR/compiler.key") != "$key" ]]; th
     printf "%s\n" "$key" > "$OBJ_DIR/compiler.key"
 fi
 export BUILD_SCRIPT="$ROOT/tools/build_win64_rt.sh"
-# Header timestamps: any runtime/*.h newer than an object forces recompilation (comparing
-# only .c would let stale objects carry old declarations, e.g. mixing __thread with plain
-# globals -> mingw link undefined reference).
-NEWEST_H=""
 # Reuse MinGW's expensive Windows headers, not prebuilt objects. Only force
 # the prefix where the source already includes it as its first directive.
 PCH="$OBJ_DIR/runtime-prefix.h"
-printf '#include "rt_internal.h"\n' > "$PCH"
-run_cc -std=c11 -O2 -ffp-contract=off -I"$SRC_DIR" -I"$SRC_DIR/win_shim" -x c-header -o "$PCH.gch" "$PCH"
+want_pch='#include "rt_internal.h"'
+if [ ! -f "$PCH" ] || [ "$(<"$PCH")" != "$want_pch" ]; then
+    printf '%s\n' "$want_pch" > "$PCH"
+fi
 export PCH
+compile_pch() {
+    run_cc -std=c11 -O2 -ffp-contract=off -I"$SRC_DIR" -I"$SRC_DIR/win_shim" \
+        -MMD -MF "$PCH.gch.d" -MQ "$PCH.gch" -x c-header -o "$PCH.gch" "$PCH"
+}
+# Return 0 when target is missing or any recorded prerequisite is newer.
+is_stale() {
+    local target=$1 depfile=$2
+    python3 - "$target" "$depfile" "$BUILD_SCRIPT" "$OBJ_DIR/compiler.key" <<'PY'
+import os, shlex, sys
+target, depfile, script, key = sys.argv[1:5]
+if not (os.path.isfile(target) and os.path.isfile(depfile)):
+    sys.exit(0)
+t = os.path.getmtime(target)
+if any(os.path.exists(p) and os.path.getmtime(p) > t for p in (script, key)):
+    sys.exit(0)
+text = open(depfile, encoding="utf-8", errors="replace").read().replace("\\\n", " ")
+_, sep, deps = text.partition(":")
+if not sep:
+    sys.exit(0)
+for dep in shlex.split(deps):
+    if os.path.exists(dep) and os.path.getmtime(dep) > t:
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+if is_stale "$PCH.gch" "$PCH.gch.d"; then
+    compile_pch
+fi
 compile_one() {
     local src=$1
     local name obj
     name=$(basename "$src" .c)
     obj="$OBJ_DIR/$name.o"
-    if [ -f "$obj" ] && [ "$obj" -nt "$src" ] && [ "$obj" -nt "$OBJ_DIR/compiler.key" ] &&
-       [ "$obj" -nt "$BUILD_SCRIPT" ] && { [ -z "$NEWEST_H" ] || [ "$obj" -nt "$NEWEST_H" ]; }; then return 0; fi
+    if ! is_stale "$obj" "$obj.d"; then return 0; fi
     local line prefix=()
     while IFS= read -r line; do
         if [[ $line == *'#'* ]]; then
@@ -67,14 +91,18 @@ compile_one() {
             break
         fi
     done < "$src"
-    run_cc -std=c11 -O2 -ffp-contract=off -I"$SRC_DIR" -I"$SRC_DIR/win_shim" "${prefix[@]}" -c "$src" -o "$obj"
+    run_cc -std=c11 -O2 -ffp-contract=off -I"$SRC_DIR" -I"$SRC_DIR/win_shim" \
+        "${prefix[@]}" -MMD -MF "$obj.d" -MQ "$obj" -c "$src" -o "$obj"
 }
-NEWEST_H=$(find "$SRC_DIR" "$SRC_DIR/win_shim" -name "*.h" -printf "%T@ %p\n" 2>/dev/null | sort -rn | head -1 | cut -d" " -f2-)
-export -f compile_one run_cc
-export CC LAUNCHER SRC_DIR OBJ_DIR NEWEST_H
-# Start expensive translation units and the compatibility shim in the same pool.
-printf '%s\0' "$SRC_DIR"/*.c "$SRC_DIR/win_shim/win_shim.c" |
-    xargs -0 -P "$JOBS" -n1 bash -c 'compile_one "$1"' _
-objs=("$OBJ_DIR"/*.o)
+export -f compile_one run_cc is_stale
+# Archive only the declared current source list so stale objects cannot leak in.
+sources=()
+while IFS= read -r -d '' src; do sources+=("$src"); done < <(
+    printf '%s\0' "$SRC_DIR"/*.c "$SRC_DIR/win_shim/win_shim.c" | LC_ALL=C sort -z)
+objs=()
+for src in "${sources[@]}"; do objs+=("$OBJ_DIR/$(basename "$src" .c).o"); done
+export CC LAUNCHER SRC_DIR OBJ_DIR AR OUT
+printf '%s\0' "${sources[@]}" |
+    xargs -0 -r -P "$JOBS" -n1 bash -c 'compile_one "$1"' _
 rm -f "$OUT"
 "$AR" rcs "$OUT" "${objs[@]}"

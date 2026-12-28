@@ -3,6 +3,8 @@
 def is_heap(imports_ctx: PyImportContext, ty: str) -> bool:
     # typing annotation aliases (Any/Dict/List/... global slot type text is the alias
     # itself) are heap values (release_globals emits pa_rc_dec).
+    if imports_ctx.boxed_optionals and boxed_optional(ty):
+        return True
     if typing_alias_heap(ty) == 1:
         return True
     # Optional exception ("Exception | None") is heap-checked by its inner type.
@@ -46,13 +48,8 @@ def ty_func(params: list[str], ret: str) -> str:
 def value_func_ty(m: IrMod, env: Env, nm: str) -> str:
     # Static type of local/global function-value variables (func(...) -> R text); else "".
     t: str = comp_slot_ty_find(m, nm)
-    vi: int = env.find(nm)
-    if t == "" and vi >= 0:
-        t = env.tys[vi]
-    elif t == "":
-        gi: int = gfind(m, nm)
-        if gi >= 0:
-            t = m.globals_t[gi]
+    if t == "":
+        t = name_val_ty(m, env, nm)
     if t[0:5] == "func(":
         return t
     return ""
@@ -138,14 +135,6 @@ def float_ir_text(v: float) -> str:
         return "-" + out
     return out
 
-def is_num_ty(t: str) -> int:
-    if t == IR_INT or t == IR_BOOL or t == IR_FLOAT or t == "u64":
-        return 1
-    # Fixed-width integers (i8..u32/u64) are numeric scalars.
-    if is_fixed_wide_ty(t):
-        return 1
-    return 0
-
 def is_fp_ty_l(t: str) -> bool:
     return t == IR_FLOAT
 
@@ -223,108 +212,6 @@ def dyn_meta_enable(scope_ctx: PyImportContext, ci: int, need_dict: int) -> None
                 if base == ci:
                     cl.needs_dict = 1
 
-
-def ty_opt_inner(ty: str) -> str:
-    # Optional text form "X | None" -> X; non-Optional returns "".
-    if len(ty) > 7 and ty.endswith(" | None"):
-        return ty[0:len(ty) - 7]
-    return ""
-
-def ty_opt_strip(ty: str) -> str:
-    # Optional inner type for value dispatch (narrowed expr static type is T, but IR
-    # vreg/slot type stays "T | None"); affects dispatch only, not IR type text.
-    oi: str = ty_opt_inner(ty)
-    if oi != "":
-        return oi
-    return ty
-
-def split_container_args(ty: str) -> tuple[str, list[str]] | None:
-    prefixes: tuple[str, ...] = ("list[", "set[", "dict[", "tuple[")
-    p: str = ""
-    i: int = 0
-    while i < len(prefixes):
-        if ty.startswith(prefixes[i]) and ty.endswith("]"):
-            p = prefixes[i]
-            break
-        i += 1
-    if p == "":
-        return None
-    inner: str = ty[len(p):len(ty) - 1]
-    args: list[str] = []
-    start: int = 0
-    depth: int = 0
-    j: int = 0
-    while j < len(inner):
-        c: str = inner[j]
-        if c == "[":
-            depth += 1
-        elif c == "]":
-            depth -= 1
-        elif c == "," and depth == 0:
-            args.append(inner[start:j].strip())
-            start = j + 1
-        j += 1
-    args.append(inner[start:].strip())
-    return p, args
-
-def is_dynamic_container_element_ty(ty: str) -> bool:
-    if ty == "unknown" or ty == "object":
-        return True
-    inner: str = ty_opt_inner(ty)
-    return inner == "unknown" or inner == "object"
-
-def is_numeric_optional_element_ty(ty: str) -> bool:
-    inner: str = ty_opt_inner(ty)
-    return inner != "" and inner != IR_INT and is_num_ty(inner) == 1
-
-def dynamic_numeric_optional_container_guard_args(
-        from_ty: str, to_ty: str) -> tuple[int, int, int] | None:
-    # Runtime checks only elements with real None tags/mixed ownership; Optional[int]
-    # shares the pa_dyn_none() singleton with the dynamic domain (excludes IR_INT), only
-    # Optional[bool]/Optional[float] sentinel slots need guarding. Nested containers need
-    # element-wise/recursive rebuild (container ABI/RC scope).
-    src: str = ty_opt_inner(from_ty) or from_ty
-    dst: str = ty_opt_inner(to_ty) or to_ty
-    sa = split_container_args(src)
-    da = split_container_args(dst)
-    if sa is None or da is None or sa[0] != da[0]:
-        return None
-    kind: str = sa[0]
-    if kind == "list[":
-        if len(sa[1]) != 1 or len(da[1]) != 1:
-            return None
-        if (is_dynamic_container_element_ty(sa[1][0]) and
-                is_numeric_optional_element_ty(da[1][0])):
-            return (0, 0, 1)
-        return None
-    if kind == "set[":
-        if len(sa[1]) != 1 or len(da[1]) != 1:
-            return None
-        if (is_dynamic_container_element_ty(sa[1][0]) and
-                is_numeric_optional_element_ty(da[1][0])):
-            return (1, 1, 0)
-        return None
-    if kind == "tuple[":
-        if len(sa[1]) < 1 or len(da[1]) < 1:
-            return None
-        if (is_dynamic_container_element_ty(sa[1][0]) and
-                is_numeric_optional_element_ty(da[1][0])):
-            return (0, 0, 1)
-        return None
-    if kind == "dict[":
-        if len(sa[1]) != 2 or len(da[1]) != 2:
-            return None
-        check_keys: int = 0
-        check_values: int = 0
-        if (is_dynamic_container_element_ty(sa[1][0]) and
-                is_numeric_optional_element_ty(da[1][0])):
-            check_keys = 1
-        if (is_dynamic_container_element_ty(sa[1][1]) and
-                is_numeric_optional_element_ty(da[1][1])):
-            check_values = 1
-        if check_keys != 0 or check_values != 0:
-            return (1, check_keys, check_values)
-    return None
 
 def tuple_elem_kind(imports_ctx: PyImportContext, ts: list[str]) -> int:
     # list_kind (Tuple branch): elements unknown -> 3 / heap -> 1 / scalar -> 0; mixed -> 2.
@@ -422,223 +309,39 @@ def coerce_index_i64(m: IrMod, f: IrFn, v: int, src: str) -> int:
     return coerce(m, f, v, src, IR_INT)
 
 
-def decl_container_kind(t: str) -> int:
-    if ty_is_list_ty(t) == 1:
-        return 1
-    if ty_is_dict_ty(t):
-        return 2
-    if ty_is_set_ty(t):
-        return 3
-    if ty_is_tuple_ty(t) == 1:
-        return 4
-    return 0
+def declared_member_ok(ctx: PyImportContext, src: str, dst: str) -> bool:
+    if src == dst or src in ("unknown", "Any") or dst in ("unknown", "Any", "object"):
+        return True
+    if src == IR_BOOL and dst == IR_INT:
+        return True
+    if src in (IR_BOOL, IR_INT) and dst == IR_FLOAT:
+        return True
+    if ty_is_cls(ctx, src) and ty_is_cls(ctx, dst):
+        return cls_assignable_ty(ctx, dst, src) == 1
+    if pymodcls_by_ty(ctx, src) >= 0 and pymodcls_by_ty(ctx, dst) >= 0:
+        return pymodcls_issubclass(ctx, ctx.layouts[pymodcls_by_ty(ctx, src)].key, ctx.layouts[pymodcls_by_ty(ctx, dst)].key) == 1
+    return False
 
 
-def decl_scalar_primitive(t: str) -> int:
-    # Basic scalars (numeric/text/big/fixed-width) mismatched with containers must be
-    # rejected; class instances and other user values keep the lenient path.
-    if t == IR_INT or t == IR_BOOL or t == IR_FLOAT or t == IR_STR or t == "bytes":
-        return 1
-    if t == "big" or t == "complex" or t == IR_NONE:
-        return 1
-    if is_fixed_wide_ty(t):
-        return 1
-    return 0
-
-
-def decl_container_open(t: str) -> int:
-    # Bare containers / unknown-element inference holes: container family differences
-    # belong to inference, do not reject.
-    k: int = decl_container_kind(t)
-    if k == 1:
-        e: str = t[5:len(t) - 1]
-        return 1 if e == "" or e == "unknown" else 0
-    if k == 2:
-        parts: list[str] = ty_split_top(dict_inner_ty(t))
-        if len(parts) < 2:
-            return 1
-        if parts[0] == "" or parts[1] == "" or parts[0] == "unknown" or parts[1] == "unknown":
-            return 1
-        return 0
-    if k == 3:
-        e2: str = t[4:len(t) - 1]
-        return 1 if e2 == "" or e2 == "unknown" else 0
-    if k == 4:
-        if t.find("unknown") >= 0:
-            return 1
-        parts2: list[str] = ty_split_top(t[6:len(t) - 1])
-        if len(parts2) == 0:
-            return 1
-        i: int = 0
-        while i < len(parts2):
-            if parts2[i] == "" or parts2[i] == "unknown":
-                return 1
-            i += 1
-        return 0
-    return 0
-
-
-def decl_dyn_dict_reason(t: str) -> str:
-    parts: list[str] = ty_split_top(dict_inner_ty(t))
-    if len(parts) < 2:
-        return ""
-    rk: str = decl_dyn_elem_reason(parts[0], "dict_key")
-    if rk != "":
-        return rk
-    return decl_dyn_elem_reason(parts[1], "dict_value")
-
-
-def decl_dyn_tuple_reason(t: str) -> str:
-    if t.find("...") >= 0:
-        return ""
-    parts: list[str] = ty_split_top(t[6:len(t) - 1])
-    i: int = 0
-    while i < len(parts):
-        r: str = decl_dyn_elem_reason(parts[i], "tuple")
-        if r != "":
-            return r
-        i += 1
-    return ""
-
-
-def decl_dyn_elem_reason(src_elem: str, family: str) -> str:
-    # Whether an element keeps its representation/identity losslessly when entering the
-    # dynamic domain (unknown). list[float] has the elem_kind=4 tag plus dynamic view
-    # boxing; dict/set/tuple and list[bool] lack per-element domain tags and must be rejected.
-    if src_elem == "" or src_elem == "unknown":
-        return ""
-    if family == "list":
-        if src_elem == IR_FLOAT:
-            return ""
-        if src_elem == IR_BOOL:
-            return "bool list element cannot be widened to a dynamic list without boxing"
-        if ty_is_list_ty(src_elem) == 1:
-            return decl_dyn_elem_reason(src_elem[5:len(src_elem) - 1], "list")
-        if ty_is_dict_ty(src_elem):
-            return decl_dyn_dict_reason(src_elem)
-        if ty_is_set_ty(src_elem):
-            return decl_dyn_elem_reason(src_elem[4:len(src_elem) - 1], "set")
-        if ty_is_tuple_ty(src_elem) == 1:
-            return decl_dyn_tuple_reason(src_elem)
-        return ""
-    if family == "dict_key":
-        if src_elem == IR_FLOAT or src_elem == IR_BOOL:
-            return "float/bool dict key cannot be widened to a dynamic key domain"
-        if (ty_is_list_ty(src_elem) == 1 or ty_is_dict_ty(src_elem) or
-                ty_is_set_ty(src_elem) or ty_is_tuple_ty(src_elem) == 1):
-            return "container dict key cannot be widened to a dynamic key domain"
-        return ""
-    if family == "dict_value" or family == "set":
-        if src_elem == IR_FLOAT:
-            return "float " + family + " element cannot be widened to dynamic without a representation tag"
-        if src_elem == IR_BOOL:
-            return "bool " + family + " element cannot be widened to dynamic without boxing"
-        if ty_is_list_ty(src_elem) == 1:
-            return decl_dyn_elem_reason(src_elem[5:len(src_elem) - 1], "list")
-        if ty_is_dict_ty(src_elem):
-            return decl_dyn_dict_reason(src_elem)
-        if ty_is_set_ty(src_elem):
-            return decl_dyn_elem_reason(src_elem[4:len(src_elem) - 1], "set")
-        if ty_is_tuple_ty(src_elem) == 1:
-            return decl_dyn_tuple_reason(src_elem)
-        return ""
-    if family == "tuple":
-        # Fixed tuples rebuild/box per element via tuple_convert; scalar widening is lossless.
-        if src_elem == IR_FLOAT or src_elem == IR_BOOL:
-            return ""
-        if ty_is_list_ty(src_elem) == 1:
-            return decl_dyn_elem_reason(src_elem[5:len(src_elem) - 1], "list")
-        if ty_is_dict_ty(src_elem):
-            return decl_dyn_dict_reason(src_elem)
-        if ty_is_set_ty(src_elem):
-            return decl_dyn_elem_reason(src_elem[4:len(src_elem) - 1], "set")
-        if ty_is_tuple_ty(src_elem) == 1:
-            return decl_dyn_tuple_reason(src_elem)
-        return ""
-    return ""
-
-
-def bad_decl_elem_cross(src_elem: str, dst_elem: str, family: str) -> str:
-    if src_elem == dst_elem or src_elem == "" or dst_elem == "":
-        return ""
-    if src_elem == "unknown":
-        if family == "list" and dst_elem in (IR_FLOAT, IR_BOOL, "big"):
-            return "dynamic list elements require explicit conversion"
-        return ""
-    if dst_elem == "unknown":
-        return decl_dyn_elem_reason(src_elem, family)
-    return bad_decl_cross(src_elem, dst_elem)
-
-
-def bad_decl_cross(src: str, dst: str) -> str:
-    # Cross-domain mismatch predicate at explicit annotation boundaries: non-empty
-    # string = rejection reason, empty = allow existing conversion. Exempts unknown/
-    # union/Optional/container holes and numeric widening (int->float, int->big).
-    if src == dst or src == "" or dst == "":
-        return ""
-    if src == "unknown" or dst == "unknown":
-        return ""
+def declared_value_guard(m: IrMod, src: str, dst: str, where: str) -> None:
+    # Check declared alternatives before coerce erases a union to a word.
+    # Optional scalars retain their own representation and narrowing rules.
+    if src == dst or src in ("", "unknown", "Any") or dst in ("", "unknown", "object", "Any"):
+        return
     if ty_union_domain(src) == 1 or ty_union_domain(dst) == 1:
-        return ""
-    if ty_opt_inner(src) != "" or ty_opt_inner(dst) != "":
-        return ""
-    sk: int = decl_container_kind(src)
-    dk: int = decl_container_kind(dst)
-    if sk != 0 or dk != 0:
-        if src == IR_NONE:
-            # Assigning None to an annotated container is the documented clear semantics.
-            return ""
-        if sk == 0:
-            if decl_scalar_primitive(src) == 1:
-                return "scalar assigned to container type"
-            return ""
-        if dk == 0:
-            return "container assigned to scalar type"
-        if sk != dk:
-            if decl_container_open(dst) == 1:
-                return ""
-            return "container kind mismatch"
-        if sk == 1:
-            return bad_decl_elem_cross(src[5:len(src) - 1], dst[5:len(dst) - 1], "list")
-        if sk == 2:
-            sp: list[str] = ty_split_top(dict_inner_ty(src))
-            dp: list[str] = ty_split_top(dict_inner_ty(dst))
-            if len(sp) < 2 or len(dp) < 2:
-                return ""
-            rk: str = bad_decl_elem_cross(sp[0], dp[0], "dict_key")
-            if rk != "":
-                return rk
-            return bad_decl_elem_cross(sp[1], dp[1], "dict_value")
-        if sk == 3:
-            return bad_decl_elem_cross(src[4:len(src) - 1], dst[4:len(dst) - 1], "set")
-        if sk == 4:
-            if src.find("...") >= 0 or dst.find("...") >= 0:
-                return ""
-            sp2: list[str] = ty_split_top(src[6:len(src) - 1])
-            dp2: list[str] = ty_split_top(dst[6:len(dst) - 1])
-            if len(sp2) != len(dp2):
-                return ""
-            i: int = 0
-            while i < len(sp2):
-                # Nested containers in tuples stay lenient: context inference of empty-list
-                # holes may produce a nested container type different from the declaration.
-                if decl_container_kind(sp2[i]) == 0 and decl_container_kind(dp2[i]) == 0:
-                    rt: str = bad_decl_elem_cross(sp2[i], dp2[i], "tuple")
-                    if rt != "":
-                        return rt
-                i += 1
-            return ""
-    if src == IR_NONE and dst != IR_NONE:
-        return "None assigned to non-optional type"
-    s_txt: bool = src == IR_STR or src == "bytes"
-    d_txt: bool = dst == IR_STR or dst == "bytes"
-    if s_txt and is_num_ty(dst) == 1:
-        return "str/bytes assigned to numeric type"
-    if d_txt and is_num_ty(src) == 1:
-        return "numeric type assigned to str/bytes (use str())"
-    if src == IR_FLOAT and (dst == IR_INT or dst == IR_BOOL or is_fixed_wide_ty(dst)):
-        return "implicit float to int narrowing (use int())"
-    return ""
+        targets: list[str] = ty_union_split(dst)
+        for member in ty_union_split(src):
+            accepted: bool = False
+            for want in targets:
+                if declared_member_ok(m.imports, member, want):
+                    accepted = True
+                    break
+            if not accepted:
+                unsup("declared type mismatch at " + where + ": " + src + " -> " + dst + " (unmatched union member " + member + ")")
+        return
+    if ty_is_cls(m.imports, src) and ty_is_cls(m.imports, dst) and cls_assignable_ty(m.imports, dst, src) == 0:
+        unsup("declared type mismatch at " + where + ": " + src + " -> " + dst)
+    decl_cross_guard(src, dst, where)
 
 
 def decl_cross_guard(src: str, dst: str, where: str) -> None:
@@ -677,28 +380,18 @@ def fn_ast_node(m: IrMod, f: IrFn) -> Node:
 
 
 def check_list_actual(m: IrMod, f: IrFn, env: Env, value: Node, src: str, dst: str) -> None:
-    if src != dst and ty_is_dict_ty(src) and ty_is_dict_ty(dst):
-        if not dict_alias_conflict(src, dst):
-            return
-        if value.kind == "LABELED" and value.head == "Dict":
-            return
-        if is_name_expr(value) and (not name_declared_ann(m, f, env, head_args(value.head))
-                                    or name_bare_container_ann(m, f, head_args(value.head))):
-            return
-        unsup("int list cannot share storage with a mutable dynamic list")
+    action: str = actual_alias_action(src, dst, value.kind, value.head)
+    if action == "allow":
         return
-    # Only check existing constrained aliases. Literals have no old alias; open lists may widen on write.
-    if not list_alias_conflict(src, dst):
+    if action == "elements":
+        for item in value.kids:
+            check_list_actual(m, f, env, item, expr_type(m, env, item), dst[5:len(dst) - 1])
         return
-    if value.kind == "SEQ" and value.head == "List":
-        if dst.startswith("list[list["):
-            for item in value.kids:
-                check_list_actual(m, f, env, item, expr_type(m, env, item), dst[5:len(dst) - 1])
-        return
+    # Open names may widen on write; only constrained aliases are rejected.
     if is_name_expr(value) and (not name_declared_ann(m, f, env, head_args(value.head))
                                 or name_bare_container_ann(m, f, head_args(value.head))):
         return
-    check_dynamic_list_alias(src, dst)
+    unsup("int list cannot share storage with a mutable dynamic list")
 
 
 def check_dynamic_list_param(m: IrMod, f: IrFn, env: Env, fn: Node, name: str,
@@ -745,7 +438,7 @@ def coerce_declared(m: IrMod, f: IrFn, v: int, src: str, dst: str, declared: int
         if check == 1:
             if list_int_alias_conflict(src, dst):
                 unsup("int list cannot share storage with a mutable dynamic list")
-            decl_cross_guard(src, dst, where)
+            declared_value_guard(m, src, dst, where)
         return coerce_receiver(m, f, v, src, dst)
     return coerce(m, f, v, src, dst)
 
@@ -799,6 +492,27 @@ def cls_field_annotated(scope_ctx: PyImportContext, ci: int, attr: str) -> int:
         j += 1
     return 1
 
+def emit_dynamic_conversion(m: IrMod, f: IrFn, v: int, to_ty: str, action: str) -> int:
+    if action == "identity":
+        return v
+    if action == "pa_dyn_none":
+        return e_call_rt(m, f, action, to_ty, [])
+    if action == "optional_int" or action == "optional_scalar":
+        mode: int = 2 if action == "optional_int" else 0
+        scalar: int = e_call_rt(m, f, "pa_dyn_to_optional_scalar", IR_INT,
+                                [v, e_const_int(m, f, mode)])
+        return coerce(m, f, scalar, IR_INT, to_ty)
+    result: int = e_call_rt(m, f, action, to_ty, [v])
+    if action in ("pa_dyn_from_optional", "pa_dyn_to_optional_str", "pa_dyn_to_optional"):
+        if fresh_take(f, v) == 1:
+            fresh_add(f, result)
+    elif action == "pa_any_from_f64":
+        rc_temp_push_unknown(m, f, result)
+    elif action == "pa_any_to_big":
+        rc_temp_push(m, f, result)
+    return result
+
+
 def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # Conversion order: numerics and class pointers, container type holes, dynamic
     # boxing/unboxing, big ints, optionals, paths. Union types share the unknown domain
@@ -827,27 +541,20 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
         return v
     if (from_ty == "slice" and to_ty == "unknown") or (from_ty == "unknown" and to_ty == "slice"):
         return v
-    # Numeric scalars (fixed-width targets always Convert; float from fixed-width
-    # Convert; otherwise same-domain pass-through, else convert).
-    if is_num_ty(from_ty) == 1 and is_num_ty(to_ty) == 1:
-        if to_ty == "u64":
-            return builder_def(m, f, "u64", rec_unary("convert", v))
-        # Fixed-width integer targets (incl. u64) always emit Convert (truncate + extend
-        # to width); the only narrow-width landing point.
-        if is_fixed_wide_ty(to_ty):
-            return builder_def(m, f, to_ty, rec_unary("convert", v))
-        if to_ty == IR_FLOAT and is_fixed_wide_ty(from_ty):
-            return builder_def(m, f, to_ty, rec_unary("convert", v))
-        fi: int = 1
-        if from_ty == IR_FLOAT:
-            fi = 0
-        ti: int = 1
-        if to_ty == IR_FLOAT:
-            ti = 0
-        if fi == ti:
-            # int/bool (incl. fixed-width -> int, int -> bool) bit patterns are canonical: no op.
+    if m.policy.dynamic_values and boxed_optional(to_ty):
+        return box_optional(m, f, v, from_ty, to_ty)
+    if m.policy.dynamic_values and boxed_optional(from_ty):
+        if to_ty == "unknown":
             return v
-        return builder_def(m, f, to_ty, rec_unary("convert", v))
+        if to_ty == "int | None":
+            return coerce(m, f, v, "unknown", to_ty)
+        inner: str = ty_opt_inner(from_ty)
+        raw: int = e_call_rt(m, f, "pa_any_to_f64" if inner == IR_FLOAT else "pa_truth_unknown", inner, [v])
+        return coerce(m, f, raw, inner, to_ty)
+    if is_num_ty(from_ty) == 1 and is_num_ty(to_ty) == 1:
+        if numeric_needs_convert(from_ty, to_ty, False):
+            return builder_def(m, f, to_ty, rec_unary("convert", v))
+        return v
     # Class pointer assign/pass emits no instruction (ABI is an 8-byte heap pointer;
     # typecheck fixes unknown union slots by first static type, lower stores directly).
     if ty_is_cls(m.imports, from_ty) and ty_is_cls(m.imports, to_ty):
@@ -880,67 +587,9 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     if ty_is_tuple_ty(from_ty) == 1 and ty_is_tuple_ty(to_ty) == 1:
         # Fixed tuples with same arity but differing element types must rebuild per element.
         return tuple_convert(m, f, v, from_ty, to_ty)
-    # unknown domain (in/out): float boxes into unknown, other machine words pass through.
     if from_ty == "unknown" or to_ty == "unknown":
-        if to_ty == "unknown" and m.policy.dynamic_values:
-            # Dynamic scalar normalization: None/bool entering unknown use singleton boxes,
-            # integers (including 0) stay raw machine words; non-numeric sources (Optional
-            # non-numerics, 0 null pointers leaking into static classes) turn 0 into a None box.
-            if from_ty == IR_NONE:
-                return e_call_rt(m, f, "pa_dyn_none", "unknown", [])
-            if from_ty == IR_BOOL:
-                return e_call_rt(m, f, "pa_dyn_bool", "unknown", [v])
-            fb_d: str = ty_opt_inner(from_ty)
-            if fb_d == "":
-                fb_d = from_ty
-            if fb_d != "unknown" and fb_d != "big" and fb_d != "complex" and is_num_ty(fb_d) == 0:
-                nv_d: int = e_call_rt(m, f, "pa_dyn_from_optional", "unknown", [v])
-                if fresh_take(f, v) == 1:
-                    fresh_add(f, nv_d)
-                return nv_d
-        if from_ty == "unknown" and m.policy.dynamic_values:
-            to_o: str = ty_opt_inner(to_ty)
-            if to_o != "":
-                # Only true Optional targets decode nullable slots (Optional[int] uses the
-                # pa_dyn_none() singleton; Optional[bool]/Optional[float] have no None tag
-                # and raise TypeError on None). Non-Optional targets keep the old path:
-                # dynamic container indices and widening-inferred slots cannot be forced here.
-                tb_d: str = to_o
-                if tb_d != "unknown" and tb_d != "big" and tb_d != "complex" and is_num_ty(tb_d) == 1:
-                    if tb_d == IR_FLOAT:
-                        nv_num: int = e_call_rt(m, f, "pa_dyn_to_optional_f64", IR_FLOAT, [v])
-                        return coerce(m, f, nv_num, IR_FLOAT, to_ty)
-                    want_bool: int = 1 if tb_d == IR_BOOL else (2 if tb_d == IR_INT else 0)
-                    nv_i: int = e_call_rt(
-                        m, f, "pa_dyn_to_optional_scalar", IR_INT,
-                        [v, e_const_int(m, f, want_bool)])
-                    return coerce(m, f, nv_i, IR_INT, to_ty)
-                if tb_d != "unknown" and tb_d != "big" and tb_d != "complex" and is_num_ty(tb_d) == 0:
-                    if tb_d == IR_STR:
-                        nv_o: int = e_call_rt(m, f, "pa_dyn_to_optional_str", to_ty, [v])
-                    else:
-                        nv_o = e_call_rt(m, f, "pa_dyn_to_optional", to_ty, [v])
-                    if fresh_take(f, v) == 1:
-                        fresh_add(f, nv_o)
-                    return nv_o
-            elif is_num_ty(to_ty) == 0 and to_ty != "big" and to_ty != "complex":
-                nv_n: int = e_call_rt(m, f, "pa_dyn_to_optional", to_ty, [v])
-                if fresh_take(f, v) == 1:
-                    fresh_add(f, nv_n)
-                return nv_n
-        if from_ty == IR_FLOAT and to_ty == "unknown":
-            bx: int = e_call_rt(m, f, "pa_any_from_f64", "unknown", [v])
-            rc_temp_push_unknown(m, f, bx)
-            return bx
-        if from_ty == "unknown" and to_ty == IR_FLOAT:
-            return e_call_rt(m, f, "pa_any_to_f64", IR_FLOAT, [v])
-        if to_ty == "big":
-            # unknown -> big via AnyToBig (runtime dispatch by i64/f64/str tag)
-            # -> push_temp + fresh (def_heap + push_temp).
-            ab: int = e_call_rt(m, f, "pa_any_to_big", "big", [v])
-            rc_temp_push(m, f, ab)
-            return ab
-        return v
+        action: str = dynamic_conversion_action(from_ty, to_ty, m.policy.dynamic_values)
+        return emit_dynamic_conversion(m, f, v, to_ty, action)
     # big target/source branches of convert_to.
     if to_ty == "big":
         if from_ty == "u64":
@@ -999,11 +648,9 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     return v
 
 def explicit_convert(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
-    # Explicit int(x)/float(x) conversion: emit convert when IR types differ
-    # (bool -> int too); same types (int(int), float(float)) emit nothing.
-    if from_ty == to_ty:
-        return v
-    return builder_def(m, f, to_ty, rec_unary("convert", v))
+    if numeric_needs_convert(from_ty, to_ty, True):
+        return builder_def(m, f, to_ty, rec_unary("convert", v))
+    return v
 
 def vs(v: int) -> str:
     return "%" + str(v)

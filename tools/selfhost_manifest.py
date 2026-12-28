@@ -22,6 +22,7 @@ NL = chr(10)
 # Explicit concatenation order (never rely on glob/sort).
 GROUPS = collections.OrderedDict([
     ("shared", ["shared_compare.py"]),
+    ("number", ["shared_number.py"]),
     ("facts", ["shared_type_rules.py", "shared_facts.py", "shared_operands.py",
                "shared_runtime_layout.py", "shared_runtime_abi.py"]),
     ("lexer", ["lexer.py"]),
@@ -77,7 +78,7 @@ GROUPS = collections.OrderedDict([
              "asm_mod.py",
              # asm group entry main (sys.exit(main())) tail split out to keep each shard <=1200 lines.
              "asm_main.py"]),
-    ("lower", ["lower_base.py", "lower_syntax.py", "lower_base_a.py",
+    ("lower", ["lower_base.py", "lower_syntax.py", "lower_conversion.py", "lower_base_a.py",
               "lower_builder.py", "lower_ownership.py", "lower_ir.py",
               # Module chain: annotation decode table / ann_* helpers / sup_ty type surface
               # split from the lower_ir tail (line limit hit after extending module source annotations to file etc.).
@@ -119,7 +120,7 @@ GROUPS = collections.OrderedDict([
               "lower_op_method.py",
               "lower_op_method_a.py",
               # lower_call head (repr(tuple)/str(tuple) helpers + constructor lowering) split out to keep <=1200 lines.
-              "lower_call_b.py", "lower_call.py", "lower_call_c.py", "lower_call_gen.py", "lower_call_a.py",
+              "lower_arg_plan.py", "lower_call_b.py", "lower_call.py", "lower_call_c.py", "lower_call_gen.py", "lower_call_a.py",
               "lower_call2.py", "lower_indirect.py", "lower_fill.py",
               "lower_stmt.py", "lower_augassign.py", "lower_stmt_a.py", "lower_stmt_z.py", "lower_raise.py",
               # assert statement lowering (port of lower_assert from the reference exc).
@@ -141,7 +142,7 @@ GROUPS = collections.OrderedDict([
               # Exception expansion rewrite ported from the reference exc (try/except/finally
               # lowering + collect_zero_cost_tries shape detection; registered in selfhost_split_check).
               "lower_exc.py",
-              "lower_mod.py", "lower_mod_a.py", "lower_mod2.py",
+              "lower_mod.py", "lower_transport.py", "lower_mod_a.py", "lower_mod2.py",
               # Minimal async/await coroutine subset (additive: gen.* state machine / asyncio
               # run+sleep / gen metadata side channel; ordering contract in the file header).
               "lower_async.py",
@@ -304,6 +305,8 @@ def group_text(name, cut_main=False, *, standalone=True):
     # A standalone parser, IR harness or assembler needs its vocabulary.
     # A complete compiler links it just once, before its first consumer.
     parts = []
+    if name in ("lexer", "parser"):
+        parts.append(group_text("number"))
     if standalone and name in ("parser", "asm", "ir"):
         parts.append(group_text("shared"))
     if standalone and name in ("asm", "ir", "lower"):

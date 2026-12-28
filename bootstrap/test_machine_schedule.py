@@ -89,6 +89,21 @@ class MachineScheduleTests(unittest.TestCase):
             ("return %25", ""),
         ]
 
+    def test_analysis_publishes_scheduled_positions(self):
+        m, f = self.make_func(self.hot_specs())
+        self.ns["analyze_func"](m, f)
+        self.assertNotEqual(f.def_pos[2], 2)
+        for i, row in enumerate(f.blocks[0].insts):
+            if row.dst >= 0:
+                self.assertEqual(f.def_pos[row.dst], i)
+                self.assertEqual(f.def_count[row.dst], 1)
+                if row.op == "const.int":
+                    self.assertEqual(f.cdef_val[row.dst], row.ival)
+            for v in row.uses:
+                self.assertLess(f.def_pos[v], i)
+                self.assertLessEqual(f.first_use[v], i)
+                self.assertGreaterEqual(f.last_use[v], i)
+
     def test_schedules_unbalanced_pure_integer_graph(self):
         m, f = self.make_func(self.hot_specs())
         old_ops = [mi.source.op for mi in f.machine.blocks[0]]

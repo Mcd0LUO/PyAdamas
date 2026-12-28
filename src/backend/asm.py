@@ -41,7 +41,7 @@ def gen_load_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         emit1(st, "movzbl", sym + "(%rip), %eax")
     elif kind in ("s", "S"):
         emit2(st, "movq", sym + "(%rip)", st.abi.arg_int[0])
-        emit1(st, "call", "pa_str_from_cstr" if kind == "s" else "pa_str_from_cstr_opt")
+        emit_machine_call(st, "pa_str_from_cstr" if kind == "s" else "pa_str_from_cstr_opt")
         move_to(st, d, "%rax")
         return
     else:
@@ -181,7 +181,7 @@ def gen_async_special_rt(st: EmitState, f: Func, ins: Inst) -> bool:
     if ins.rt == "pa_timeout_new":
         # Double timeout in %xmm0; Timeout pointer in %rax.
         emit2(st, "movsd", src_mop(f, st, ins.uses[0]), "%xmm0")
-        emit1(st, "call", "pa_timeout_new")
+        emit_machine_call(st, "pa_timeout_new")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             dto: str = dst_mop(f, st, ins.dst)
             if dto != "%rax":
@@ -191,7 +191,7 @@ def gen_async_special_rt(st: EmitState, f: Func, ins: Inst) -> bool:
         # Awaitable pointer in arg0, double timeout in xmm0/xmm1; coroutine pointer in %rax.
         abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
         abi_emit_arg(st, 1, 1, 0, src_mop(f, st, ins.uses[1]))
-        emit1(st, "call", "pa_asyncio_wait_for")
+        emit_machine_call(st, "pa_asyncio_wait_for")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             dwf: str = dst_mop(f, st, ins.dst)
             if dwf != "%rax":
@@ -257,7 +257,7 @@ def build_class_meta(m: Module, src: Src) -> None:
                     fail("vtable inherited slot not owned by an ancestor: " + cname)
             k += 1
         if own_filled != len(methods) or nfilled < own_filled:
-            fail("class " + cname + " vtable/method count mismatch (继承未建模)")
+            fail("class " + cname + " vtable/method count mismatch (inheritance not modeled)")
         # Multiple-inheritance MRO order (computed by lowering).
         mro: list[int] = [i]
         if i < len(m.layouts) and len(m.layouts[i].mro) > 1:
@@ -592,7 +592,7 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
                 while j < len(aks) and j < 5:
                     if aks[j] == 1:
                         emit(st, "\tmovq -" + str(16 + 8 * j) + "(%rbp), %rdi")
-                        emit(st, "\tcall pa_any_to_f64")
+                        emit_machine_call(st, "pa_any_to_f64")
                         emit(st, "\tmovsd %xmm0, -" + str(56 + 8 * fi) + "(%rbp)")
                         fi += 1
                     j += 1
@@ -619,12 +619,12 @@ def emit_class_dynwrappers(m: Module, st: EmitState) -> None:
                     emit(st, "\tmovq (%rax), %rax")
                 else:
                     emit(st, "\tmovq (%rdi), %rax")
-                emit(st, "\tcall *" + str(8 * m.ns_slots[i][k]) + "(%rax)")
+                emit_machine_call(st, "*" + str(8 * m.ns_slots[i][k]) + "(%rax)")
                 if (fl & 2) != 0:
-                    emit(st, "\tcall pa_any_from_f64")
+                    emit_machine_call(st, "pa_any_from_f64")
                 elif (fl & 8192) != 0:
                     emit(st, "\tmovq %rax, %rdi")
-                    emit(st, "\tcall pa_dyn_bool")
+                    emit_machine_call(st, "pa_dyn_bool")
                 emit(st, "\tleave")
                 emit(st, "\t.cfi_def_cfa %rsp, 8")
                 emit(st, "\tret")
@@ -658,9 +658,9 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
             if fh[f] != 0:
                 emit(st, "\tmovq " + str(8 * (f + 1)) + "(%rbx), " + a0)
                 if fh[f] == 2:
-                    emit(st, "\tcall pa_rc_dec_unknown")
+                    emit_machine_call(st, "pa_rc_dec_unknown")
                 else:
-                    emit(st, "\tcall pa_rc_dec")
+                    emit_machine_call(st, "pa_rc_dec")
             f += 1
         emit_dict_release(m, st, i, "pa_rc_dec")
         if sh > 0:
@@ -686,9 +686,9 @@ def emit_class_dtors(m: Module, st: EmitState) -> None:
             if fh[f] != 0:
                 emit(st, "\tmovq " + str(8 * (f + 1)) + "(%rbx), " + a0)
                 if fh[f] == 2:
-                    emit(st, "\tcall pa_rc_dec_unknown")
+                    emit_machine_call(st, "pa_rc_dec_unknown")
                 else:
-                    emit(st, "\tcall pa_gc_unref_child")
+                    emit_machine_call(st, "pa_gc_unref_child")
             f += 1
         emit_dict_release(m, st, i, "pa_gc_unref_child")
         if sh > 0:
@@ -741,9 +741,9 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
         emit(st, "\tsubq $" + str(fast_pad) + ", %rsp")
         abi_func_alloc(st, fast_pad, 8 + fast_pad)
         abi_seh_endprolog(st)
-        emit(st, "\tcall " + entry_ref(f.plan, fi))
+        emit_machine_call(st, entry_ref(f.plan, fi))
         emit(st, "\tmovq %rax, " + a0)
-        emit(st, "\tcall pa_any_to_f64")
+        emit_machine_call(st, "pa_any_to_f64")
         emit(st, "\tmovq %xmm0, %rax")
         emit(st, "\taddq $" + str(fast_pad) + ", %rsp")
         abi_cfi(st, "\t.cfi_def_cfa_offset 8")
@@ -818,7 +818,7 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
         while i4 < n:
             if locs[i4][0] == 1:
                 emit(st, "\tmovq " + str(spad + 8 * i4) + "(%rsp), " + a0)
-                emit(st, "\tcall pa_dyn_unbox_f64")
+                emit_machine_call(st, "pa_dyn_unbox_f64")
                 emit(st, "\tmovsd %xmm0, " + str(spad + 8 * i4) + "(%rsp)")
             i4 += 1
         if spad > 0:
@@ -841,7 +841,7 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
     if spill > 0:
         emit(st, "\taddq $" + str(spill) + ", %rsp")
         abi_cfi(st, "\t.cfi_def_cfa_offset " + str(8 + tmp - spill))
-    emit(st, "\tcall " + entry_ref(f.plan, fi))
+    emit_machine_call(st, entry_ref(f.plan, fi))
     if spill > 0:
         emit(st, "\tsubq $" + str(spill) + ", %rsp")
         abi_cfi(st, "\t.cfi_def_cfa_offset " + str(8 + tmp))
@@ -851,7 +851,7 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
         emit(st, "\tje .Lshimraw" + str(fi))
         if spad > 0:
             emit(st, "\tsubq $" + str(spad) + ", %rsp")
-        emit(st, "\tcall pa_any_from_f64")
+        emit_machine_call(st, "pa_any_from_f64")
         if spad > 0:
             emit(st, "\taddq $" + str(spad) + ", %rsp")
         emit(st, "\tjmp .Lshimdone" + str(fi))
@@ -865,7 +865,7 @@ def emit_closure_shim(st: EmitState, f: Func, fi: int) -> None:
         emit(st, "\tmovq %rax, " + a0)
         if spad > 0:
             emit(st, "\tsubq $" + str(spad) + ", %rsp")
-        emit(st, "\tcall pa_any_to_f64")
+        emit_machine_call(st, "pa_any_to_f64")
         if spad > 0:
             emit(st, "\taddq $" + str(spad) + ", %rsp")
         emit(st, "\tmovq %xmm0, %rax")
@@ -973,7 +973,11 @@ def emit_eh_rows(st: EmitState) -> None:
         fsym: str = st.eh_plan_func[n]
         nstr: str = asm_number(st, n, 2)
         emit(st, "")
-        emit(st, "# ---- LSDA " + nstr + "：catch-all 形态（ttype=0x9b + TType null 项 + filter=1） ----")
+        # The pinned serialization includes the original exception-table text.
+        if st.canonical_serialization:
+            emit(st, "# ---- LSDA " + nstr + "：catch-all 形态（ttype=0x9b + TType null 项 + filter=1） ----")
+        else:
+            emit(st, "# ---- LSDA " + nstr + ": catch-all form (ttype=0x9b + TType null entry + filter=1) ----")
         emit(st, "\t.section .gcc_except_table,\"a\",@progbits")
         emit(st, "\t.align 4")
         emit(st, ".LLSDA" + nstr + ":")
@@ -1015,7 +1019,10 @@ def emit_eh_tables(st: EmitState) -> None:
         emit(st, rows)
     if len(st.eh_plan_func) > 0 or len(st.parallel_eh) > 0:
         emit(st, "")
-        emit(st, "# ---- personality 间接指针槽（0x9b 要求；每个 TU 只发一次）----")
+        if st.canonical_serialization:
+            emit(st, "# ---- personality 间接指针槽（0x9b 要求；每个 TU 只发一次）----")
+        else:
+            emit(st, "# ---- personality indirect pointer slot (0x9b requirement; emitted once per TU)----")
         emit(st, "\t.section .data.rel.local,\"aw\",@progbits")
         emit(st, "\t.align 8")
         emit(st, "DW.ref.pa_personality:")

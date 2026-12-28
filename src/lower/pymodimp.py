@@ -209,7 +209,7 @@ def pymod_bind_one(m: IrMod, f: IrFn, env: Env, mod0: str, bind: str,
         pymod_from_register_bind(m.imports, mod0, bind, mem)
         r = pymod_from_row(m.imports, bind)
     if r.kind == 0:
-        unsup("from-import " + mod0 + " member " + mem + " (模块成员表未建模)")
+        unsup("from-import " + mod0 + " member " + mem + " (module member table not modeled)")
     kind: int = r.kind
     ty: str = r.ty
     if mod0 == "typing" and typing_alias_heap(mem) == 1:
@@ -239,7 +239,7 @@ def pymod_bind_one(m: IrMod, f: IrFn, env: Env, mod0: str, bind: str,
         return
     gi: int = gfind(m, bind)
     if gi < 0:
-        unsup("from-import " + mod0 + " member " + mem + " (绑定全局缺失)")
+        unsup("from-import " + mod0 + " member " + mem + "  (binding global missing)")
     if kind == 1:
         pymod_record_choice(m, f, bind, pymod_fn_row(m.imports, mod0, mem))
         ge: int = pymod_extern_global(m, mod0, mem, ty)
@@ -268,7 +268,7 @@ def pymod_fromimport(m: IrMod, f: IrFn, n: Node, env: Env) -> bool:
     if not pymod_is_module(m.imports, mod0):
         return False
     if not pymod_ensure(m.imports, m.srcpath, mod0):
-        unsup("from-import " + raw0 + " (模块源未找到/接口提取失败)")
+        unsup("from-import " + raw0 + "  (module source not found or interface extraction failed)")
     top: bool = mod_is_toplevel_label(m, f.label)
     pymod_emit_import(m, f, mod0)
     labs: list[str] = n.labels
@@ -298,10 +298,10 @@ def pymod_fromimport(m: IrMod, f: IrFn, n: Node, env: Env) -> bool:
             sub: str = mod0 + "." + mem
             if pymod_is_module(m.imports, sub):
                 if not pymod_ensure(m.imports, m.srcpath, sub):
-                    unsup("from-import " + sub + " (模块源未找到/接口提取失败)")
+                    unsup("from-import " + sub + "  (module source not found or interface extraction failed)")
                 pymod_emit_alias(m, f, bind, sub)
             else:
-                unsup("from-import " + mod0 + " member " + mem + " (模块成员表未建模)")
+                unsup("from-import " + mod0 + " member " + mem + " (module member table not modeled)")
         j += 1
     return True
 # Imported pure-Python module classes: constructor uses extern global

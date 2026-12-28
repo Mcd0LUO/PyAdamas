@@ -56,7 +56,7 @@ def codec_raise_type_text(m: IrMod, f: IrFn, msg: str) -> int:
     return codec_raise_type_si(m, f, intern_str(m, msg))
 
 
-def codec_arg_tc(m: IrMod, ty: str) -> int:
+def codec_arg_tc(ty: str) -> int:
     if ty == IR_STR:
         return 1
     if ty == "unknown" or ty == "object" or ty_union_domain(ty) == 1:
@@ -98,72 +98,98 @@ def codec_kw_param_index(kind: int, kname: str) -> int:
     return -1
 
 
-def codec_bind_call(m: IrMod, f: IrFn, env: Env, n: Node, kind: int) -> list[int]:
-    # Returns [v0, v1, v2, tc0, tc1, tc2, bind_err_si]; bytes slots 0/1/2 are source/encoding/errors,
-    # decode/encode slots 0/1 are encoding/errors (slot 2 unused). tc == -1 means not passed.
+class CodecPlan:
+    # Source order is independent of the ABI slot order. Never store vregs here.
+    def __init__(self, kind: int) -> None:
+        self.kind: int = kind
+        self.result: str = IR_STR if kind == 0 else "bytes"
+        self.args: list[Node] = []
+        self.slots: list[int] = []
+        self.error: str = ""  # Catchable only after evaluating the arguments.
+        self.reject: str = ""  # Unsupported syntax after the planned prefix.
+
+
+def codec_method_kind(receiver: str, member: str) -> int:
+    if receiver == "bytes" and member == "decode":
+        return 0
+    if receiver == IR_STR and member == "encode":
+        return 1
+    return -1
+
+
+def codec_plan(n: Node, kind: int) -> CodecPlan:
+    plan: CodecPlan = CodecPlan(kind)
     fname: str = "decode"
     if kind == 1:
         fname = "encode"
     elif kind == 2:
         fname = "bytes"
     nparams: int = 3 if kind == 2 else 2
-    vals: list[int] = [-1, -1, -1]
-    tcs: list[int] = [-1, -1, -1]
-    kbound: list[int] = [0, 0, 0]
-    npos: int = 0
-    nkw: int = 0
-    emsg: str = ""
-    ag: list[Node] = maybe_grp(n, "args:")
-    i: int = 0
-    while i < len(ag):
-        kid: Node = ag[i]
+    bound: list[int] = [0, 0, 0]
+    pos: list[Node] = maybe_grp(n, "args:")
+    for kid in pos:
         if kid.kind == "BIN" and kid.head == "Starred":
-            unsup(fname + " starred argument")
-        v: int = gen_expr(m, f, env, kid)
-        if npos < nparams:
-            vals[npos] = v
-            tcs[npos] = codec_arg_tc(m, expr_type(m, env, kid))
-        npos += 1
+            plan.reject = fname + " starred argument"
+            return plan
+        slot: int = len(plan.args)
+        plan.slots.append(slot if slot < nparams else -1)
+        plan.args.append(kid)
+    for group in n.groups:
+        if not group.label.startswith("keyword "):
+            continue
+        if len(group.kids) != 1:
+            plan.reject = fname + " keyword shape"
+            return plan
+        key: str = group.label[8:len(group.label) - 1]
+        plan.args.append(group.kids[0])
+        if key == "**":
+            plan.slots.append(-1)
+            if plan.error == "":
+                plan.error = fname + "() does not support ** keyword unpacking"
+            continue
+        pi: int = codec_kw_param_index(kind, key)
+        # Invalid named arguments still had a type query, unlike excess positional values.
+        plan.slots.append(pi if pi >= 0 else -2)
+        if plan.error == "":
+            if pi < 0:
+                plan.error = "'" + key + "' is an invalid keyword argument for " + fname + "()"
+            elif bound[pi] == 1:
+                plan.error = fname + "() got multiple values for keyword argument '" + key + "'"
+            elif pi < len(pos):
+                plan.error = ("argument for " + fname + "() given by name ('" + key +
+                              "') and position (" + str(pi + 1) + ")")
+        if pi >= 0:
+            bound[pi] = 1
+    if len(plan.args) > nparams:
+        plan.error = (fname + "() takes at most " + str(nparams) + " arguments (" +
+                      str(len(plan.args)) + " given)")
+    return plan
+
+
+class CodecValues:
+    def __init__(self) -> None:
+        self.regs: list[int] = [-1, -1, -1]
+        self.codes: list[int] = [-1, -1, -1]
+        self.source_type: str = ""
+
+
+def emit_codec_args(m: IrMod, f: IrFn, env: Env, plan: CodecPlan) -> CodecValues:
+    out: CodecValues = CodecValues()
+    i: int = 0
+    while i < len(plan.args):
+        arg: Node = plan.args[i]
+        slot: int = plan.slots[i]
+        value: int = gen_expr(m, f, env, arg)
+        if slot != -1:
+            ty: str = expr_type(m, env, arg)
+            if slot >= 0:
+                out.regs[slot] = value
+                out.codes[slot] = codec_arg_tc(ty)
+                if plan.kind == 2 and slot == 0:
+                    out.source_type = ty
         i += 1
-    gi: int = 0
-    while gi < len(n.groups):
-        lab: str = n.groups[gi].label
-        if lab.startswith("keyword "):
-            nkw += 1
-            kname: str = lab[8:len(lab) - 1]
-            kv: list[Node] = n.groups[gi].kids
-            if len(kv) != 1:
-                unsup(fname + " keyword shape")
-            if kname == "**":
-                gen_expr(m, f, env, kv[0])
-                if emsg == "":
-                    emsg = fname + "() does not support ** keyword unpacking"
-            else:
-                v = gen_expr(m, f, env, kv[0])
-                tc: int = codec_arg_tc(m, expr_type(m, env, kv[0]))
-                pi: int = codec_kw_param_index(kind, kname)
-                if pi < 0:
-                    if emsg == "":
-                        emsg = "'" + kname + "' is an invalid keyword argument for " + fname + "()"
-                else:
-                    if kbound[pi] == 1:
-                        if emsg == "":
-                            emsg = fname + "() got multiple values for keyword argument '" + kname + "'"
-                    elif pi < npos:
-                        if emsg == "":
-                            emsg = ("argument for " + fname + "() given by name ('" + kname +
-                                    "') and position (" + str(pi + 1) + ")")
-                    vals[pi] = v
-                    tcs[pi] = tc
-                    kbound[pi] = 1
-        gi += 1
-    if npos + nkw > nparams:
-        emsg = (fname + "() takes at most " + str(nparams) + " arguments (" +
-                str(npos + nkw) + " given)")
-    esi: int = -1
-    if emsg != "":
-        esi = intern_str(m, emsg)
-    out: list[int] = [vals[0], vals[1], vals[2], tcs[0], tcs[1], tcs[2], esi]
+    if plan.reject != "":
+        unsup(plan.reject)
     return out
 
 
@@ -182,35 +208,50 @@ def codec_opt_str_arg(m: IrMod, f: IrFn, v: int, tc: int, which: int, fn_kind: i
                       e_const_int(m, f, fn_kind)])
 
 
-def gen_bytes_decode_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
+def gen_splitlines_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, rty: str) -> int:
+    # Both methods accept one truth-valued argument. Evaluate all expressions
+    # before reporting a binding error, but only convert a valid argument.
     recv: int = gen_expr(m, f, env, fn0.kids[0])
-    if len(maybe_grp(n, "args:")) == 0 and call_has_keywords(n) == 0:
-        # Fast path without args keeps the legacy canonical IR (pa_bytes_decode now does strict UTF-8).
-        rv0: int = e_call_rt(m, f, "pa_bytes_decode", IR_STR, [recv])
-        rc_temp_push_borrowed(m, f, rv0)
-        return rv0
-    b: list[int] = codec_bind_call(m, f, env, n, 0)
-    if b[6] >= 0:
-        return codec_raise_type_si(m, f, b[6])
-    encv: int = codec_opt_str_arg(m, f, b[0], b[3], 0, 0)
-    errv: int = codec_opt_str_arg(m, f, b[1], b[4], 1, 0)
-    rv: int = e_call_rt(m, f, "pa_bytes_decode_ex", IR_STR, [recv, encv, errv])
-    rc_temp_push_borrowed(m, f, rv)
-    return rv
+    args: list[Node] = maybe_grp(n, "args:")
+    keep: int = -1
+    if args or call_has_keywords(n):
+        pin_borrow(m, f, recv)
+        given: list[Node] = args[0:len(args)]
+        keyword: str = ""
+        for group in n.groups:
+            if group.label.startswith("keyword "):
+                keyword = group.label[8:len(group.label) - 1]
+                if keyword == "**" or len(group.kids) != 1:
+                    unsup("splitlines keyword unpacking")
+                given.append(group.kids[0])
+        for arg in given:
+            if arg.kind == "BIN" and arg.head == "Starred":
+                unsup("splitlines starred argument")
+            keep = gen_expr(m, f, env, arg)
+        if len(given) > 1:
+            what: str = "argument" if args else "keyword argument"
+            return codec_raise_type_text(m, f, "splitlines() takes at most 1 " + what +
+                                         " (" + str(len(given)) + " given)")
+        if keyword != "" and keyword != "keepends":
+            return codec_raise_type_text(m, f, "splitlines() got an unexpected keyword argument '" + keyword + "'")
+        keep = gen_to_bool(m, f, keep, expr_type(m, env, given[0]))
+    if rty == "bytes":
+        return emit_bytes_method(m, f, recv, 31, "list[bytes]", keep, -1, -1)
+    return emit_str_method(m, f, recv, 31, "list[str]", keep, -1, -1)
 
 
-def gen_str_encode_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
+def emit_codec_method(m: IrMod, f: IrFn, env: Env, fn0: Node, plan: CodecPlan) -> int:
     recv: int = gen_expr(m, f, env, fn0.kids[0])
-    if len(maybe_grp(n, "args:")) == 0 and call_has_keywords(n) == 0:
-        rve0: int = e_call_rt(m, f, "pa_str_encode", "bytes", [recv])
-        rc_temp_push_borrowed(m, f, rve0)
-        return rve0
-    b: list[int] = codec_bind_call(m, f, env, n, 1)
-    if b[6] >= 0:
-        return codec_raise_type_si(m, f, b[6])
-    encv: int = codec_opt_str_arg(m, f, b[0], b[3], 0, 1)
-    errv: int = codec_opt_str_arg(m, f, b[1], b[4], 1, 1)
-    rv: int = e_call_rt(m, f, "pa_str_encode_ex", "bytes", [recv, encv, errv])
+    symbol: str = "pa_bytes_decode" if plan.kind == 0 else "pa_str_encode"
+    args: list[int] = [recv]
+    if len(plan.args) > 0 or plan.reject != "":
+        values: CodecValues = emit_codec_args(m, f, env, plan)
+        if plan.error != "":
+            return codec_raise_type_text(m, f, plan.error)
+        args.append(codec_opt_str_arg(m, f, values.regs[0], values.codes[0], 0, plan.kind))
+        args.append(codec_opt_str_arg(m, f, values.regs[1], values.codes[1], 1, plan.kind))
+        symbol += "_ex"
+    rv: int = e_call_rt(m, f, symbol, plan.result, args)
     rc_temp_push_borrowed(m, f, rv)
     return rv
 
@@ -243,39 +284,31 @@ def gen_bytes_builtin_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             rvb0: int = e_call_rt(m, f, "pa_bytes_from_list", "bytes", [itemb])
             rc_temp_push_borrowed(m, f, rvb0)
             return rvb0
-    b: list[int] = codec_bind_call(m, f, env, n, 2)
-    if b[6] >= 0:
-        return codec_raise_type_si(m, f, b[6])
-    encv: int = codec_opt_str_arg(m, f, b[1], b[4], 0, 2)
-    errv: int = codec_opt_str_arg(m, f, b[2], b[5], 1, 2)
-    src_v: int = b[0]
-    if b[3] < 0:
-        if b[4] >= 0:
+    plan: CodecPlan = codec_plan(n, 2)
+    values: CodecValues = emit_codec_args(m, f, env, plan)
+    if plan.error != "":
+        return codec_raise_type_text(m, f, plan.error)
+    encv: int = codec_opt_str_arg(m, f, values.regs[1], values.codes[1], 0, plan.kind)
+    errv: int = codec_opt_str_arg(m, f, values.regs[2], values.codes[2], 1, plan.kind)
+    src_v: int = values.regs[0]
+    if values.codes[0] < 0:
+        if values.codes[1] >= 0:
             return codec_raise_type_text(m, f, "encoding without a string argument")
-        if b[5] >= 0:
+        if values.codes[2] >= 0:
             return codec_raise_type_text(m, f, "errors without a string argument")
         rve: int = e_call_rt(m, f, "pa_bytes_zeros", "bytes", [e_const_int(m, f, 0)])
         rc_temp_push_borrowed(m, f, rve)
         return rve
-    src_node: Node = Node()
-    if len(argsb) > 0:
-        src_node = argsb[0]
-    else:
-        gi: int = 0
-        while gi < len(n.groups):
-            if n.groups[gi].label == "keyword source:" and len(n.groups[gi].kids) == 1:
-                src_node = n.groups[gi].kids[0]
-            gi += 1
-    atb: str = expr_type(m, env, src_node)
+    atb: str = values.source_type
     if atb == IR_STR:
-        if b[4] < 0:
+        if values.codes[1] < 0:
             return codec_raise_type_text(m, f, "string argument without an encoding")
         rvs: int = e_call_rt(m, f, "pa_str_encode_ex", "bytes", [src_v, encv, errv])
         rc_temp_push_borrowed(m, f, rvs)
         return rvs
-    if b[4] >= 0:
+    if values.codes[1] >= 0:
         return codec_raise_type_text(m, f, "encoding without a string argument")
-    if b[5] >= 0:
+    if values.codes[2] >= 0:
         return codec_raise_type_text(m, f, "errors without a string argument")
     if atb == "bytes":
         return src_v
@@ -522,7 +555,13 @@ def cls_boundary_hash(m: IrMod, t: str) -> int:
     return 0
 
 def dyn_desc_of(m: IrMod, t: str) -> str:
-    # Target type -> runtime nested descriptor string; "" means unsupported/skip (Optional/union/tuple, etc.).
+    # Uppercase scalar descriptors validate nullable words without rewriting aliases.
+    if numeric_optional(m, t):
+        if t == "int | None":
+            return "I"
+        return "O" if t == "bool | None" else "F"
+    if t.startswith("set[") and numeric_optional(m, t[4:len(t) - 1]):
+        return "d" + dyn_desc_of(m, t[4:len(t) - 1]) + "?"
     if t == "" or t == "unknown" or t == "object" or t == "Any":
         return "?"
     if t == IR_INT:
@@ -537,7 +576,7 @@ def dyn_desc_of(m: IrMod, t: str) -> str:
         return "o"
     if t == "big":
         return "g"
-    if ty_opt_inner(t) != "" or t.find(" | ") >= 0:
+    if ty_opt_inner(t) != "" or (t.find(" | ") >= 0 and len(ty_union_split(t)) > 1):
         return ""
     if t in ("list", "dict", "set", "tuple"):
         return "?"
@@ -564,7 +603,9 @@ def dyn_target_needs_desc(m: IrMod, t: str) -> bool:
     # Nested container elements/key-values or class targets need recursive descriptor checks (scalars keep existing guards).
     if t == "" or t == "unknown" or t == "object" or t == "Any":
         return False
-    if ty_opt_inner(t) != "" or t.find(" | ") >= 0:
+    if numeric_optional(m, t):
+        return True
+    if ty_opt_inner(t) != "" or (t.find(" | ") >= 0 and len(ty_union_split(t)) > 1):
         return False
     if t in ("list", "dict", "set", "tuple"):
         return False
@@ -580,12 +621,22 @@ def dyn_emit_nested_check(m: IrMod, f: IrFn, v: int, target: str) -> bool:
                    [v, e_const_str(m, f, intern_str(m, desc))])
     return True
 
-def check_list_bulk_write(m: IrMod, f: IrFn, env: Env, target: Node, dst: str, src: str, v: int) -> None:
-    # Slice and extend copy only the outer layer. Validate dynamic ints before writing; nested rows still alias.
+def prepare_list_bulk_write(m: IrMod, f: IrFn, env: Env, target: Node, dst: str, src: str, v: int) -> int:
+    # Bulk writes copy the outer layer. Box a raw scalar source into a temporary
+    # before changing the destination; nested rows still alias their originals.
     if src == dst or not src.startswith("list[") or not dst.startswith("list["):
-        return
+        return v
+    elem: str = m.semantic.types.list_element(dst)
+    if m.policy.dynamic_values and boxed_optional(elem):
+        source: str = m.semantic.types.list_element(src)
+        if source == ty_opt_inner(elem) or source == IR_NONE:
+            boxed: int = gen_empty_list_want(m, f, dst)
+            append_boxed_scalars(m, f, boxed, v, source)
+            return boxed
+        check_int_list_words(m, f, v, src, dst)
+        return v
     if is_name_expr(target) and not name_declared_ann(m, f, env, head_args(target.head)):
-        return
+        return v
     if dst == "list[int]":
         decl_cross_guard(src, dst, "integer list bulk write")
         check_int_list_words(m, f, v, src, dst)
@@ -599,6 +650,7 @@ def check_list_bulk_write(m: IrMod, f: IrFn, env: Env, target: Node, dst: str, s
         check_dynamic_list_alias(src, dst)
         decl_cross_guard(src, dst, "nested list bulk write")
         check_int_list_words(m, f, v, src, dst)
+    return v
 
 
 def take_owned_fresh(m: IrMod, f: IrFn, v: int, dst_ty: str, src_ty: str) -> int:
@@ -620,6 +672,10 @@ def store_list_elem_pa(m: IrMod, f: IrFn, recv: int, recv_ty: str, v: int,
     if lk <= 0:
         # Non-heap element container (lk 0): writes need no retain/prep (retain_elem(0) returns directly).
         return
+    # Coercion may have replaced a scalar with an owned box. The original
+    # expression type would mark its address as an untracked float or bool.
+    if m.policy.dynamic_values and boxed_optional(fn_vty(f, v)):
+        vty = fn_vty(f, v)
     vk: int = write_kind_of(m.imports, vty)
     if lk == 2:
         if owned == 0:

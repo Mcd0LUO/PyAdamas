@@ -4,6 +4,8 @@
 def is_const_int_node(n: Node) -> int:
     # Narrow subset of as_const: int/bool literals (including unary minus), no float/u64/big.
     if n.kind == "LEAF" and n.head[0:9] == "Constant(":
+        if node_has_label(n, "float") or node_has_label(n, "complex"):
+            return 0
         inner: str = const_inner(n.head)
         if not inner:
             return 0

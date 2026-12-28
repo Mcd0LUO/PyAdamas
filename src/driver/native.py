@@ -197,20 +197,23 @@ class Native:
         unsup("unary op " + op)
         return "int"
 
+    def gen_truth_value(self, ctx: Ctx, n: Node) -> str:
+        lt2: str = self.new_label()
+        lf2: str = self.new_label()
+        ld2: str = self.new_label()
+        legacy_gen_cond(self, ctx, n, lt2, lf2)
+        self.emit(ctx, lt2 + ":")
+        self.emit(ctx, "\tmovl $1, %eax")
+        self.emit(ctx, "\tjmp " + ld2)
+        self.emit(ctx, lf2 + ":")
+        self.emit(ctx, "\txorl %eax, %eax")
+        self.emit(ctx, ld2 + ":")
+        return "bool"
+
     def gen_bool_value(self, ctx: Ctx, n: Node) -> str:
         # Materialize and/or as 0/1 in bool contexts.
         if n.kind == "BIN" and n.head[0:7] == "BoolOp(":
-            lt2: str = self.new_label()
-            lf2: str = self.new_label()
-            ld2: str = self.new_label()
-            legacy_gen_cond(self, ctx, n, lt2, lf2)
-            self.emit(ctx, lt2 + ":")
-            self.emit(ctx, "\tmovl $1, %eax")
-            self.emit(ctx, "\tjmp " + ld2)
-            self.emit(ctx, lf2 + ":")
-            self.emit(ctx, "\txorl %eax, %eax")
-            self.emit(ctx, ld2 + ":")
-            return "bool"
+            return self.gen_truth_value(ctx, n)
         return self.gen_expr(ctx, n)
 
     def gen_binop(self, ctx: Ctx, op: str, left: Node, right: Node) -> str:
@@ -720,7 +723,9 @@ class Native:
         if fnode.kind == "BIN" and fnode.head[0:11] == "Attribute(.":
             aname: str = fnode.head[11:len(fnode.head) - 1]
             recv: Node = fnode.kids[0]
-            if len(kws) > 0:
+            if aname == "splitlines" and len(kws) == 1 and kws[0] == "keepends" and not args:
+                args = [kwv[0]]
+            elif len(kws) > 0:
                 unsup("keyword arguments to method ." + aname)
             if aname == "exit" and recv.kind == "LEAF" and recv.head == "Name(sys)":
                 if len(args) != 1:
@@ -1003,8 +1008,13 @@ class Native:
                 op = 9
             ret = "list[str]"
         elif aname == "splitlines":
-            if len(args) != 0:
-                unsup("str.splitlines takes no arguments")
+            if len(args) > 1:
+                unsup("str.splitlines takes at most 1 argument")
+            if args:
+                self.gen_truth_value(ctx, args[0])
+                a0 = self.temp_open(ctx)
+                self.emit(ctx, "\tmovq %rax, " + self.slot_off(a0))
+                slots.append(a0)
             op = 31
             ret = "list[str]"
         elif aname == "replace":

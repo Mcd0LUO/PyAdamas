@@ -36,14 +36,14 @@ through strict alias checks.
 | Source -> target | Operation / entry | Decision and action | Object after failure | Implementation |
 |---|---|---|---|---|
 | S -> explicit D (same level or nested list/dict) | Direct argument, method, callback, return value, dict literal value, explicit variable declaration | **Compile-time rejection** (diagnostic: `int list cannot share storage with a mutable dynamic list`); literals L, bare holes H, and unannotated U are exempt; `list[float]` dynamic views and open elements are exempt | No executable is produced | `list_alias_conflict` / `dict_alias_conflict` / `check_list_actual` / `check_dynamic_list_param` / `gen_dict_literal` / return paths |
-| D `list[unknown]` -> S `list[int]` | Direct call, method, callback/indirect call, imported function, explicit parameter entry, `extend`, slice assignment | **Runtime per-element check** (kind 5); valid values share the same list and writes are allowed; mismatch raises `TypeError` | Check happens before the write; original list unchanged | `check_int_list_words`, `emit_dyn_list_param_guards`, `check_list_bulk_write`, `pa_dyn_check` |
-| D `list[unknown]` -> S `list[str]` / `list[bytes]` | Explicit parameter entry (including methods/callbacks/imported functions), `extend`, slice assignment | **Runtime per-element check** (kind 6, type codes 4/5); valid values share; mismatch raises `TypeError` | Check before write; original list unchanged | `emit_dyn_list_param_guards`, `check_list_bulk_write`, `pa_dyn_check` |
+| D `list[unknown]` -> S `list[int]` | Direct call, method, callback/indirect call, imported function, explicit parameter entry, `extend`, slice assignment | **Runtime per-element check** (kind 5); valid values share the same list and writes are allowed; mismatch raises `TypeError` | Check happens before the write; original list unchanged | `check_int_list_words`, `emit_dyn_list_param_guards`, `prepare_list_bulk_write`, `pa_dyn_check` |
+| D `list[unknown]` -> S `list[str]` / `list[bytes]` | Explicit parameter entry (including methods/callbacks/imported functions), `extend`, slice assignment | **Runtime per-element check** (kind 6, type codes 4/5); valid values share; mismatch raises `TypeError` | Check before write; original list unchanged | `emit_dyn_list_param_guards`, `prepare_list_bulk_write`, `pa_dyn_check` |
 | D `dict[...]` -> S `dict[str, int]` / `dict[str, str]` | Direct call, method, callback, imported function, explicit dict parameter entry, `{**src}` unpack | **Runtime per-key/value check** (`pa_dyn_check_dict`, using dict metadata `key_kind` / `key_own` / `val_own` / `packed_keys` to distinguish static literals, heap values, and dynamic values); valid values share or copy; mismatch raises `TypeError` | Check before write/update; original dict unchanged | `check_int_list_words` dict branch, `emit_dyn_list_param_guards`, `gen_dict_unpack`, `pa_dyn_check_dict` |
 | D -> S `dict[..., float/bool/big]` | Same as above | Non-empty dynamic dicts **fail closed** with `TypeError` (cannot just change the static type); empty dicts are accepted; compiler-created static float/bool/big key/value tables carry `DICT_F_*` marks and pass | Rejected before write | `dyn_elem_check_code` kind 7, `pa_dyn_check_dict`, `dict_mark_bits` / `mark_dict_typed` |
-| D `list[unknown]` -> S nested `list[list[...]]` / `list[dict[...]]` | Direct call, method, callback, imported function, explicit parameter entry, assignment, `extend`, slice assignment | **Runtime recursive check** (`pa_dyn_check_nested`, descriptor `l...`/`d...`): verifies inner container types, scalar representations, class instances, and empty containers layer by layer; valid values share; any layer mismatch raises `TypeError` | Check before write; original object and inner containers unchanged | `dyn_desc_of`, `dyn_emit_nested_check`, `check_int_list_words`, `emit_dyn_list_param_guards`, `check_list_bulk_write`, `dyn_assign_check`, `pa_dyn_check_nested` |
+| D `list[unknown]` -> S nested `list[list[...]]` / `list[dict[...]]` | Direct call, method, callback, imported function, explicit parameter entry, assignment, `extend`, slice assignment | **Runtime recursive check** (`pa_dyn_check_nested`, descriptor `l...`/`d...`): verifies inner container types, scalar representations, class instances, and empty containers layer by layer; valid values share; any layer mismatch raises `TypeError` | Check before write; original object and inner containers unchanged | `dyn_desc_of`, `dyn_emit_nested_check`, `check_int_list_words`, `emit_dyn_list_param_guards`, `prepare_list_bulk_write`, `dyn_assign_check`, `pa_dyn_check_nested` |
 | D `dict[...]` -> S nested `dict[..., list[...]]` / `dict[..., dict[...]]` | Parameter entry, assignment/return, `{**src}` unpack | **Runtime recursive check**: outer key/value metadata fast path plus inner recursive checks; valid values share or copy; mismatch raises `TypeError` | Check before update/copy; original dict unchanged | `dyn_desc_of`, `gen_dict_unpack`, `pa_dyn_check_nested` |
 | D `list[unknown]` / `dict[..., unknown]` -> S `list[Cls]` / `list[list[Cls]]` / `dict[str, list[Cls]]` | Parameter entry, assignment, bulk writes, unpack | **Runtime class-instance check** (stable class id = FNV-1a 64 of qualified class name, same as runtime class metadata); local classes and imported user module classes are supported; mismatch raises `TypeError` | Check before write; original object unchanged | `cls_boundary_hash`, `dyn_desc_of` (`c<id>;`), `pa_is_instance_of`, `pa_dyn_check_nested` |
-| D -> S Optional-element container | Argument/return/bulk write | Uses the existing Optional numeric container guard path; no extra check added | Guard before write | `dynamic_numeric_optional_container_guard*` |
+| D -> S numeric Optional elements | List/dict parameters, nested rows, set keys, bulk writes and dict unpacking | `I` accepts a bare integer or None; `O` and `F` accept the corresponding bool or float box or None. Incompatible words raise `TypeError`. Matching raw bool/float lists are boxed into a temporary for bulk copies, not reinterpreted in place. | Check or convert before modifying the destination | `dyn_desc_of`, `dyn_check_nullable`, `prepare_list_bulk_write` |
 | D -> D | Any transfer/write | **Shared storage**; no rebuild or conversion | No failure path | Existing dynamic representation |
 | L / H / U -> any | Literal construction, bare hole initialization, inferred parameters | Literals constructed for the target; bare holes allow filling empty containers; unannotated inferred parameters keep the existing permissive entry guards | No failure path | `gen_list_typed_literal`, `gen_dict_unpack`, `emit_dyn_list_param_guards` |
 | Static float list <-> dynamic view | Argument/bulk write | Keeps the `elem_kind=4` dynamic write guard; not rejected as a static concrete alias | Guard before write | `list_alias_conflict` exemption, `pa_dyn_list_arg_check` |
@@ -55,7 +55,7 @@ through strict alias checks.
   runtime. `list[int]` uses kind 5, `list[str]/bytes` uses kind 6, dicts use
   `pa_dyn_check_dict`; float/bool/big targets check compiler marks (static type
   tables pass, dynamic tables fail closed). Nested containers and class elements
-  use a prefix descriptor string (`i/s/b/f/o/g/?/c<id>;/l<e>/d<k><v>`) to call
+  use a prefix descriptor string (`i/s/b/f/o/g/I/O/F/?/c<id>;/l<e>/d<k><v>`) to call
   `pa_dyn_check_nested` recursively; dict keys/values first take the
   `key_kind` / `key_own` / `val_own` / `packed_keys` metadata fast path, then
   check item by item as needed.
@@ -76,8 +76,9 @@ through strict alias checks.
 - **Transfer/failure state**: all runtime guards run before writes, `append`,
   `extend`, slice assignment, and dict updates; failure raises `TypeError` and
   leaves the caller's original list/dict unchanged. Tests:
-  `tests/run/container_boundary_equiv.py` and the manifest cross-module case
-  `run/container_boundary_import.py`.
+  [container equivalence](../../tests/run/container_boundary_equiv.py),
+  [nullable elements](../../tests/run/optional_dynamic_numeric_container_guard.py)
+  and [cross-module mutation](../../tests/modules/nullable_scalars/main.py).
 
 ## 4. Coverage and verification
 
@@ -99,12 +100,12 @@ through strict alias checks.
 
 ## 5. Known boundaries and next steps
 
-- Nested descriptors currently cover `int/str/bytes/float/bool/big`, local
-  classes, imported user module classes, `list[...]`, and `dict[...]`; when an
-  inner target is `Optional`/union, tuple, set, function, or a native standard
-  library class, `dyn_desc_of` returns an empty string and skips the new
-  descriptor check (keeping existing behavior, without adding fail-closed
-  rejection).
+- Nested descriptors cover `int/str/bytes/float/bool/big`, nullable `int`,
+  `bool` and `float`, local and imported user classes, lists and dictionaries.
+  Numeric Optional sets use a key check on the underlying dictionary. Other
+  optional targets, arbitrary unions, tuples, functions and native standard
+  library classes do not have general recursive descriptors. A successful
+  check validates the current contents, not future writes via another alias.
 - Cross-module stable class IDs rely on `cls_id_hash` matching word 8 of runtime
   class metadata; native standard library classes (`PY_MODULE_PATHS`) are not yet
   covered by descriptor class checks.
@@ -116,7 +117,6 @@ through strict alias checks.
   list) or an empty list; dynamic mixed inner lists stay fail-closed. Runtime
   float/bool/big key/value dicts created outside compiler table paths lack
   `DICT_F_*` marks and stay fail-closed at entry guards.
-- Future work: cover more standard-library/imported-module boundaries, nested
-  aliases, nested conversion when the `{**src}` source has `list[unknown]`
-  values, `Optional` target combinations, and turn remaining probe-matrix paths
-  into fixed `tests/run` cases.
+- Further work: cover native standard-library classes and generic alias
+  conversions requiring whole-container rebuilding. Dynamic nested lists
+  in dictionary unpacking must be validated before copying the outer mapping.

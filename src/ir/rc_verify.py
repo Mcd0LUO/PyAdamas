@@ -6,6 +6,44 @@ RCV_RC_CAP: int = 8
 # Low nibble: known strong count. Upper nibble: 0 untracked, 1 pushed, 2 taken.
 
 
+class RCVerifyCoverage:
+    # Explicit reachable transfer sites and terminators, not a proof of cleanup
+    # on implicit throws. Only ordinary returns can have full path coverage.
+    def __init__(self) -> None:
+        self.status: str = "skipped"
+        self.reasons: list[str] = []
+        self.roots: int = 0
+        self.cyclic_roots: int = 0
+        self.transfers: int = 0
+        self.checked: int = 0
+        self.normal_exits: int = 0
+        self.exceptional_exits: int = 0
+        self.suspensions: int = 0
+        self.covered_returns: int = 0
+
+    def limit(self, reason: str) -> None:
+        if reason not in self.reasons:
+            self.reasons.append(reason)
+
+
+def rcv_boundary(ins: IRInst) -> str:
+    op: str = ins.op
+    if op in ("eh.begin", "eh.end", "eh.landing.pad", "setjmp"):
+        return "exception handling"
+    if op.startswith("gen."):
+        return "generator"
+    if op == "call.rt":
+        sym: str = ins.operands.symbol
+        if sym.startswith("pa_eh_") or sym.startswith("pa_handler_"):
+            return "exception handling"
+        if runtime_entry(sym).noreturn:
+            return "non-returning runtime call"
+    return ""
+
+
+def rcv_transfer(ins: IRInst) -> bool:
+    return ins.op == "call.rt" and runtime_entry(ins.operands.symbol).protocol in ("temp", "take", "retain", "dec")
+
 class RCVerifyState:
     def __init__(self) -> None:
         self.vmap: dict[int, int] = {}
@@ -50,8 +88,17 @@ def rcv_unmap(st: RCVerifyState, v: int) -> None:
 
 def rcv_merge_state(st: RCVerifyState, other: RCVerifyState) -> bool:
     nr: dict[int, int] = {}
+    # A path-dependent alias can still retain or publish its root. Merely
+    # forgetting the alias would leave a stale count on that path.
+    ambiguous: set[int] = set()
+    for key in st.vmap:
+        if other.vmap.get(key, -1) != st.vmap[key]:
+            ambiguous.add(st.vmap[key])
+    for key2 in other.vmap:
+        if st.vmap.get(key2, -1) != other.vmap[key2]:
+            ambiguous.add(other.vmap[key2])
     for r in st.roots:
-        if r in other.roots and st.roots[r] == other.roots[r]:
+        if r not in ambiguous and r in other.roots and st.roots[r] == other.roots[r]:
             nr[r] = st.roots[r]
     nv: dict[int, int] = {}
     for v in st.vmap:
@@ -110,6 +157,9 @@ def rcv_in_cycle(edges: list[list[int]], block: int, nb: int) -> bool:
 
 def rcv_step(st: RCVerifyState, ins: IRInst, root_id: int) -> str:
     op: str = ins.op
+    if rcv_boundary(ins) != "":
+        rcv_drop_all(st)
+        return ""
     if root_id >= 0:
         # New allocation: its operands are captured/published into the new object.
         rcv_drop_used_roots(st, ins)
@@ -137,6 +187,12 @@ def rcv_step(st: RCVerifyState, ins: IRInst, root_id: int) -> str:
         if op == "call.rt":
             sym: str = ins.operands.symbol
             protocol: str = runtime_entry(sym).protocol
+            # Conditional heap probes need not change the reference count.
+            if sym in ("pa_rc_inc_unknown", "pa_rc_dec_unknown", "pa_rc_temp_unknown"):
+                rcv_drop_used_roots(st, ins)
+                if ins.dst >= 0:
+                    rcv_unmap(st, ins.dst)
+                return ""
             if protocol == "temp":
                 if len(ins.uses) == 1:
                     root: int = st.vmap.get(ins.uses[0], -1)
@@ -159,7 +215,7 @@ def rcv_step(st: RCVerifyState, ins: IRInst, root_id: int) -> str:
                         code = st.roots[root]
                         temp: int = code // 16
                         if temp == 2:
-                            return "double pa_rc_temp_take on fresh reference %" + str(ins.uses[0])
+                            return "double pa_rc_temp_take on fresh reference %" + str(ins.uses[0]) + " (protocol violation; take may miss)"
                         st.roots[root] = 32 + (code % 16)
                 else:
                     rcv_drop_used_roots(st, ins)
@@ -217,91 +273,123 @@ def rcv_step(st: RCVerifyState, ins: IRInst, root_id: int) -> str:
     return ""
 
 
-def ir_verify_reference_transfers(f: IRFunc, edges: list[list[int]], phase: str) -> None:
+def ir_verify_reference_transfers(f: IRFunc, edges: list[list[int]], phase: str) -> RCVerifyCoverage:
+    report: RCVerifyCoverage = RCVerifyCoverage()
     nb: int = len(f.blocks)
     if nb == 0:
-        return
+        report.limit("empty function")
+        return report
     if f.handler_flag == 1:
-        return
-    alloc_ids: list[list[int]] = []
-    root_count: int = 0
-    has_transfer: bool = False
-    skip: bool = False
-    bi: int = 0
-    while bi < nb:
-        cycle: int = -1
-        ids: list[int] = []
-        insts: list[IRInst] = f.blocks[bi].insts
-        ii: int = 0
-        while ii < len(insts):
-            ins: IRInst = insts[ii]
-            op: str = ins.op
-            if op in ("eh.begin", "eh.end", "eh.landing.pad", "setjmp") or op.startswith("gen."):
-                skip = True
-            if op == "call.rt":
-                sym: str = ins.operands.symbol
-                if runtime_entry(sym).protocol in ("temp", "take", "retain", "dec"):
-                    has_transfer = True
-                if sym.startswith("pa_eh_") or sym.startswith("pa_handler_") or verify_terminator(ins):
-                    skip = True
-            rid: int = -1
-            if op in ("list.new", "tuple.new", "obj.new") and ins.dst >= 0:
-                if cycle < 0:
-                    cycle = 1 if rcv_in_cycle(edges, bi, nb) else 0
-                if cycle == 0:
-                    rid = root_count
-                    root_count += 1
-            ids.append(rid)
-            ii += 1
-        alloc_ids.append(ids)
-        bi += 1
-    if skip or root_count == 0 or not has_transfer:
-        return
-    states: list[RCVerifyState] = []
-    bi = 0
-    while bi < nb:
-        states.append(RCVerifyState())
-        bi += 1
+        report.limit("handler flag")
     seen: list[int] = ir_zero_list(nb)
     seen[0] = 1
     work: list[int] = [0]
     while work:
+        bi: int = work.pop()
+        if bi < len(edges):
+            for target in edges[bi]:
+                if target >= 0 and target < nb and seen[target] == 0:
+                    seen[target] = 1
+                    work.append(target)
+    alloc_ids: list[list[int]] = []
+    for block in range(nb):
+        ids: list[int] = []
+        alloc_ids.append(ids)
+        if seen[block] == 0:
+            continue
+        cycle: int = -1
+        for ins in f.blocks[block].insts:
+            op: str = ins.op
+            boundary: str = rcv_boundary(ins)
+            if boundary != "":
+                report.limit(boundary)
+            fresh: bool = op in ("list.new", "tuple.new", "obj.new")
+            if op == "call.rt":
+                entry: RuntimeEntry = runtime_entry(ins.operands.symbol)
+                fresh = entry.result == "fresh"
+                if rcv_transfer(ins):
+                    report.transfers += 1
+            rid: int = -1
+            if fresh and ins.dst >= 0:
+                if cycle < 0:
+                    cycle = 1 if rcv_in_cycle(edges, block, nb) else 0
+                if cycle == 0:
+                    rid = report.roots
+                    report.roots += 1
+                else:
+                    report.cyclic_roots += 1
+            ids.append(rid)
+            if verify_terminator(ins):
+                if op in ("return", "gen.done"):
+                    report.normal_exits += 1
+                elif op in ("gen.yield", "gen.await"):
+                    report.suspensions += 1
+                elif op == "gen.rethrow" or op == "call.rt":
+                    if op == "call.rt" and not runtime_entry(ins.operands.symbol).may_raise:
+                        report.normal_exits += 1
+                    else:
+                        report.exceptional_exits += 1
+                break
+    # Synthetic landing edges and resumptions do not carry the block-end
+    # state. Check only fresh straight-line segments in these functions.
+    local_only: bool = len(report.reasons) != 0
+    if report.cyclic_roots > 0:
+        report.limit("cyclic allocation")
+    if report.roots == 0:
+        report.limit("no eligible roots")
+    if report.transfers == 0:
+        report.limit("no transfers")
+    if report.roots == 0 or report.transfers == 0:
+        return report
+    states: list[RCVerifyState] = []
+    for index in range(nb):
+        states.append(RCVerifyState())
+    if not local_only:
+        seen = ir_zero_list(nb)
+        seen[0] = 1
+        work.append(0)
+    while work:
         bi = work.pop()
         st: RCVerifyState = rcv_copy_state(states[bi])
-        insts = f.blocks[bi].insts
-        ii = 0
-        while ii < len(insts):
-            ins = insts[ii]
-            rcv_step(st, ins, alloc_ids[bi][ii])
-            if verify_terminator(ins):
-                break
-            ii += 1
+        insts: list[IRInst] = f.blocks[bi].insts
+        for ii in range(len(alloc_ids[bi])):
+            rcv_step(st, insts[ii], alloc_ids[bi][ii])
         if bi < len(edges):
-            k: int = 0
-            while k < len(edges[bi]):
-                target: int = edges[bi][k]
-                if target >= 0 and target < nb:
-                    if seen[target] == 0:
-                        seen[target] = 1
-                        states[target] = rcv_copy_state(st)
-                        work.append(target)
+            for dest in edges[bi]:
+                if dest >= 0 and dest < nb:
+                    if seen[dest] == 0:
+                        seen[dest] = 1
+                        states[dest] = rcv_copy_state(st)
+                        work.append(dest)
                     else:
-                        if rcv_merge_state(states[target], st):
-                            work.append(target)
-                k += 1
-    bi = 0
-    while bi < nb:
-        if seen[bi] == 1:
-            st = rcv_copy_state(states[bi])
-            insts = f.blocks[bi].insts
-            ii = 0
-            while ii < len(insts):
-                ins = insts[ii]
-                reason: str = rcv_step(st, ins, alloc_ids[bi][ii])
-                if reason != "":
-                    raise ValueError("IR check " + phase + ": " + f.label + " bb" + str(bi) +
-                                     " instruction " + str(ii) + ": " + reason + ": " + ir_inst_line(ins))
-                if verify_terminator(ins):
-                    break
-                ii += 1
-        bi += 1
+                        if rcv_merge_state(states[dest], st):
+                            report.limit("inconsistent join")
+                            work.append(dest)
+                        elif len(states[dest].roots) != len(st.roots):
+                            report.limit("inconsistent join")
+    for bb in range(nb):
+        if seen[bb] == 0:
+            continue
+        st = rcv_copy_state(states[bb])
+        for pos in range(len(alloc_ids[bb])):
+            current: IRInst = f.blocks[bb].insts[pos]
+            root: int = -1
+            if rcv_transfer(current) and len(current.uses) == 1:
+                root = st.vmap.get(current.uses[0], -1)
+            before: int = len(st.roots)
+            reason: str = rcv_step(st, current, alloc_ids[bb][pos])
+            if reason != "":
+                raise ValueError("IR check " + phase + ": " + f.label + " bb" + str(bb) +
+                                 " instruction " + str(pos) + ": " + reason + ": " + ir_inst_line(current))
+            if root >= 0 and root in st.roots:
+                report.checked += 1
+            if current.op != "return" and len(st.roots) < before + (1 if alloc_ids[bb][pos] >= 0 else 0):
+                report.limit("lost root")
+    if report.checked < report.transfers:
+        report.limit("untracked transfer")
+    if report.checked > 0:
+        report.status = "partial"
+        if not report.reasons:
+            report.status = "full"
+            report.covered_returns = report.normal_exits
+    return report

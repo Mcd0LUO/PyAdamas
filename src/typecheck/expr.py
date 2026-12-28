@@ -105,6 +105,10 @@ def _Checker_check_match(self: Checker, st: Node) -> None:
                 raise
         if parsed == 1:
             self.check_pat(pp, line)
+        # Captures are not represented in the ordinary assignment targets.
+        self.lenient_undef += 1
+        self.check_block(st.groups[i].kids)
+        self.lenient_undef -= 1
         i += 1
 
 
@@ -482,7 +486,7 @@ def _Checker_infer_ret_types(self: Checker, fns: list[UntypedFn]) -> None:
                 continue
             if self.has_yield_in(body):
                 continue
-            if self.terminates(body[len(body) - 1]) == 0:
+            if (tc_flow_block(self, body) & 1) != 0:
                 continue
             names: list[str] = []
             tys: list[Ty] = []
@@ -635,8 +639,7 @@ def _Checker_check_stmt(self: Checker, st: Node) -> None:
     self.cur_line = st.line
     k: str = st.kind
     if k == 'FUNCDEF':
-        if self.in_function == 0:
-            self.check_funcdef(st)
+        self.check_funcdef(st)
         return
     if k == 'CLASSDEF':
         self.check_classdef(st)
@@ -862,10 +865,10 @@ def _Checker_check_annassign(self: Checker, st: Node) -> None:
         sc: list[Var] = self.cur_scope()
         v: Var = self.find_in(sc, name)
         if v.name != '' and v.declared == 1:
-            if assignable(v.ty, annty) == 0:
+            if tc_assignable(self.classes, v.ty, annty) == 0:
                 self.fail(st.line, "cannot assign '" + ty_name(annty) + "' to '" + ty_name(v.ty) + "' variable '" + name + "' (annotated at line " + str(v.decl_line) + ")")
         if has_val == 1:
-            if assignable(annty, vty) == 0:
+            if tc_assignable(self.classes, annty, vty) == 0:
                 self.fail(st.line, "annotated as '" + ty_name(annty) + "' but assigned '" + ty_name(vty) + "'")
         if v.name != '':
             v.ty = annty
@@ -903,7 +906,7 @@ def _Checker_check_container_lit(self: Checker, annty: Ty, val: Node, line: int)
         if kid.kind == 'BIN' and kid.head == 'Starred':
             return
         kty: Ty = self.expr_ty(kid)
-        if kty.k != 'unknown' and assignable(et, kty) == 0:
+        if kty.k != 'unknown' and tc_assignable(self.classes, et, kty) == 0:
             self.fail(line, "literal is out of range for '" + et.k + "'")
 
 
@@ -950,7 +953,7 @@ def _Checker_check_assign_target(self: Checker, t: Node, vty: Ty) -> None:
                         self.fail(self.cur_line, "cannot assign to method '" + an + "'")
                     f: FieldInfo = self.class_field(ci, an)
                     if f.name != '':
-                        if f.ty.k != 'unknown' and vty.k != 'unknown' and assignable(f.ty, vty) == 0:
+                        if f.ty.k != 'unknown' and vty.k != 'unknown' and tc_assignable(self.classes, f.ty, vty) == 0:
                             self.fail(self.cur_line, "field '" + an + "' has type '" + ty_name(f.ty) + "', cannot assign '" + ty_name(vty) + "'")
                     elif ci.uncertain == 0 and ci.unknown_base == 0 and ci.has_getattr == 0 and not self.class_has_attr(ci, an):
                         self.fail(self.cur_line, "'" + ci.name + "' object has no attribute '" + an + "'")
@@ -969,12 +972,12 @@ def _Checker_assign_name(self: Checker, name: str, vty: Ty) -> None:
             chk: Ty = v.ty
             if v.decl_ty.k != 'unknown':
                 chk = v.decl_ty
-            if chk.k != 'unknown' and assignable(chk, vty) == 0:
+            if chk.k != 'unknown' and tc_assignable(self.classes, chk, vty) == 0:
                 self.fail(self.cur_line, "cannot assign '" + ty_name(vty) + "' to '" + ty_name(v.ty) + "' variable '" + name + "' (annotated at line " + str(v.decl_line) + ")")
         else:
             if v.ty.k == 'unknown' and vty.k == 'int' and vty.lit_s != '':
                 self.fail(self.cur_line, "integer literal too large for int64")
-            if v.ty.k != 'unknown' and assignable(v.ty, vty) == 0:
+            if v.ty.k != 'unknown' and tc_assignable(self.classes, v.ty, vty) == 0:
                 if (v.ty.k == 'float' or vty.k == 'float') and v.dynamic == 0:
                     self.fail(self.cur_line, "variable '" + name + "' holds '" + ty_name(v.ty) + "', cannot rebind to '" + ty_name(vty) + "' (an unannotated variable cannot switch between int and float: the earlier reads keep the old representation; annotate it, e.g. '" + name + ": " + ty_name(vty) + " = ...')")
             v.ty = vty
@@ -1011,7 +1014,7 @@ def _Checker_subscript_assign(self: Checker, t: Node, vty: Ty) -> None:
             return
         if e.k == 'int' and vty.k == 'float' and e.locked == 0:
             return
-        if e.k != 'unknown' and vty.k != 'unknown' and assignable(e, vty) == 0:
+        if e.k != 'unknown' and vty.k != 'unknown' and tc_assignable(self.classes, e, vty) == 0:
             self.fail(self.cur_line, "list element type is '" + ty_name(e) + "', got '" + ty_name(vty) + "'")
         return
     if bty.k == 'dict':
@@ -1019,10 +1022,10 @@ def _Checker_subscript_assign(self: Checker, t: Node, vty: Ty) -> None:
         if len(t.kids) > 1:
             kty = self.expr_ty(t.kids[1])
         if kty.k != 'unknown' and kty.k != 'union':
-            if assignable(bty.elems[0], kty) == 0:
+            if tc_assignable(self.classes, bty.elems[0], kty) == 0:
                 self.fail(self.cur_line, "dict key type is '" + ty_name(bty.elems[0]) + "', got '" + ty_name(kty) + "'")
         vv: Ty = bty.elems[1]
-        if vv.k != 'unknown' and vty.k != 'unknown' and assignable(vv, vty) == 0:
+        if vv.k != 'unknown' and vty.k != 'unknown' and tc_assignable(self.classes, vv, vty) == 0:
             self.fail(self.cur_line, "dict value type is '" + ty_name(vv) + "', got '" + ty_name(vty) + "'")
         return
     if bty.k == 'str' or bty.k == 'bytes':
@@ -1080,5 +1083,3 @@ def _Checker_check_delete_target(self: Checker, t: Node) -> None:
             si -= 1
         return
     self.expr_ty(t)
-
-

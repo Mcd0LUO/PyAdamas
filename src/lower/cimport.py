@@ -154,7 +154,7 @@ def cabi_scalar_field_desc(table: CDeclarations, nm: str) -> str:
     if nm in ("int", "int64", "i64"):
         return "i" + sep + "int"
     if nm == "long":
-        return ("d" if table.win64 == 1 else "i") + sep + "int"
+        return ("d" if table.long_bits == 32 else "i") + sep + "int"
     if nm in ("int32", "i32"):
         return "d" + sep + "int"
     if nm in ("uint32", "u32"):
@@ -162,7 +162,7 @@ def cabi_scalar_field_desc(table: CDeclarations, nm: str) -> str:
     if nm in ("uint64", "u64"):
         return "W" + sep + "u64"
     if nm == "ulong":
-        return ("u" + sep + "int") if table.win64 == 1 else ("W" + sep + "u64")
+        return ("u" + sep + "int") if table.long_bits == 32 else ("W" + sep + "u64")
     if nm in ("short", "int16", "i16"):
         return "h" + sep + "int"
     if nm in ("ushort", "uint16", "u16"):
@@ -266,27 +266,38 @@ def cabi_struct_ann(table: CDeclarations, n: Node) -> str:
 
 
 def cabi_struct_fp_mask(table: CDeclarations, si: int) -> int:
-    # SysV eightbyte mask: bit set selects SSE class; complex aggregates fail closed.
+    # Only scalar fields have a proven by-value classification. Validate all
+    # fields even when size or misalignment already requires memory.
     if si < 0 or si >= len(table.layouts):
         return -1
     layout: CLayout = table.layouts[si]
-    mask: int = 0
+    if layout.size <= 0:
+        return -1
+    memory: bool = layout.size > 16
+    fp: int = 0
+    integer: int = 0
     for field in layout.fields:
-        if field.kind in ("f", "F"):
-            for part in range(field.offset // 8, (field.offset + field.size + 7) // 8):
-                mask = mask | (1 << part)
-        elif cabi_field_ty(field.kind) == "":
+        if cabi_field_ty(field.kind) == "":
             return -1
-    for small in layout.fields:
-        if small.kind == "F":
-            for other in layout.fields:
-                if other.offset // 8 == small.offset // 8 and other.kind not in ("f", "F"):
-                    return -1
-    return mask
+        meta: list[int] = c_kind_meta(table, field.kind)
+        if meta[0] != field.size or meta[1] <= 0:
+            return -1
+        if field.offset % meta[1] != 0:
+            memory = True
+        if not memory:
+            bit: int = 1 << (field.offset // 8)
+            if field.kind in ("f", "F"):
+                fp = fp | bit
+            else:
+                integer = integer | bit
+    if memory:
+        return C_SYSV_MEMORY
+    # INTEGER dominates SSE, including overlapping union members.
+    return fp & (3 ^ integer)
 
 
 def cabi_struct_code(table: CDeclarations, nm: str) -> str:
-    # By-value struct ABI token: "A<size>.<mask>;" (decimal; bit i = SSE eightbyte).
+    # A<size>.<mask>; encodes two SSE bits or the SysV MEMORY sentinel.
     si: int = struct_find(table, nm)
     if si < 0:
         return ""
@@ -636,7 +647,7 @@ def cabi_scan(options: LowerOptions, body: list[Node], srcpath: str, link_args: 
 
 def cabi_scan_into(table: CDeclarations, options: LowerOptions, body: list[Node],
                    srcpath: str, link_args: list[str]) -> str:
-    table.win64 = options.win64
+    table.long_bits = options.target.long_bits
     table.stdlib = options.stdlib
     inputs: str = ""
     for st in body:

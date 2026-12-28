@@ -1077,7 +1077,7 @@ def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool)
     t0: float = time.perf_counter()
     pc_debug_options(ctx)
     ctx.diagnostic.enter("input", "E4005", "Check the path and file permissions.")
-    src: str = read_source(srcpath)
+    src: str = ctx.cache_source[0] if ctx.cache_source else read_source(srcpath)
     src = lto_source_override(ctx, srcpath, src)
     mod: Node = pc_parse_source(src, ctx)
     pc_snapshot_tree(ctx, "parse.ast", mod)
@@ -1089,8 +1089,9 @@ def pc_compile_file(ctx: ModuleContext, srcpath: str, outpath: str, stats: bool)
     t1: float = time.perf_counter()
     pc_stage_timing(ctx, "frontend", t0, t1)
     ctx.diagnostic.enter("lower", "E2001", "Check the supported language subset, names and operand types.")
-    ctx.build.lower.win64 = target_spec(ctx.build.target).lower_win64
     lowered: IrMod = pc_lower_module(mod, srcpath, src, ctx)
+    if ctx.cache_source:
+        ctx.cache_inputs = lowered.imports.source_inputs
     if ctx.dump_dir:
         pc_snapshot(ctx, "lower.ir", dump_ir(lowered))
     t_lower: float = time.perf_counter() if ctx.pass_trace else t1

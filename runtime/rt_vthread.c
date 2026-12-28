@@ -8,6 +8,7 @@
 // Suspended stacks are scanned via saved frame_top chains and per-VT temp stacks;
 // VT payloads are conservatively scanned and pinned via vt_all.
 #include "rt_internal.h"
+#include "rt_vthread_switch.h"
 
 #include <errno.h>
 #include <stdatomic.h>
@@ -79,7 +80,7 @@ static inline void vt_stack_os_free(void* m, size_t sz) {
 }
 
 static int64_t vt_qpc_freq(void) {
-    static int64_t f = 0;
+    static PA_MT_TLS int64_t f = 0;
     if (!f) { LARGE_INTEGER li; QueryPerformanceFrequency(&li); f = li.QuadPart; }
     return f;
 }
@@ -176,21 +177,6 @@ static void vt_nanosleep_ms(int64_t ms) {
 
 enum { VT_RUNNABLE = 0, VT_RUNNING = 1, VT_BLOCKED = 2, VT_DEAD = 3 };
 enum { VT_WAIT_JOIN = 0, VT_WAIT_SEND, VT_WAIT_RECV, VT_WAIT_SLEEP, VT_WAIT_DRAIN, VT_WAIT_FD };
-
-#if defined(_WIN32)
-/* Win64 offsets: 0 sp / 8 rbx / 16 rbp / 24 rdi / 32 rsi / 40 r12 / 48 r13 /
-   56 r14 / 64 r15 / 72 rip / 80 rcx / 88..247 xmm6..xmm15 (movups). */
-typedef struct {
-    uintptr_t sp, rbx, rbp, rdi, rsi, r12, r13, r14, r15, rip, rcx;
-    unsigned char xmm[160];
-} PaVtCtx;
-#else
-/* Offsets match pa_vt_swap: 0 sp / 8 rbx / 16 rbp / 24 r12 / 32 r13 / 40 r14 /
-   48 r15 / 56 rip / 64 rdi. rdi only carries VT* on initial trampoline entry. */
-typedef struct {
-    uintptr_t sp, rbx, rbp, r12, r13, r14, r15, rip, rdi;
-} PaVtCtx;
-#endif
 
 /* Per-M fd wait-set cap; falls back to 1ms polling when full. */
 #define VT_POLL_MAX 1024
@@ -446,161 +432,14 @@ static int vt_stack_pool_count;
 static vt_mutex_t vt_pool_lock = VT_MUTEX_INITIALIZER;
 
 
-void pa_vt_swap(PaVtCtx* from, PaVtCtx* to);
 #if defined(__SANITIZE_ADDRESS__)
 /* ASan fiber switch annotations keep stack poisoning and longjmp/_Unwind tracking accurate. */
 void __sanitizer_start_switch_fiber(void** fake_stack_save, const void* bottom, size_t size);
 void __sanitizer_finish_switch_fiber(void* fake_stack_save, const void** bottom_old, size_t* size_old);
 #endif
-void pa_vt_body_invoke(PaVt* vt);
-void pa_vt_invoke_inner(PaVt* vt);
-void pa_vt_exc_landing(void* unwound);
 void pa_handler_discard_record(void* p);
 void pa_exc_ctx_save(void** top, int64_t* depth);
 void pa_exc_ctx_load(void* top, int64_t depth);
-
-#if defined(_WIN32)
-__asm__(
-    ".text\n"
-    ".globl pa_vt_swap\n"
-    "pa_vt_swap:\n"
-    "\tmovq %rbx, 8(%rcx)\n"
-    "\tmovq %rbp, 16(%rcx)\n"
-    "\tmovq %rdi, 24(%rcx)\n"
-    "\tmovq %rsi, 32(%rcx)\n"
-    "\tmovq %r12, 40(%rcx)\n"
-    "\tmovq %r13, 48(%rcx)\n"
-    "\tmovq %r14, 56(%rcx)\n"
-    "\tmovq %r15, 64(%rcx)\n"
-    "\tmovups %xmm6, 88(%rcx)\n"
-    "\tmovups %xmm7, 104(%rcx)\n"
-    "\tmovups %xmm8, 120(%rcx)\n"
-    "\tmovups %xmm9, 136(%rcx)\n"
-    "\tmovups %xmm10, 152(%rcx)\n"
-    "\tmovups %xmm11, 168(%rcx)\n"
-    "\tmovups %xmm12, 184(%rcx)\n"
-    "\tmovups %xmm13, 200(%rcx)\n"
-    "\tmovups %xmm14, 216(%rcx)\n"
-    "\tmovups %xmm15, 232(%rcx)\n"
-    "\tleaq 8(%rsp), %rax\n"
-    "\tmovq %rax, 0(%rcx)\n"
-    "\tmovq (%rsp), %rax\n"
-    "\tmovq %rax, 72(%rcx)\n"
-    "\tmovq 0(%rdx), %rsp\n"
-    "\tmovq 8(%rdx), %rbx\n"
-    "\tmovq 16(%rdx), %rbp\n"
-    "\tmovq 24(%rdx), %rdi\n"
-    "\tmovq 32(%rdx), %rsi\n"
-    "\tmovq 40(%rdx), %r12\n"
-    "\tmovq 48(%rdx), %r13\n"
-    "\tmovq 56(%rdx), %r14\n"
-    "\tmovq 64(%rdx), %r15\n"
-    "\tmovups 88(%rdx), %xmm6\n"
-    "\tmovups 104(%rdx), %xmm7\n"
-    "\tmovups 120(%rdx), %xmm8\n"
-    "\tmovups 136(%rdx), %xmm9\n"
-    "\tmovups 152(%rdx), %xmm10\n"
-    "\tmovups 168(%rdx), %xmm11\n"
-    "\tmovups 184(%rdx), %xmm12\n"
-    "\tmovups 200(%rdx), %xmm13\n"
-    "\tmovups 216(%rdx), %xmm14\n"
-    "\tmovups 232(%rdx), %xmm15\n"
-    "\tmovq 80(%rdx), %rcx\n"
-    "\tjmp *72(%rdx)\n");
-
-__asm__(
-    ".text\n"
-    ".globl pa_vt_body_invoke\n"
-    "pa_vt_body_invoke:\n"
-    "\tsubq $40, %rsp\n"
-    "\tcall pa_vt_invoke_inner\n"
-    "\taddq $40, %rsp\n"
-    "\tret\n");
-#else
-__asm__(
-    ".text\n"
-    ".globl pa_vt_swap\n"
-    PA_TYPE_FUNC(pa_vt_swap)
-    "pa_vt_swap:\n"
-    "\t.cfi_startproc\n"
-    /* Stack is discontinuous across context switch; stop unwinding here. */
-    "\t.cfi_undefined %rip\n"
-    "\tmovq %rsp, 0(%rdi)\n"
-    "\tmovq %rbx, 8(%rdi)\n"
-    "\tmovq %rbp, 16(%rdi)\n"
-    "\tmovq %r12, 24(%rdi)\n"
-    "\tmovq %r13, 32(%rdi)\n"
-    "\tmovq %r14, 40(%rdi)\n"
-    "\tmovq %r15, 48(%rdi)\n"
-    /* Save post-pop sp (rsp+8) because resume uses jmp rather than ret. */
-    "\tleaq 8(%rsp), %rax\n"
-    "\tmovq %rax, 0(%rdi)\n"
-    "\tmovq (%rsp), %rax\n"
-    "\tmovq %rax, 56(%rdi)\n"
-    "\tmovq 0(%rsi), %rsp\n"
-    "\tmovq 8(%rsi), %rbx\n"
-    "\tmovq 16(%rsi), %rbp\n"
-    "\tmovq 24(%rsi), %r12\n"
-    "\tmovq 32(%rsi), %r13\n"
-    "\tmovq 40(%rsi), %r14\n"
-    "\tmovq 48(%rsi), %r15\n"
-    "\tmovq 64(%rsi), %rdi\n"
-    "\tjmp *56(%rsi)\n"
-    "\t.cfi_endproc\n"
-    PA_SIZE_FUNC(pa_vt_swap));
-
-/* Trampoline wrapper providing a catch-all _Unwind landing pad for zero-cost
-   exceptions (setjmp path is handled inside pa_vt_invoke_inner). Must emit both
-   .cfi_personality (indirect 0x9b DW.ref) and .cfi_lsda so libgcc matches here. */
-__asm__(
-    ".text\n"
-    ".globl pa_vt_body_invoke\n"
-    PA_TYPE_FUNC(pa_vt_body_invoke)
-    "pa_vt_body_invoke:\n"
-    "\t.cfi_startproc\n"
-    "\tsubq $8, %rsp\n"
-    "\t.cfi_def_cfa_offset 16\n"
-    "\t.cfi_personality 0x9b, .Lvt_dwref\n"
-    "\t.cfi_lsda 0x1b, .Lvt_lsda\n"
-    ".Lvt_body_begin:\n"
-    "\tcall pa_vt_invoke_inner\n"
-    ".Lvt_body_end:\n"
-    "\taddq $8, %rsp\n"
-    "\t.cfi_def_cfa_offset 8\n"
-    "\tret\n"
-    ".Lvt_lp:\n"
-    "\tmovq %rax, %rdi\n"
-    "\tcall pa_vt_exc_landing\n"
-    "\tud2\n"
-    "\t.cfi_endproc\n"
-    PA_SIZE_FUNC(pa_vt_body_invoke)
-    ".section .gcc_except_table,\"a\",@progbits\n"
-    ".Lvt_lsda:\n"
-    "\t.byte 0xff\n"
-    "\t.byte 0x9b\n"
-    "\t.uleb128 .Lvt_tt_end - .Lvt_ttype_off\n"
-    ".Lvt_ttype_off:\n"
-    "\t.byte 0x01\n"
-    "\t.uleb128 .Lvt_cs_end - .Lvt_cs_begin\n"
-    ".Lvt_cs_begin:\n"
-    "\t.uleb128 .Lvt_body_begin - pa_vt_body_invoke\n"
-    "\t.uleb128 .Lvt_body_end - .Lvt_body_begin\n"
-    "\t.uleb128 .Lvt_lp - pa_vt_body_invoke\n"
-    "\t.uleb128 1\n"
-    ".Lvt_cs_end:\n"
-    "\t.byte 1\n"
-    "\t.byte 0\n"
-    "\t.balign 4\n"
-    "\t.long 0\n"
-    ".Lvt_tt_end:\n"
-    /* Local indirect slot for 0x9b personality encoding to avoid collisions with TU DW.ref symbols. */
-    ".section .data.rel.local,\"aw\",@progbits\n"
-    ".align 8\n"
-    ".Lvt_dwref:\n"
-    "\t.quad pa_personality\n"
-    ".text\n");
-#endif
-
 
 static void vt_unwind_handlers(PyAdamasHandler* stop) {
     while (handler_top && handler_top != stop) {
@@ -847,6 +686,13 @@ static void vt_ensure(void) {
                 vt_mn_roots[mi] = (void*)&vt_m_rq[mi];
             }
             pa_gc_add_roots(vt_mn_roots, (int64_t)n);
+            /* Publish immutable singleton slots and the weak hook before any M runs. */
+            (void)pa_char_str(0);
+            (void)pa_dyn_none();
+            (void)pa_dyn_bool(0);
+            (void)pa_dyn_bool(1);
+            (void)pa_vt_gc_preempt_enabled();
+            pa_weakref_enable();
             vt_m_start_workers(n);
         }
     }
@@ -1106,7 +952,7 @@ static int vt_spin_budget_us(void) {
 
 /* Post-hit spin keep window in ns (PYADAMAS_VT_SPIN_HIT=0 disables). */
 static int vt_spin_hit_keep_ns(void) {
-    static int v = -1;
+    static PA_MT_TLS int v = -1;
     if (v < 0) {
         const char* e = getenv("PYADAMAS_VT_SPIN_HIT");
         v = (e && e[0] == '0' && e[1] == 0) ? 0 : 200000;
@@ -1118,7 +964,7 @@ static int vt_spin_hit_keep_ns(void) {
    up to 200us and halves back down to base on misses. M>1 only. */
 #define VT_SPIN_ADAPT_CAP_NS 200000LL
 static int vt_spin_adapt_on(void) {
-    static int v = -1;
+    static PA_MT_TLS int v = -1;
     if (v < 0) {
         const char* e = getenv("PYADAMAS_VT_SPIN_ADAPT");
         v = !(e && e[0] == '0' && e[1] == 0);
@@ -1141,7 +987,7 @@ static int64_t vt_spin_budget_ns(PaVtM* m) {
    this M are eligible POLLIN wait-first net fds, read directly with MSG_DONTWAIT
    to skip poll(0). Returns >0 hit, 0 fall back to poll(0), -1 all EAGAIN. */
 static int vt_net_spinread_on(void) {
-    static int v = -1;
+    static PA_MT_TLS int v = -1;
     if (v < 0) {
         const char* e = getenv("PYADAMAS_NET_SPINREAD");
         v = !(e && e[0] == '0' && e[1] == 0);
@@ -1529,7 +1375,7 @@ void pa_vt_exc_landing(void* unwound) {
 /* Runtime isolation check (PYADAMAS_VT_ISOLATE): reject closure captures holding
    heap values other than channel or vthread handles. Closure layout: [code, n_caps, cell0..]. */
 static int vt_isolate_on(void) {
-    static int on = -1;
+    static PA_MT_TLS int on = -1;
     if (on < 0) on = getenv("PYADAMAS_VT_ISOLATE") ? 1 : 0;
     return on;
 }
@@ -1549,7 +1395,7 @@ static void vt_isolate_check_caps(int64_t fn) {
         PyAdamasRc* vh = (PyAdamasRc*)(uintptr_t)v - 1;
         if (vh->kind == PYADAMAS_RC_OBJ_CHAN || vh->kind == PYADAMAS_RC_OBJ_VT) continue;
         pa_raise_c("RuntimeError",
-                   "go 的实参含堆值（P2 隔离模式只允许标量、channel 与 vthread 句柄）");
+                   "go arguments contain heap values (P2 isolation mode allows scalars, channels and vthread handles only)");
     }
 }
 

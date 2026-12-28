@@ -16,6 +16,25 @@ recorded individually.
 <!-- Entries for 0.559-0.632 were lost in a file rollback on 2026-11-26 and were
 not recovered; see `git log --oneline 0.559..0.632`. -->
 
+## [0.954.0.20261228] - 2026-12-28
+
+- **Compiler correctness**: reject malformed syntax, unchecked union narrowing,
+  unrelated class arguments and reachable missing returns. Preserve high-half
+  unsigned conversions, invalidate conflicting fold facts and check exceptional
+  definitions at the protected region rather than block exit.
+- **Lower and backend**: share binding and conversion plans, isolate receiver
+  specialization from analysis, and emit x86 call protection without patching
+  assembly. Preserve odd-sized aggregate tails and SysV packed/union ABI rules.
+- **Runtime**: split implementation units, repair tuple-pool index maintenance,
+  and cover sorting, regular expressions, numeric containers and concurrency.
+- **Driver**: bind target facts and tools per request, reject invalid targets,
+  and publish complete module generations with dependency resolution evidence.
+- **Library**: distinguish missing log, clock and RNG arguments; handle extreme
+  statistics values, calendar bounds, oversized bisect probes and merge keys.
+- **Validation and distribution**: add risk-based local selection, bounded Gate
+  scheduling, stricter rejection and fixed-point reports, and release jobs tied
+  to one verified tag commit across both platforms.
+
 ## [0.953.5.20261226] - 2026-12-26
 
 - **Bootstrap seeds externalized**: `bootstrap/seeds/` archives were removed from

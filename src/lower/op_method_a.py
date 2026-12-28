@@ -377,9 +377,12 @@ def family_common_base(scope_ctx: PyImportContext, ids: list[int], method: str) 
     return base
 
 
-def refine_receiver_lists(m: IrMod, env: Env, body: list[Node]) -> None:
+def receiver_list_layout(m: IrMod, env: Env, body: list[Node]) -> dict[int, str]:
+    # Evidence is local to the entry body. Never publish a specialization
+    # into the environment used for signatures, decorators or body analysis.
+    layout: dict[int, str] = {}
     if m.identity.entry == 0 or len(m.imports.registry.items) < 2 or not m.conflicting_lists:
-        return
+        return layout
     for st in body:
         if st.kind != "LABELED" or st.head != "Assign" or len(st.groups) != 2:
             continue
@@ -410,10 +413,32 @@ def refine_receiver_lists(m: IrMod, env: Env, body: list[Node]) -> None:
         if base < 0:
             continue
         ty: str = m.imports.registry.items[base].name
-        m.globals_t[gi] = "list[" + ty + "]"
-        m.globals_t[ti] = ty
-        env.set(name, m.globals_t[gi])
-        env.set(info.item, ty)
+        layout[gi] = "list[" + ty + "]"
+        layout[ti] = ty
+    return layout
+
+
+def receiver_emission_env(m: IrMod, env: Env, body: list[Node]) -> Env:
+    layout: dict[int, str] = receiver_list_layout(m, env, body)
+    if not layout:
+        return env
+    # Only the lowering view and the physical global table get the proven
+    # receiver types. Preserve annotations and lookup order in the copy.
+    view: Env = Env()
+    view.names = env.names[:]
+    view.tys = env.tys[:]
+    view.idx = env.idx.copy()
+    view.prefix = env.prefix
+    view.ann = env.ann[:]
+    view.class_receiver = env.class_receiver
+    view.receiver_type = env.receiver_type
+    view.declared_globals = env.declared_globals[:]
+    physical: list[str] = m.globals_t[:]
+    for slot in layout:
+        physical[slot] = layout[slot]
+        view.set(m.globals_n[slot], physical[slot])
+    m.globals_t = physical
+    return view
 
 
 # Runtime resolves dynamic methods by MRO. Site ids belong to the emitting module
@@ -618,6 +643,8 @@ def bm_str_decode(body: str) -> str:
 def default_lit_token(n: Node) -> str:
     # Default arg must be a literal (int/bool/None/str); otherwise fail-closed.
     if n.kind == "LEAF" and n.head[0:9] == "Constant(":
+        if node_has_label(n, "float") or node_has_label(n, "complex"):
+            unsup("bound method default must be a literal")
         inner: str = const_inner(n.head)
         if inner == "None":
             return "n"
@@ -820,13 +847,71 @@ def builtin_bound_fty(scope_ctx: PyImportContext, ty: str, attr: str) -> str:
     return ty_func(sig[0:len(sig) - 1], sig[len(sig) - 1])
 
 
+class WrapperRequest:
+    def __init__(self, recv_ty: str, attr: str, ptys: list[str], rty: str, line: int) -> None:
+        self.receiver: str = recv_ty
+        self.attr: str = attr
+        self.params: list[str] = ptys[:]
+        self.result: str = rty
+        self.line: int = line
+
+
 def bbm_wrapper(m: IrMod, recv_ty: str, attr: str, ptys: list[str], rty: str) -> int:
-    # Forwarding wrapper for a bound builtin method: env cell[0] = receiver; the
-    # body re-lowers a synthetic AST as a normal method call (gen_call reuses the
-    # existing list/str method implementations).
+    request: WrapperRequest = WrapperRequest(recv_ty, attr, ptys, rty, m.cur_line)
+    # Reserve before emission. Recursive requests keep their first-use order.
     idx: int = ft_wrap_fidx(m)
-    wf: IrFn = IrFn(idx, "__pa_bbound_" + attr + "_" + str(idx), rty)
+    wf: IrFn = IrFn(idx, "__pa_bbound_" + request.attr + "_" + str(idx), request.result)
     m.vt_wrappers.append(wf)
+    emit_bbm_wrapper(m, wf, request)
+    return idx
+
+
+def emit_bbm_wrapper(m: IrMod, wf: IrFn, request: WrapperRequest) -> None:
+    # The synthetic self and aN names must not resolve to caller vregs,
+    # comprehension slots or imports. Pools and wrapper numbering stay shared.
+    line: int = m.cur_line
+    expr_line: int = m.expr_line
+    expect: str = m.expect
+    scopes: list[PyImportScope] = m.imports.scopes
+    annotations: list[PyAnnotationScope] = m.imports.annotations
+    comps: list[BindingScope] = m.semantic.scopes
+    names: list[str] = m.cb_names
+    vals: list[int] = m.cb_vals
+    tys: list[str] = m.cb_tys
+    attrs: list[str] = m.cb_attr_names
+    globals0: list[int] = m.cb_attr_gis
+    attr_tys: list[str] = m.cb_attr_tys
+    try:
+        m.cur_line = request.line
+        m.expr_line = 0
+        m.expect = ""
+        m.imports.scopes = [PyImportScope()]
+        m.imports.annotations = []
+        m.semantic.scopes = []
+        m.cb_names = []
+        m.cb_vals = []
+        m.cb_tys = []
+        m.cb_attr_names = []
+        m.cb_attr_gis = []
+        m.cb_attr_tys = []
+        emit_bbm_body(m, wf, request.receiver, request.attr, request.params)
+    finally:
+        m.cur_line = line
+        m.expr_line = expr_line
+        m.expect = expect
+        m.imports.scopes = scopes
+        m.imports.annotations = annotations
+        m.semantic.scopes = comps
+        m.cb_names = names
+        m.cb_vals = vals
+        m.cb_tys = tys
+        m.cb_attr_names = attrs
+        m.cb_attr_gis = globals0
+        m.cb_attr_tys = attr_tys
+
+
+def emit_bbm_body(m: IrMod, wf: IrFn, recv_ty: str, attr: str, ptys: list[str]) -> None:
+    # Forward env cell[0] through the regular list/str method implementation.
     fn_new_block(wf, "entry")
     fn_switch(wf, 0)
     wf.fn_mark = fn_alloc(wf)
@@ -869,7 +954,6 @@ def bbm_wrapper(m: IrMod, recv_ty: str, attr: str, ptys: list[str], rty: str) ->
         e_return(m, wf, -1)
     if wf.fn_mark_used == 1 or (fn_term(wf) == 1 and wf.rc_pushes > 0):
         insert_fn_mark(wf, m.cur_line)
-    return idx
 
 
 def bbm_value(m: IrMod, f: IrFn, env: Env, base: Node, recv_ty: str, attr: str) -> int:

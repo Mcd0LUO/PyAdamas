@@ -112,7 +112,8 @@ def build(args, out):
     bin_ = os.path.join(bld, 'pyadamas')
     if not os.path.exists(bin_):
         sys.exit('gate: 基线编译器不存在: ' + bin_)
-    r = sh(['bash', os.path.join(HERE, 'build_rt.sh'), args.worktree, out])
+    r = sh(['bash', os.path.join(HERE, 'build_rt.sh'), args.worktree, out],
+           env={**os.environ, 'PYADAMAS_LEAD_BUILD': bld})
     if r.returncode != 0:
         sys.exit('gate: build_rt.sh 失败:\n' + r.stdout + r.stderr)
     s = sh([bin_, 'asm', BENCH])

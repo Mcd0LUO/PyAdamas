@@ -1,16 +1,16 @@
 # Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
-def gen_call_bound_name(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, cnm: str) -> int:
+def gen_call_bound_name(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, cnm: str,
+                        fi: int, local_slot: int) -> int:
     # User-binding tail of name calls: contextmanager / user function / function value / dynamic call / builtin misc.
     if cm_name_has(m, cnm):
         # Call to a @contextmanager-rebound name (static type = wrapper signature; when
         # shadowed by a local binding, use the original path and do not silently apply the *args wrapper ABI).
         if value_func_ty(m, env, cnm) == cm_wrap_ty():
             return gen_cm_call(m, f, env, n, fn0)
-    fi: int = fn_find(m, cnm)
     origin: int = f.value_defs.get(cnm, -1)
-    if fi > 0 and origin <= 0 and fn_slot_find(f, cnm) >= 0:
+    if fi > 0 and origin <= 0 and local_slot >= 0:
         # Local slot/param shadows a same-name module function: call through the local value (function value/dynamic).
         fi = 0
     if m.policy.call_binding and origin > 0:

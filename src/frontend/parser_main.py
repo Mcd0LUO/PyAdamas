@@ -136,9 +136,13 @@ def encode_out(text: str) -> str:
                 pieces.append(chr(b))
     return ''.join(pieces)
 
-def parse_source(src: str) -> Node:
+def parse_source(src: str, canonical: int = 0) -> Node:
     toks: list[Tok] = Lexer(src).run()
-    return Parser(toks).parse()
+    if canonical == 0:
+        return Parser(toks).parse()
+    parser: Parser = Parser(toks)
+    parser.canonical_parse = canonical
+    return parser.parse()
 
 def read_source(path: str) -> str:
     f = open(path, 'r')

@@ -235,7 +235,7 @@ def vec_g_emit(st: EmitState, f: Func, cond_bi: int, jm: str, am: str, n_op: str
     emit2(st, "movq", "16(%rdx)", "%rdi")
     emit2(st, "movq", am, "%xmm7")
     # AVX-512 8-lane
-    emit(st, "\t# VECT AVX512 8-lane: int list reduction, 运行时派发 pa_cpu_avx512")
+    emit(st, "\t# VECT AVX512 8-lane: int list reduction, runtime dispatch pa_cpu_avx512")
     emit2(st, "cmpl", "$0", "pa_cpu_avx512(%rip)")
     emit1(st, "je", a4e)
     emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
@@ -275,7 +275,7 @@ def vec_g_emit(st: EmitState, f: Func, cond_bi: int, jm: str, am: str, n_op: str
     emit1(st, "jmp", vexit)
     # AVX2 4-lane
     emit(st, a4e + ":")
-    emit(st, "\t# VECT AVX2 4-lane: int list reduction, 运行时派发 pa_cpu_avx2")
+    emit(st, "\t# VECT AVX2 4-lane: int list reduction, runtime dispatch pa_cpu_avx2")
     emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
     emit1(st, "je", vec)
     emit2(st, "movq", jm, "%rax")

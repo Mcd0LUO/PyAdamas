@@ -17,13 +17,14 @@ Known limits of the pyadamas representation:
 - max_lines = -1 means unlimited (an explicit sentinel standing in for
   CPython's None, kept for compatibility with existing call sites). All other
   max_lines values, including 0, keep CPython semantics.
-- indent() recognizes only ASCII line breaks (\\n \\r \\r\\n \\v \\f
-  \\x1c-\\x1e); U+0085/U+2028/U+2029 have no line-separator meaning in pa
-  strings.
 """
 
 # CPython's _whitespace (US-ASCII blanks, no Unicode spaces).
 _WHITESPACE = " \t\n\x0b\x0c\r"
+
+# indent() uses Unicode whitespace for blank lines, independently of wrapping.
+_INDENT_SPACE = (" \t\n\v\f\r\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003"
+                 "\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000")
 
 
 def _is_space(c: str) -> bool:
@@ -263,35 +264,6 @@ def _sentence_end(chunk: str) -> bool:
         return False
     p: str = chunk[n - 2]
     return p >= "a" and p <= "z"
-
-
-def _splitlines_keepends(text: str) -> list[str]:
-    """ASCII subset of str.splitlines(True).
-
-    The line breaks recognized are listed in the module notes.
-    """
-    lines: list[str] = []
-    n: int = len(text)
-    i: int = 0
-    start: int = 0
-    while i < n:
-        c: str = text[i]
-        if c == "\r":
-            if i + 1 < n and text[i + 1] == "\n":
-                i = i + 1
-            lines.append(text[start:i + 1])
-            i = i + 1
-            start = i
-        elif (c == "\n" or c == "\x0b" or c == "\x0c" or c == "\x1c"
-              or c == "\x1d" or c == "\x1e"):
-            lines.append(text[start:i + 1])
-            i = i + 1
-            start = i
-        else:
-            i = i + 1
-    if start < n:
-        lines.append(text[start:])
-    return lines
 
 
 class TextWrapper:
@@ -561,9 +533,9 @@ def indent(text: str, prefix: str, predicate: object = None) -> str:
     are kept.
     """
     out: list[str] = []
-    for line in _splitlines_keepends(text):
+    for line in text.splitlines(keepends=True):
         if predicate is None:
-            if not line.isspace():
+            if line.lstrip(_INDENT_SPACE):
                 out.append(prefix)
         elif predicate(line):
             out.append(prefix)

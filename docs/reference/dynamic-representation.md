@@ -25,9 +25,9 @@ Encoding of dynamic values in an 8-byte machine word:
   `unknown` encode/decode through `pa_dyn_from_optional` /
   `pa_dyn_to_optional`. `int | None` also uses `pa_dyn_none()` for `None` and a
   raw `i64` for integers in normal builds (`--mode=canonical` keeps the legacy
-  shape); `slice` object `start`/`stop`/`step` fields use the same Optional
-  representation. `Optional[bool]`/`Optional[float]` still use the static
-  `False`/`0.0` empty-value convention (see "Remaining boundaries" below).
+  representation. In normal builds, `Optional[bool]` and `Optional[float]`
+  store a pointer to the same None, bool or float box used in the dynamic
+  domain. A non-null float is never identified by its numeric value.
 - **JSON**: `json.parse` `null` / `true` / `false` share the same canonical
   singletons as language `None` / `True` / `False`; `json.stringify`, `str`,
   `repr`, `print`, `isinstance`, identity, and equality agree.
@@ -93,26 +93,34 @@ Coverage:
   subsequent reads return defaults. Three-layer cancellation tests verify
   exception propagation and normal return after inner cancellation handling.
 
+## Nullable numeric storage
+
+Normal executable builds keep one word per slot. `int | None` keeps unboxed
+integers; `bool | None` and `float | None` use heap references. All three
+represent absence with `pa_dyn_none()`. Boolean boxes and None are immortal.
+`pa_any_from_f64` returns an owned box, including on a cache hit. The slot,
+field or container acquires that share or retains a borrowed one. Converting
+a dynamic source with `pa_dyn_box_optional` preserves a missing value before
+any numeric conversion. This distinguishes both signs of zero, False and
+None without reserving a NaN payload.
+
+Flow narrowing decodes the box on read, not by retagging the slot. Implicit
+and bare returns use the same singleton as explicit `return None`. Module
+cache keys distinguish this layout from old objects: rebuild all participating
+modules together. The locked seed serialization retains its old layout and is
+not an interface for linking independently compiled production objects.
+
+See [container checks](container-boundary.md) for dynamic aliases. Regression
+cases include [storage](../../tests/run/nullable_scalar_storage.py),
+[control flow](../../tests/run/nullable_control_flow.py) and
+[cross-module calls](../../tests/modules/nullable_scalars/main.py).
+
 ## Remaining boundaries
 
-- **Static nullable numeric slots**: `int | None` uses the immortal
-  `pa_dyn_none()` singleton box to distinguish `None` from `0` (locals/globals,
-  default arguments, return values, class fields, `list`/`dict`, dynamic
-  boundaries, `str()`/`print`/indexing/tuple elements all use the new
-  representation; `--mode=canonical` keeps the legacy `0` empty shape).
-  `Optional[bool]`/`Optional[float]` still use `False`/`0.0` as the empty value
-  (slot width/ABI unchanged). Writing a tagged `None` from dynamic
-  `object/unknown` into an `Optional[bool]`/`Optional[float]` slot raises a
-  definite `TypeError` (no longer treating the dynamic box as an integer or
-  address); writing a dynamic non-string into `Optional[str]` is rejected too.
-  Assigning `list[object]/list[unknown]` directly to an
-  `Optional[bool]`/`Optional[float]` element container intercepts tagged `None`
-  at the assignment boundary; `list[int | None]` can accept dynamic
-  `None`/integers directly because they share the singleton box.
-  `in list[int | None]`, `repr(int | None)`, and the legacy numeric Optional
-  restrictions for `Optional[bool]`/`Optional[float]` remain explicit `E2001`
-  rejections; un-decoded nested containers and per-element rebuilding still need
-  representation/ABI review.
+- Fixed-width integer optionals are not covered by these three encodings.
+  Arbitrary unions and automatic rebuilding of mutable aliases remain out of
+  scope. `repr(int | None)` and membership in `list[int | None]` retain their
+  separate lowering restrictions.
 - **Global rebinding**: unannotated module dicts rebound between different
   concrete numeric types produce an error, preventing reuse of the first layout
   with silent truncation. Use explicit `dict[K, object]` when mixed storage is

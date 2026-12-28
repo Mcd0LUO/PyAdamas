@@ -291,6 +291,8 @@ def cls_lit_ty(n: Node) -> str:
         return "bytes"
     if node_has_label(n, "float"):
         return IR_FLOAT
+    if node_has_label(n, "complex"):
+        return ""
     if inner.startswith("big "):
         return "big"
     if len(inner) > 3 and inner.endswith("u64"):
@@ -869,7 +871,7 @@ def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str]
                     unsup("implicit field " + ctx + " initializer local " + nm)
                 return "" if ts[i] == "list[]" else ts[i]
             unsup("implicit field " + ctx + " initializer name " + nm +
-                  " (非形参/局部推断未建模)")
+                  " (not a parameter or local; inference not modeled)")
         if h.startswith("Constant("):
             inner: str = const_inner(h)
             if inner in ("True", "False"):
@@ -878,6 +880,8 @@ def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str]
                 return "unknown"
             if node_has_label(n, "float"):
                 return IR_FLOAT
+            if node_has_label(n, "complex"):
+                return "complex"
             if inner:
                 c0: str = inner[0]
                 if c0 == chr(34) or c0 == chr(39):
@@ -891,7 +895,7 @@ def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str]
             if len(inner) > 3 and inner.endswith("u64"):
                 return "u64"
             if inner.find(".") >= 0 or inner.find("e") >= 0:
-                return IR_FLOAT
+                return ""
             return IR_INT
         unsup("implicit field " + ctx + " initializer leaf " + h)
     if k == "SEQ" and n.head == "List":
@@ -919,7 +923,7 @@ def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str]
                 # (e.g. weakref self._t = _weakref_new(obj) -> field type unknown).
                 if intrin_ret_ty(cnm) == "unknown":
                     return "unknown"
-        unsup("implicit field " + ctx + " initializer call (非类构造未建模)")
+        unsup("implicit field " + ctx + " initializer call (not a class construction; not modeled)")
     if k == "BIN" and n.head[0:11] == "Attribute(.":
         at: str = attr_self_name(n)
         if at != "":
@@ -945,7 +949,7 @@ def imp_rhs_ty(scope_ctx: PyImportContext, n: Node, pn: list[str], pt: list[str]
                 pos = idx_in_list(field, scope_ctx.registry.items[owner].imp_names)
                 if pos >= 0 and scope_ctx.registry.items[owner].imp_tys[pos] != "":
                     return scope_ctx.registry.items[owner].imp_tys[pos]
-        unsup("implicit field " + ctx + " initializer attribute (非已知 self 字段)")
+        unsup("implicit field " + ctx + " initializer attribute (not a known self field)")
     if k == "BIN" and n.head[0:8] == "UnaryOp(":
         # Unary expressions (e.g. UMap.before = -1); typed from the operand:
         # not->bool; ~ keeps wide widths, bool->int; +/- bool->int, float/u64/big kept.

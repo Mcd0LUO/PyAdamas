@@ -18,11 +18,11 @@ class date:
     @native("pa_datetime_field")
     def isoweekday(self) -> int: pass
 
-# datetime(y, m, d[, h, mi, s]): lowering checks for 3 or 6 arguments.
+# The lowerer uses a field vector for explicit microseconds.
 class datetime:
     @native("pa_datetime_new")
     def __init__(self, year: int, month: int, day: int, hour: int = 0,
-                 minute: int = 0, second: int = 0) -> None: pass
+                 minute: int = 0, second: int = 0, microsecond: int = 0) -> None: pass
     @native("pa_datetime_isoformat")
     def isoformat(self) -> str: pass
     @native("pa_datetime_strftime")

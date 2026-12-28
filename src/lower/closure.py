@@ -467,6 +467,36 @@ def bind_nested_func(m: IrMod, f: IrFn, nm: str, fidx: int, fty: str,
         i += 1
 
 
+def emit_lambda_value(m: IrMod, f: IrFn, env: Env, nm: str) -> int:
+    # Create the closure at the lambda expression site: evaluate defaults and capture
+    # the current cell/env values now, instead of at the hoisted declaration statement.
+    fi: int = f.lambda_fis.get(nm, 0)
+    if fi <= 0:
+        unsup("lambda declaration missing: " + nm)
+    fty: str = fn_fty(m, fi)
+    fidx: int = m.fn_expected[fi - 1]
+    if f.idx == 0:
+        init_defaults(m, f, env, fi, m.fn_nodes[fi - 1])
+        fv: int = e_func_addr(m, f, fidx, fty)
+        gi: int = gfind(m, nm)
+        if gi < 0:
+            unsup("function global not found: " + nm)
+        store_global(m, f, gi, fv)
+        return e_load_global(m, f, gi, fty)
+    caps: list[ClosureEntry] = f.lambda_caps.get(fi, [])
+    defaults: list[int] = nested_default_cells(m, f, env, fi, len(caps))
+    bind_nested_func(m, f, nm, fidx, fty, caps, defaults)
+    cellpos: int = closure_index(nm, f.cells)
+    if cellpos >= 0:
+        cv: int = cell_read(m, f, cellpos)
+        return optional_read(m, f, env, nm, cv, fn_vty(f, cv))
+    s: int = fn_slot_find(f, nm)
+    if s < 0:
+        unsup("nested function slot missing: " + nm)
+    st_ld: str = f.slot_ty[s]
+    lv: int = local_read(m, f, s, st_ld)
+    return optional_read(m, f, env, nm, lv, st_ld)
+
 def names_all_of(pn: list[str], hn: list[str]) -> list[str]:
     # Params plus hoisted names (local name set used for capture analysis).
     out: list[str] = []

@@ -77,6 +77,9 @@ def pc_parse_located(src: str, diag: CompileDiagnostic) -> Node:
     try:
         return parser.parse()
     except ValueError:
+        if parser.err_col > 0:
+            diag.span(parser.err_line, parser.err_col, parser.err_end_line, parser.err_end_col)
+            raise
         pos: int = parser.pos
         if pos >= len(tokens):
             pos = len(tokens) - 1

@@ -20,7 +20,7 @@ def gen_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     r_text: int = _gen_call_builtin_text(m, f, env, n, cnm)
     if r_text != -2:
         return r_text
-    return gen_call_bound_name(m, f, env, n, fn0, cnm)
+    return gen_call_bound_name(m, f, env, n, fn0, cnm, -1, -1)
 def _gen_call_special(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     if is_name_expr(fn0):
         cbn0: str = head_args(fn0.head)
@@ -70,30 +70,21 @@ def _gen_call_special(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
         tv0: str = type_attr_target(fn0)
         if tv0 != "":
             return gen_type_attr_call(m, f, env, n, tv0, fn0.head[11:len(fn0.head) - 1])
-        mv: PyMemberRef = mod_resolve_attr(m.imports, fn0)
-        if mv.kind == 1:
+        member_target: MemberCallTarget = resolve_call_member(m.imports, fn0)
+        if member_target.error != "":
+            unsup(member_target.error)
+        mv: PyMemberRef = member_target.ref
+        if member_target.native:
             return mod_call(m, f, env, n, mv.mod, mv.member)
-        if mv.kind == 2:
-            unsup("import " + mv.mod + " member " + mv.member +
-                  " (模块成员表未建模)")
-        # Pure-Python stdlib calls emit extern global loads and indirect calls;
-        # defaults are filled with consts at the call site.
-        pv: PyMemberRef = pymod_attr_resolve(m.imports, fn0)
-        if pv.kind == 1:
-            return pymod_call(m, f, env, n, pv.mod, pv.member, -1)
-        if pv.kind == 2:
-            unsup("import " + pv.mod + " member " + pv.member +
-                  " 不可调用 (常量)")
-        if pv.kind == 3:
-            unsup("import " + pv.mod + " member " + pv.member +
-                  " (模块成员表未建模)")
-        if pv.kind == 4:
-            return pymodcls_construct(m, f, env, n, pv.mod, pv.member)
-        if pv.kind == 5:
-            if pv.mod == "functools":
-                return ft_gen(m, f, env, n, pv.member)
-            return it_gen(m, f, env, n, pv.member)
-        attr: str = fn0.head[11:len(fn0.head) - 1]
+        if mv.kind == 1:
+            return pymod_call(m, f, env, n, mv.mod, mv.member, -1)
+        if mv.kind == 4:
+            return pymodcls_construct(m, f, env, n, mv.mod, mv.member)
+        if mv.kind == 5:
+            if mv.mod == "functools":
+                return ft_gen(m, f, env, n, mv.member)
+            return it_gen(m, f, env, n, mv.member)
+        attr: str = method_attr_name(fn0)
         if is_sys_mod(fn0.kids[0]):
             if attr == "exit":
                 return gen_sys_exit(m, f, env, n)
@@ -104,6 +95,8 @@ def _gen_call_special(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
             unsup("time." + attr + "()")
         # Dispatch Optional[T] receivers using inner type T.
         bty4: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))
+        if attr == "splitlines" and bty4 in (IR_STR, "bytes"):
+            return gen_splitlines_call(m, f, env, n, fn0, bty4)
         if bty4 == "dylib":
             handle: int = gen_expr(m, f, env, fn0.kids[0])
             return lazy_invoke(m, f, env, n, attr, handle)
@@ -134,8 +127,9 @@ def _gen_call_special(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
             if attr in ("close", "flush"):
                 return gen_file_close(m, f, env, n, fn0, attr)
             return gen_file_misc(m, f, env, n, fn0, attr)
-        if bty4 == "bytes" and attr == "decode":
-            return gen_bytes_decode_call(m, f, env, n, fn0)
+        codec_kind: int = codec_method_kind(bty4, attr)
+        if codec_kind >= 0:
+            return emit_codec_method(m, f, env, fn0, codec_plan(n, codec_kind))
         if bty4 == "bytes":
             # bytes.startswith/endswith(tuple): runtime ops 42/43 read tuple using list layout;
             # static elements must be bytes (empty and variadic tuples allowed).
@@ -158,8 +152,6 @@ def _gen_call_special(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
                 btv8: int = gen_expr(m, f, env, bargs8[0])
                 return emit_bytes_method(m, f, brev8, bop8, IR_BOOL, btv8, -1, -1)
             return gen_bytes_method_call(m, f, env, n, fn0, attr)
-        if bty4 == IR_STR and attr == "encode":
-            return gen_str_encode_call(m, f, env, n, fn0)
         ci4: int = cls_find(m.imports, bty4)
         if ci4 >= 0:
             return gen_cls_method_call(m, f, env, n, fn0, m.imports.registry.items[ci4], attr)
@@ -239,14 +231,15 @@ def _gen_call_special(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     return -2
 
 def _gen_call_name_resolve(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, cnm: str) -> int:
-    if fn_slot_find(f, cnm) >= 0 or gfind(m, cnm) >= 0:
+    local_slot: int = fn_slot_find(f, cnm)
+    if local_slot >= 0 or gfind(m, cnm) >= 0:
         bty_call: str = expr_type(m, env, fn0)
         pci_call: int = pymodcls_by_ty(m.imports, bty_call)
         if pci_call >= 0:
             # Imported class bindings construct rather than invoking instance __call__;
             # a shadowing local slot still dispatches as an instance call.
             is_cls_bind: bool = False
-            if fn_slot_find(f, cnm) < 0:
+            if local_slot < 0:
                 frx: PySymbolBinding = pymod_from_row(m.imports, cnm)
                 if frx.kind == 3:
                     is_cls_bind = True
@@ -273,33 +266,30 @@ def _gen_call_name_resolve(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, cnm:
             return pymod_call_bound(m, f, env, n, fr)
         if fkf == 3:
             return pymodcls_construct(m, f, env, n, fr.mod, fr.member)
-        unsup("from-import " + cnm + " 不可调用 (常量)")
-    if cls_find(m.imports, cnm) >= 0:
-        eci3: int = cls_find(m.imports, cnm)
-        if m.imports.registry.items[eci3].is_enum == 1:
-            return enum_construct(m, f, env, m.imports.registry.items[eci3], n)
-        return gen_construct(m, f, env, m.imports.registry.items[eci3], n)
-    # Values of static type type[C] construct C directly via obj.new.
+        unsup("from-import " + cnm + " is not callable (a constant)")
+    value_ty: str = ""
     if is_name_expr(fn0):
-        bty_cv0: str = ""
-        gvi: int = gfind(m, cnm)
-        if gvi >= 0:
-            bty_cv0 = m.globals_t[gvi]
-        svi: int = fn_slot_find(f, cnm)
-        if svi >= 0:
-            bty_cv0 = f.slot_ty[svi]
-        if bty_cv0[0:5] == "type[" and len(bty_cv0) > 6 and bty_cv0[len(bty_cv0) - 1] == "]":
-            cnv0: str = bty_cv0[5:len(bty_cv0) - 1]
-            if flat_exception_type(m.imports, cnv0):
-                return gen_exc_class_value_ctor(m, f, env, n, cnv0)
-            pci_cv0: int = pymodcls_by_ty(m.imports, cnv0)
-            if pci_cv0 >= 0:
-                return pymodcls_construct(m, f, env, n, m.imports.layouts[pci_cv0].mod, m.imports.layouts[pci_cv0].name)
-            if cls_find(m.imports, cnv0) >= 0:
-                return gen_construct(m, f, env, m.imports.registry.items[cls_find(m.imports, cnv0)], n)
-    # User functions, globals, and locals shadow builtins of the same name.
-    if user_name_bound(m, f, env, cnm):
-        return gen_call_bound_name(m, f, env, n, fn0, cnm)
+        if local_slot >= 0:
+            value_ty = f.slot_ty[local_slot]
+        else:
+            gvi: int = gfind(m, cnm)
+            if gvi >= 0:
+                value_ty = m.globals_t[gvi]
+    target: ConstructorTarget = constructor_target(m.imports, cnm, value_ty)
+    if target.kind != "":
+        if target.kind == "enum":
+            return enum_construct(m, f, env, m.imports.registry.items[target.index], n)
+        if target.kind == "class":
+            return gen_construct(m, f, env, m.imports.registry.items[target.index], n)
+        if target.kind == "exception":
+            return gen_exc_class_value_ctor(m, f, env, n, target.result)
+        if target.kind == "import":
+            return pymodcls_construct(m, f, env, n, m.imports.layouts[target.index].mod,
+                                      m.imports.layouts[target.index].name)
+    # An emission-only slot can shadow a declaration, never the reverse.
+    resolved_fi: int = resolve_call_name(m.semantic, env, cnm)
+    if resolved_fi >= 0 or local_slot >= 0:
+        return gen_call_bound_name(m, f, env, n, fn0, cnm, resolved_fi, local_slot)
     return -2
 
 def _gen_call_builtin_core(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> int:
@@ -529,8 +519,9 @@ def _gen_call_builtin_core(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
         if len(args10) != 1:
             unsup("float argument count")
         at10: str = expr_type(m, env, args10[0])
-        if dunder_unary_ret(m.imports, "__float__", at10) == IR_FLOAT:
-            return gen_dunder_unary_named(m, f, env, args10[0], at10, "__float__")
+        float_method: UnaryTarget = unary_target(m.imports, "__float__", at10)
+        if float_method.result == IR_FLOAT:
+            return emit_unary_target(m, f, env, args10[0], float_method)
         if at10 == IR_STR:
             av10s: int = gen_expr(m, f, env, args10[0])
             return e_call_rt(m, f, "pa_str_to_f64", IR_FLOAT, [av10s])
@@ -715,7 +706,7 @@ def _gen_call_builtin_text(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
         nscg: int = natcls_str_conv_gen(m, f, env, args11[0], at11)
         if nscg >= 0:
             return nscg
-        if at11 == "unknown" or (m.policy.dynamic_values and ty_opt_inner(at11) == IR_INT):
+        if at11 == "unknown" or numeric_optional(m, at11):
             avu: int = gen_expr(m, f, env, args11[0])
             rvu: int = e_call_rt(m, f, "pa_str_any", IR_STR, [avu])
             rc_temp_push_borrowed(m, f, rvu)
@@ -735,30 +726,12 @@ def _gen_call_builtin_text(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
         rc_temp_push(m, f, r11)
         return r11
     if cnm == "pow":
-        # Scalar 2-arg pow coerces int to float if either side is float;
-        # 3-arg all-int pow widens to big and converts back via pa_big_to_i64.
-        argsp: list[Node] = maybe_grp(n, "args:")
-        if len(argsp) != 2 and len(argsp) != 3:
-            unsup("pow argument count")
-        atsp: list[str] = []
-        i = 0
-        while i < len(argsp):
-            atsp.append(expr_type(m, env, argsp[i]))
-            i += 1
-        anybig: bool = False
-        i = 0
-        while i < len(atsp):
-            if atsp[i] == "big":
-                anybig = True
-            i += 1
+        power: NumericCallPlan = numeric_call_plan(m, env, n, cnm)
+        argsp: list[Node] = power.args
+        atsp: list[str] = power.types
         avsp: list[int] = []
-        if len(argsp) == 2 and not anybig:
-            rtyp: str = IR_INT
-            i = 0
-            while i < len(atsp):
-                if atsp[i] == IR_FLOAT:
-                    rtyp = IR_FLOAT
-                i += 1
+        if power.action == "scalar":
+            rtyp: str = power.result
             # Coerce each argument immediately after evaluation to preserve convert ordering.
             i = 0
             while i < len(argsp):
@@ -766,7 +739,7 @@ def _gen_call_builtin_text(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
                 avsp[i] = coerce(m, f, avsp[i], atsp[i], rtyp)
                 i += 1
             return e_bin_ty(m, f, "pow", rtyp, avsp[0], avsp[1])
-        if anybig:
+        if power.action == "big":
             # Evaluate and convert each big argument one at a time.
             i = 0
             while i < len(argsp):
@@ -790,35 +763,16 @@ def _gen_call_builtin_text(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
             return rp2
         rp3: int = e_call_rt(m, f, "pa_big_pow_mod", "big", [avsp[0], avsp[1], avsp[2]])
         rc_temp_push(m, f, rp3)
-        if not anybig:
+        if power.action == "widen_after_eval":
             return e_call_rt(m, f, "pa_big_to_i64", IR_INT, [rp3])
         return rp3
     if cnm == "abs":
-        args5: list[Node] = maybe_grp(n, "args:")
-        if len(args5) != 1:
-            unsup("abs argument count")
-        at5: str = expr_type(m, env, args5[0])
-        if at5 == "complex":
-            return e_call_rt(m, f, "pa_complex_abs", IR_FLOAT, [gen_expr(m, f, env, args5[0])])
-        abs_v: int = gen_dunder_unary_named(m, f, env, args5[0], at5, "__abs__")
-        if abs_v >= 0:
-            return abs_v
-        av5: int = gen_expr(m, f, env, args5[0])
-        if at5 == "big":
-            r5b: int = e_call_rt(m, f, "pa_big_abs", "big", [av5])
-            rc_temp_push(m, f, r5b)
-            return r5b
-        if at5 == IR_FLOAT:
-            return e_call_rt(m, f, "pa_math_fabs", IR_FLOAT, [av5])
-        if at5 != IR_INT and at5 != IR_BOOL and (at5 == "u64" or not is_fixed_wide_ty(at5)):
-            unsup("abs on " + at5)
-        return e_call_rt(m, f, "pa_abs_i64", IR_INT, [av5])
+        return emit_abs_plan(m, f, env, numeric_call_plan(m, env, n, cnm), "abs")
     if cnm == "round":
-        argsr: list[Node] = maybe_grp(n, "args:")
-        if len(argsr) == 0 or len(argsr) > 2:
-            unsup("round argument count")
-        atr: str = expr_type(m, env, argsr[0])
-        if atr == "big":
+        rounding: NumericCallPlan = numeric_call_plan(m, env, n, cnm)
+        argsr: list[Node] = rounding.args
+        atr: str = rounding.types[0]
+        if rounding.action == "big":
             avrb: int = gen_expr(m, f, env, argsr[0])
             nrb: int = 0
             if len(argsr) == 2:
@@ -830,7 +784,7 @@ def _gen_call_builtin_text(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
             rvb: int = e_call_rt(m, f, "pa_big_round", "big", [avrb, nrb])
             rc_temp_push(m, f, rvb)
             return rvb
-        if round_signed_input(argsr[0], atr):
+        if rounding.action == "signed":
             avri: int = gen_expr(m, f, env, argsr[0])
             if len(argsr) == 1:
                 return coerce(m, f, avri, atr, IR_INT)
@@ -839,7 +793,7 @@ def _gen_call_builtin_text(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
             avri = coerce(m, f, avri, atr, IR_INT)
             nri = coerce(m, f, nri, ntyi, IR_INT)
             return e_call_rt(m, f, "pa_round_i64", IR_INT, [avri, nri])
-        if atr != IR_FLOAT:
+        if rounding.action == "reject":
             unsup("round on " + atr)
         avr: int = gen_expr(m, f, env, argsr[0])
         nr: int = 0
@@ -850,7 +804,7 @@ def _gen_call_builtin_text(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
         else:
             nr = e_const_int(m, f, 0)
         rvr: int = e_call_rt(m, f, "pa_round_f64", IR_FLOAT, [avr, nr])
-        if len(argsr) == 1:
+        if rounding.result == IR_INT:
             return explicit_convert(m, f, rvr, IR_FLOAT, IR_INT)
         return rvr
     if cnm == "sum":
@@ -865,7 +819,7 @@ def _gen_call_builtin_text(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
             return tuple_repr_v(m, f, rv7t, rt7)
         if pymodcls_by_ty(m.imports, rt7) >= 0:
             return pymodcls_dunder_str(m, f, env, args7[0], rt7, "__repr__")
-        if rt7 == "unknown":
+        if rt7 == "unknown" or (m.policy.dynamic_values and boxed_optional(rt7)):
             rv7u: int = gen_expr(m, f, env, args7[0])
             r7u: int = e_call_rt(m, f, "pa_repr_any", IR_STR, [rv7u])
             rc_temp_push_borrowed(m, f, r7u)
@@ -1041,13 +995,14 @@ def _gen_call_builtin_text(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
             unsup("sorted on " + st8)
         if kind8 < 0:
             unsup("sorted on " + st8)
-        # pa_sorted_list arg 2 is element kind; reverse=True emits pa_list_reverse afterward.
+        # Encode reverse like a keyed sort. Reversing the output also reverses ties.
+        if rev8 and m.policy.dynamic_values:
+            kind8 = -kind8 - 1
         kindv8: int = e_const_int(m, f, kind8)
         key8: int = e_const_str(m, f, intern_str(m, keytxt8))
         r8: int = e_call_rt(m, f, "pa_sorted_list", out8b, [sv8, kindv8, key8])
         rc_temp_push_borrowed(m, f, r8)
-        if rev8:
+        if rev8 and not m.policy.dynamic_values:
             e_call_rt_void(m, f, "pa_list_reverse", [r8])
         return r8
     return -2
-

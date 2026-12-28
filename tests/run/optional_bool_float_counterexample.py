@@ -1,7 +1,4 @@
-# Three executable counterexamples from recent work: static None representation for Optional[bool] / Optional[float].
-# The current ABI still uses False(0) / 0.0 as the None sentinel (no 16-byte or boxed representation yet),
-# so None and False/0.0 are indistinguishable in the static domain; the dynamic unknown boundary still rejects with existing diagnostics.
-# Also pins that under O2 Optional[float] `is None` and print no longer trigger asm/machine-type errors.
+# A missing scalar must not consume a valid boolean or floating-point bit pattern.
 from typing import Optional
 
 
@@ -37,18 +34,14 @@ print("vals", vals_float(None), vals_float(0.0), vals_float(1.5))
 b: bool | None = False
 f: float | None = 0.0
 print("local", b is None, f is None)
-try:
-    to_bool(None)
-    print("dynamic-none unexpected")
-except TypeError:
-    print("dynamic-none blocked")
+print("dynamic-none", to_bool(None) is None)
 
 # --- expect ---
-# bool True True False
-# float True True False
+# bool True False False
+# float True False False
 # show None
-# show None
+# show 0.0
 # show 1.5
-# vals -1.0 -1.0 2.5
-# local True True
-# dynamic-none blocked
+# vals -1.0 1.0 2.5
+# local False False
+# dynamic-none True

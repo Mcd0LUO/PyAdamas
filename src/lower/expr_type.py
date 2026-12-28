@@ -53,7 +53,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return "big"
             if len(inner) > 3 and inner.endswith("u64"):
                 return "u64"
-            if len(inner) > 1 and inner[len(inner) - 1] == "j":
+            if node_has_label(n, "complex"):
                 return "complex"
             if inner.find(".") >= 0 or inner.find("e") >= 0:
                 unsup("float constant")
@@ -174,11 +174,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if mv.kind == 1:
                 if mod_const_row(m.options, mv.mod, mv.member) == "":
                     unsup("import " + mv.mod + " member " +
-                          mv.member + " must be called (函数值未建模)")
+                          mv.member + " must be called (function value not modeled)")
                 return mod_const_ty(m.options, mv.mod, mv.member)
             if mv.kind == 2:
                 unsup("import " + mv.mod + " member " + mv.member +
-                      " (模块成员表未建模)")
+                      " (module member table not modeled)")
             pv: PyMemberRef = pymod_attr_resolve(m.imports, n)
             if pv.kind == 1:
                 return pymod_member_ty_text(m.imports, pv.mod, pv.member)
@@ -186,7 +186,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return pymod_member_ty_text(m.imports, pv.mod, pv.member)
             if pv.kind == 3:
                 unsup("import " + pv.mod + " member " + pv.member +
-                      " (模块成员表未建模)")
+                      " (module member table not modeled)")
             if pv.kind == 4:
                 pci4v: int = pymodcls_of_attr(m.imports, pv.mod, pv.member)
                 if pci4v >= 0:
@@ -325,6 +325,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return IR_INT
                 return ot
             if op == "-":
+                if ot == "u64" and round_signed_input(n, ot):
+                    return IR_INT
                 if natcls_td_ty(ot) == 1:
                     return "timedelta"
                 if ot == "complex":
@@ -453,8 +455,11 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             tcall: str = type_attr_call_ty(m, env, fn0, n)
             if tcall != "":
                 return tcall
-            mv: PyMemberRef = mod_resolve_attr(m.imports, fn0)
-            if mv.kind == 1:
+            member_target: MemberCallTarget = resolve_call_member(m.imports, fn0)
+            if member_target.error != "":
+                unsup(member_target.error)
+            mv: PyMemberRef = member_target.ref
+            if member_target.native:
                 if mv.mod == "json":
                     return json_ret(m, env, n, mv.member)
                 rty: str = mod_fn_ret_ty(mv.mod, mv.member)
@@ -464,30 +469,20 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     srty: str = mod_special_ret_ty(m, env, n, mv.mod, mv.member)
                     if srty != "": return srty
                     unsup("import " + mv.mod + " member " +
-                          mv.member + " 不可调用")
+                          mv.member + " is not callable")
                 return rty
-            if mv.kind == 2:
-                unsup("import " + mv.mod + " member " + mv.member +
-                      " (模块成员表未建模)")
-            pv2: PyMemberRef = pymod_attr_resolve(m.imports, fn0)
-            if pv2.kind == 1:
-                ret_copy: str = pymod_ret_ty_text(m.imports, pv2.mod, pv2.member)
-                return pymod_special_result(m, env, n, pv2.mod, pv2.member, ret_copy)
-            if pv2.kind == 2:
-                unsup("import " + pv2.mod + " member " + pv2.member +
-                      " 不可调用 (常量)")
-            if pv2.kind == 3:
-                unsup("import " + pv2.mod + " member " + pv2.member +
-                      " (模块成员表未建模)")
-            if pv2.kind == 4:
-                pci4: int = pymodcls_of_attr(m.imports, pv2.mod, pv2.member)
+            if mv.kind == 1:
+                ret_copy: str = pymod_ret_ty_text(m.imports, mv.mod, mv.member)
+                return pymod_special_result(m, env, n, mv.mod, mv.member, ret_copy)
+            if mv.kind == 4:
+                pci4: int = pymodcls_of_attr(m.imports, mv.mod, mv.member)
                 if pci4 >= 0:
                     return m.imports.layouts[pci4].ty
-                return pymodcls_type(pv2.mod, pv2.member)
-            if pv2.kind == 5:
-                if pv2.mod == "functools":
-                    return ft_call_ret(m, env, n, pv2.member)
-                return it_call_ret(m, env, n, pv2.member)
+                return pymodcls_type(mv.mod, mv.member)
+            if mv.kind == 5:
+                if mv.mod == "functools":
+                    return ft_call_ret(m, env, n, mv.member)
+                return it_call_ret(m, env, n, mv.member)
             attr0: str = method_attr_name(fn0)
             if is_sys_mod(fn0.kids[0]):
                 if attr0 == "exit":
@@ -529,12 +524,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr0 == "writelines":
                     return IR_NONE
                 unsup("file method ." + attr0)
-            if bty0 == "bytes" and attr0 == "decode":
-                return IR_STR
+            codec_kind: int = codec_method_kind(bty0, attr0)
+            if codec_kind >= 0:
+                codec_shape: CodecPlan = codec_plan(n, codec_kind)
+                return codec_shape.result
             if bty0 == "bytes":
                 return bytes_method_ret_ty(attr0)
-            if bty0 == IR_STR and attr0 == "encode":
-                return "bytes"
             if m.semantic.types.dict_key(bty0) != "" and attr0 == "get":
                 return dict_get_ty(m, env, n, bty0)
             if attr0 == "pop" and ty_is_dict_ty(bty0):
@@ -577,11 +572,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return gcn0
         if is_name_expr(fn0):
             cnm: str = head_args(fn0.head)
-            if cls_find(m.imports, cnm) >= 0:
-                return cnm
-            cvt0: str = class_val_ty(m, env, fn0)
-            if cvt0 != "":
-                return cvt0[5:len(cvt0) - 1]
+            ctor: ConstructorTarget = constructor_target(m.imports, cnm, class_val_ty(m, env, fn0))
+            if ctor.kind != "":
+                return ctor.result
             native_call: PyMemberRef = mod_resolve_call_name(m.imports, cnm)
             if native_call.kind == 1:
                 nrt: str = mod_res_call_ret(m, env, n, native_call.mod, native_call.member)
@@ -589,7 +582,7 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     if native_call.mod == "os.path" and native_call.member == "join":
                         return IR_STR
                     unsup("import " + native_call.mod + " member " +
-                          native_call.member + " 不可调用")
+                          native_call.member + " is not callable")
                 return nrt
             nimp: str = natcls_imp_call_ty(m, env, n, cnm)
             if nimp != "":
@@ -602,12 +595,13 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return ftr0
             frt_i: PySymbolBinding = pymod_from_row(m.imports, cnm)
             if frt_i.kind > 0:
-                frt: str = pymod_from_ret(m.imports, cnm)
+                frt: str = pymod_from_ret(m.imports, frt_i)
                 if frt == "":
-                    unsup("from-import " + cnm + " 不可调用")
+                    unsup("from-import " + cnm + " is not callable")
                 return frt
-            if builtin_name_shadowed(m, env, cnm):
-                return shadowed_call_ret_ty(m, env, n, fn0, cnm)
+            resolved_fi: int = resolve_call_name(m.semantic, env, cnm)
+            if resolved_fi >= 0:
+                return shadowed_call_ret_ty(m, env, n, fn0, cnm, resolved_fi)
             if cnm == "issubclass":
                 return IR_BOOL
             if cnm == "range" and value_func_ty(m, env, cnm) == "":
@@ -653,36 +647,13 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             if cnm == "cast_i64":
                 return IR_INT
             if cnm == "bytes":
-                return "bytes"
-            if cnm == "pow":
-                return builtin_pow_ret_ty(m, env, n)
-            if cnm == "abs":
-                ab0: list[Node] = maybe_grp(n, "args:")
-                if len(ab0) != 1:
-                    unsup("abs argument count")
-                abs_ty: str = expr_type(m, env, ab0[0])
-                if abs_ty == "complex":
-                    return IR_FLOAT
-                abs_ret: str = dunder_unary_ret(m.imports, "__abs__", abs_ty)
-                if abs_ret != "":
-                    return abs_ret
-                if abs_ty == IR_FLOAT or abs_ty == "big":
-                    return abs_ty
-                return IR_INT
-            if cnm == "round":
-                rb0: list[Node] = maybe_grp(n, "args:")
-                if len(rb0) == 0 or len(rb0) > 2:
-                    unsup("round argument count")
-                rt0: str = expr_type(m, env, rb0[0])
-                if rt0 == "big":
-                    return "big"
-                if round_signed_input(rb0[0], rt0):
-                    return IR_INT
-                if rt0 != IR_FLOAT:
+                constructor_plan: CodecPlan = codec_plan(n, 2)
+                return constructor_plan.result
+            if cnm in ("pow", "abs", "round"):
+                numeric: NumericCallPlan = numeric_call_plan(m, env, n, cnm)
+                if numeric.result == "":
                     unsup("round on non-float")
-                if len(rb0) == 1:
-                    return IR_INT
-                return IR_FLOAT
+                return numeric.result
             if cnm == "str":
                 return IR_STR
             if cnm == "sum":

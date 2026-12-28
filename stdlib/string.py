@@ -42,35 +42,9 @@ def _is_id_char(c: str) -> bool:
     return _is_id_start(c) or (c >= "0" and c <= "9")
 
 
-def _splitlines_keepends(text: str) -> list[str]:
-    """ASCII subset of str.splitlines(True), used for ValueError coordinates."""
-    lines: list[str] = []
-    n: int = len(text)
-    i: int = 0
-    start: int = 0
-    while i < n:
-        c: str = text[i]
-        if c == "\r":
-            if i + 1 < n and text[i + 1] == "\n":
-                i = i + 1
-            lines.append(text[start:i + 1])
-            i = i + 1
-            start = i
-        elif (c == "\n" or c == "\x0b" or c == "\x0c" or c == "\x1c"
-              or c == "\x1d" or c == "\x1e"):
-            lines.append(text[start:i + 1])
-            i = i + 1
-            start = i
-        else:
-            i = i + 1
-    if start < n:
-        lines.append(text[start:])
-    return lines
-
-
 def _invalid(template: str, pos: int) -> None:
     """Raise ValueError with CPython Template._invalid's wording (pos is the offset after the placeholder)."""
-    lines: list[str] = _splitlines_keepends(template[:pos])
+    lines: list[str] = template[:pos].splitlines(keepends=True)
     lineno: int = 1
     colno: int = 1
     if lines:

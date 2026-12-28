@@ -165,10 +165,7 @@ def _cached_module_parse(group, source, parsed, cache_dir):
     key = hashlib.sha256(f"{fp}:mg:{group}:".encode() + source.encode("utf-8", "surrogateescape")).hexdigest()
     path = cache_dir / "mg" / f"{key}.pkl"
     try:
-        exports, reads, writes, loads, calls = pickle.loads(path.read_bytes())
-        scan = module_graph.InitScan()
-        scan.loads = loads
-        scan.calls = calls
+        exports, reads, writes, scan = pickle.loads(path.read_bytes())
         return module_graph.Module(group, parsed, source.splitlines(keepends=True), exports, reads, writes, scan)
     except (OSError, EOFError, pickle.UnpicklingError, ValueError, TypeError, AttributeError):
         pass
@@ -176,7 +173,7 @@ def _cached_module_parse(group, source, parsed, cache_dir):
     try:
         _atomic_write_bytes(
             path,
-            pickle.dumps((mod.exports, mod.references, mod.writes, mod.eager.loads, mod.eager.calls),
+            pickle.dumps((mod.exports, mod.references, mod.writes, mod.eager),
                          protocol=pickle.HIGHEST_PROTOCOL),
         )
     except OSError:

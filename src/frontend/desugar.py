@@ -100,6 +100,8 @@ def copy_node(dst: Node, src: Node) -> None:
     dst.args_info = src.args_info
     dst.defaults = src.defaults
     dst.kw_defaults = src.kw_defaults
+    dst.ftext = src.ftext
+    dst.lambda_mode = src.lambda_mode
 
 def desugar_name_of(n: Node) -> str:
     h: str = n.head
@@ -223,9 +225,15 @@ def container_elem_annotation(ann: Node) -> Node:
     return sl
 
 def dec_to_big(s: str) -> big:
+    neg: bool = False
+    if len(s) > 0 and (s[0] == '-' or s[0] == '+'):
+        neg = s[0] == '-'
+        s = s[1:len(s)]
     v: big = 0
     for c in s:
         v = v * 10 + (ord(c) - 48)
+    if neg:
+        return 0 - v
     return v
 
 def big_pow2(r: big) -> big:
@@ -244,76 +252,82 @@ def big_pow(l: big, e: big) -> big:
         i = i + 1
     return acc
 
-class FoldState:
-    dec: str
-    def __init__(self) -> None:
-        self.dec = ''
-
 class FoldVal:
     st: int
     val: big
+    dec: str
+    fval: float
     def __init__(self) -> None:
         self.st = 0
         self.val = 0
+        self.dec = ''
+        self.fval = 0.0
+
+    def exact(self) -> big:
+        if self.st == 2:
+            return dec_to_big(self.dec)
+        return self.val
 
 def fit_result(v: big) -> FoldVal:
     rv: FoldVal = FoldVal()
     if v > I128_MAX or v < I128_MIN:
         rv.st = 2
+        rv.dec = str(v)
         return rv
     rv.st = 1
     rv.val = v
     return rv
 
-def fold_int_const(e: Node, state: FoldState) -> FoldVal:
+def fold_int_const(e: Node) -> FoldVal:
     res: FoldVal = FoldVal()
     c: str = node_class(e)
     if c == 'Constant':
         h: str = e.head
         body: str = h[9:len(h) - 1]
+        if body.startswith('big '):
+            body = body[4:len(body)]
         if body.endswith('u64'):
             body = body[:len(body) - 3]
-        is_int: bool = len(body) > 0
+        i: int = 0
+        while i < len(e.labels):
+            if e.labels[i] == 'float':
+                return res
+            i = i + 1
+        neg: bool = False
+        if len(body) > 0 and body[0] == '-':
+            neg = True
+            body = body[1:len(body)]
+        if len(body) == 0:
+            return res
         for ch in body:
             if ch < '0' or ch > '9':
-                is_int = False
-        if not is_int:
-            return res
-        res.st = 1
-        res.val = dec_to_big(body)
-        return res
+                return res
+        v: big = dec_to_big(body)
+        if neg:
+            v = 0 - v
+        return fit_result(v)
     if c == 'UnaryOp':
         op: str = op_of(e)
-        sub: FoldVal = fold_int_const(e.kids[0], state)
-        if sub.st != 1:
-            res.st = sub.st
+        sub: FoldVal = fold_int_const(e.kids[0])
+        if sub.st == 0:
             return res
-        v: big = sub.val
+        v: big = sub.exact()
         if op == '-':
-            if v == I128_MIN:
-                res.st = 1
-                res.val = v
-                return res
-            res.st = 1
-            res.val = 0 - v
-            return res
+            return fit_result(0 - v)
         if op == '+':
-            res.st = 1
-            res.val = v
-            return res
+            return fit_result(v)
+        if op == '~':
+            return fit_result((0 - v) - 1)
         return res
     if c != 'BinOp':
         return res
     op2: str = op_of(e)
-    lv: FoldVal = fold_int_const(e.kids[0], state)
-    rv: FoldVal = fold_int_const(e.kids[1], state)
+    lv: FoldVal = fold_int_const(e.kids[0])
+    rv: FoldVal = fold_int_const(e.kids[1])
     if lv.st == 0 or rv.st == 0:
         return res
-    if lv.st == 2 or rv.st == 2:
-        res.st = 2
-        return res
-    v1: big = lv.val
-    v2: big = rv.val
+    v1: big = lv.exact()
+    v2: big = rv.exact()
     if op2 == '+':
         return fit_result(v1 + v2)
     if op2 == '-':
@@ -331,32 +345,18 @@ def fold_int_const(e: Node, state: FoldState) -> FoldVal:
     if op2 == '**':
         if v2 < 0 or v2 > 4096:
             return res
-        exact: big = big_pow(v1, v2)
-        fv: FoldVal = fit_result(exact)
-        if fv.st == 1:
-            return fv
-        if v1 >= 0:
-            state.dec = str(exact)
-        res.st = 2
-        return res
+        return fit_result(big_pow(v1, v2))
     if op2 == '<<':
-        if v2 < 0:
-            res.st = 2
+        if v2 < 0 or v2 > 4096:
             return res
-        exact2: big = v1 * big_pow2(v2)
-        fv2: FoldVal = fit_result(exact2)
-        if fv2.st == 1:
-            return fv2
-        if v1 < 0:
-            res.st = 2
-            return res
-        state.dec = str(exact2)
-        res.st = 2
-        return res
+        return fit_result(v1 * big_pow2(v2))
     if op2 == '>>':
-        if v2 < 0 or v2 > 127:
-            res.st = 2
+        if v2 < 0:
             return res
+        if v2 > 4096:
+            if v1 < 0:
+                return fit_result(0 - 1)
+            return fit_result(0)
         p2: big = big_pow2(v2)
         return fit_result(v1 // p2)
     if op2 == '&':
@@ -366,6 +366,81 @@ def fold_int_const(e: Node, state: FoldState) -> FoldVal:
     if op2 == '^':
         return fit_result(v1 ^ v2)
     return res
+def fold_as_float(e: Node) -> FoldVal:
+    res: FoldVal = FoldVal()
+    iv: FoldVal = fold_int_const(e)
+    if iv.st == 1:
+        res.st = 3
+        res.fval = float(iv.val)
+        return res
+    c: str = node_class(e)
+    if c == 'Constant':
+        is_f: bool = False
+        i: int = 0
+        while i < len(e.labels):
+            if e.labels[i] == 'float':
+                is_f = True
+            i = i + 1
+        if not is_f or e.ftext == '':
+            return res
+        res.st = 3
+        res.fval = float(e.ftext)
+        return res
+    if c == 'UnaryOp':
+        sub: FoldVal = fold_as_float(e.kids[0])
+        if sub.st != 3:
+            return res
+        op: str = op_of(e)
+        if op == '-':
+            res.st = 3
+            res.fval = 0.0 - sub.fval
+            return res
+        if op == '+':
+            res.st = 3
+            res.fval = sub.fval
+            return res
+        return res
+    if c != 'BinOp':
+        return res
+    lv: FoldVal = fold_as_float(e.kids[0])
+    if lv.st != 3:
+        return res
+    rv: FoldVal = fold_as_float(e.kids[1])
+    if rv.st != 3:
+        return res
+    op2: str = op_of(e)
+    a: float = lv.fval
+    b: float = rv.fval
+    if op2 == '+':
+        res.st = 3
+        res.fval = a + b
+    elif op2 == '-':
+        res.st = 3
+        res.fval = a - b
+    elif op2 == '*':
+        res.st = 3
+        res.fval = a * b
+    elif op2 == '/':
+        if b == 0.0:
+            return FoldVal()
+        res.st = 3
+        res.fval = a / b
+    elif op2 == '//':
+        if b == 0.0:
+            return FoldVal()
+        res.st = 3
+        res.fval = a // b
+    elif op2 == '%':
+        if b == 0.0:
+            return FoldVal()
+        res.st = 3
+        res.fval = a % b
+    else:
+        return FoldVal()
+    if res.fval != res.fval or res.fval - res.fval != 0.0:
+        return FoldVal()
+    return res
+
 def first_kid(n: Node, label: str) -> Node:
     ks: list[Node] = group_kids(n, label)
     if not ks:
@@ -400,68 +475,10 @@ def has_lambda(e: Node) -> bool:
     c: str = node_class(e)
     if c == 'Lambda':
         return True
-    if c in ('Constant', 'Name'):
-        return False
-    if c == 'Go':
-        return has_lambda(e.kids[0])
-    if c == 'FormattedValue':
-        for g in e.groups:
-            for k in g.kids:
-                if has_lambda(k):
-                    return True
-        return False
-    if c in ('JoinedStr', 'List', 'Tuple', 'Set'):
-        for k in e.kids:
-            if has_lambda(k):
-                return True
-        return False
-    if c == 'Dict':
-        for g in e.groups:
-            for k in g.kids:
-                if has_lambda(k):
-                    return True
-        return False
-    if c == 'BinOp':
-        return has_lambda(e.kids[0]) or has_lambda(e.kids[1])
-    if c == 'UnaryOp':
-        return has_lambda(e.kids[0])
-    if c in ('BoolOp', 'Compare'):
-        for k in e.kids:
-            if has_lambda(k):
-                return True
-        return False
-    if c == 'Call':
-        for g in e.groups:
-            for k in g.kids:
-                if has_lambda(k):
-                    return True
-        return False
-    if c == 'Attribute':
-        return has_lambda(e.kids[0])
-    if c == 'Subscript':
-        return has_lambda(e.kids[0]) or has_lambda(e.kids[1])
-    if c == 'Slice':
-        for g in e.groups:
-            for k in g.kids:
-                if has_lambda(k):
-                    return True
-        return False
-    if c == 'IfExp':
-        for g in e.groups:
-            for k in g.kids:
-                if has_lambda(k):
-                    return True
-        return False
-    if c in ('Starred', 'Await', 'Yield', 'YieldFrom'):
-        if len(e.kids) == 0:
-            return False
-        return has_lambda(e.kids[0])
-    if c == 'NamedExpr':
-        if len(e.kids) < 2:
-            return False
-        return has_lambda(e.kids[1])
     if c == 'GeneratorExp':
         return True
+    if c in ('Constant', 'Name'):
+        return False
     if c in ('ListComp', 'SetComp', 'DictComp'):
         if c == 'DictComp':
             for g in e.groups:
@@ -481,20 +498,31 @@ def has_lambda(e: Node) -> bool:
                         if has_lambda(k):
                             return True
         return False
+    for f in node_roles(c):
+        if f.role == 'nested' or f.role == 'name' or f.role == 'import' or f.role == 'pattern' or f.role == 'type' or f.role == 'body' or f.role == 'class_body' or f.role == 'except':
+            continue
+        if field_has_lambda(e, f):
+            return True
     return False
 
-def target_binds(e: Node, n: str) -> bool:
+def target_names(e: Node, out: dict[str, int]) -> None:
     c: str = node_class(e)
     if c == 'Name':
-        return desugar_name_of(e) == n
+        out[desugar_name_of(e)] = 1
+        return
     if c in ('Tuple', 'List'):
         for x in e.kids:
-            if target_binds(x, n):
-                return True
-        return False
+            target_names(x, out)
+        return
     if c == 'Starred':
-        return target_binds(e.kids[0], n)
-    return False
+        if len(e.kids) > 0:
+            target_names(e.kids[0], out)
+        return
+
+def target_binds(e: Node, n: str) -> bool:
+    out: dict[str, int] = {}
+    target_names(e, out)
+    return n in out
 
 def args_bind(args_info: list[ArgRec], n: str) -> bool:
     for a in args_info:
@@ -502,140 +530,276 @@ def args_bind(args_info: list[ArgRec], n: str) -> bool:
             return True
     return False
 
-def expr_binds(e: Node, n: str) -> bool:
-    if len(e.kids) == 0 and len(e.groups) == 0:
-        return False
-    c: str = node_class(e)
-    if c == 'NamedExpr':
-        tgt: Node = e.kids[0]
-        if node_class(tgt) == 'Name' and desugar_name_of(tgt) == n:
+# Shared node field-role table for desugar traversal and binding scans.
+# Roles separate unconditional expressions, branch conditions, lazy failure
+# messages, handler expressions, statement bodies and nested scopes so a new
+# AST field is declared once instead of in each walker.
+class FieldRole:
+    kind: str
+    label: str
+    prefix: int
+    role: str
+    start: int
+    stop: int
+    in_class: int
+    def __init__(self, kind: str, label: str, prefix: int, role: str, start: int, in_class: int) -> None:
+        self.kind = kind
+        self.label = label
+        self.prefix = prefix
+        self.role = role
+        self.stop = -1
+        self.start = start
+        self.in_class = in_class
+
+def fr_kids(role: str, start: int, in_class: int) -> FieldRole:
+    return FieldRole('kids', '', 0, role, start, in_class)
+
+def fr_first(role: str, count: int) -> FieldRole:
+    f: FieldRole = fr_kids(role, 0, 1)
+    f.stop = count
+    return f
+
+def role_end(n: Node, f: FieldRole) -> int:
+    if f.stop >= 0 and f.stop < len(n.kids):
+        return f.stop
+    return len(n.kids)
+
+def fr_group(label: str, role: str, in_class: int) -> FieldRole:
+    return FieldRole('group', label, 0, role, 0, in_class)
+
+def fr_prefix(prefix: str, role: str, in_class: int) -> FieldRole:
+    return FieldRole('group', prefix, 1, role, 0, in_class)
+
+def fr_all_groups(role: str, in_class: int) -> FieldRole:
+    return FieldRole('groups', '', 0, role, 0, in_class)
+
+def fr_field(kind: str, role: str, in_class: int) -> FieldRole:
+    return FieldRole(kind, '', 0, role, 0, in_class)
+
+EMPTY_ROLES: list[FieldRole] = []
+
+NODE_ROLES: dict[str, list[FieldRole]] = {
+    'Constant': EMPTY_ROLES,
+    'Name': EMPTY_ROLES,
+    'Go': [fr_kids('expr', 0, 1)],
+    'FormattedValue': [fr_all_groups('expr', 1)],
+    'JoinedStr': [fr_kids('expr', 0, 1)],
+    'List': [fr_kids('expr', 0, 1)],
+    'Tuple': [fr_kids('expr', 0, 1)],
+    'Set': [fr_kids('expr', 0, 1)],
+    'Dict': [fr_group('key:', 'expr', 1), fr_group('value:', 'expr', 1)],
+    'BinOp': [fr_kids('expr', 0, 1)],
+    'UnaryOp': [fr_kids('expr', 0, 1)],
+    'BoolOp': [fr_first('expr', 1), fr_kids('branch', 1, 1)],
+    'Compare': [fr_first('expr', 2), fr_kids('branch', 2, 1)],
+    'Call': [fr_group('func:', 'func', 1), fr_group('args:', 'args', 1), fr_prefix('keyword', 'keyword', 1)],
+    'Slice': [fr_all_groups('expr', 1)],
+    'Subscript': [fr_kids('expr', 0, 1)],
+    'Attribute': [fr_kids('expr', 0, 1)],
+    'Comprehension': [fr_all_groups('expr', 1)],
+    'ListComp': [fr_group('elt:', 'expr', 1), fr_kids('expr', 0, 1)],
+    'SetComp': [fr_kids('expr', 0, 1)],
+    'GeneratorExp': [fr_kids('expr', 0, 1)],
+    'DictComp': [fr_group('key:', 'expr', 1), fr_group('value:', 'expr', 1), fr_kids('expr', 0, 1)],
+    'IfExp': [fr_group('test:', 'expr', 1), fr_group('body:', 'branch', 1), fr_group('orelse:', 'branch', 1)],
+    'Starred': [fr_kids('expr', 0, 1)],
+    'Await': [fr_kids('expr', 0, 1)],
+    'YieldFrom': [fr_kids('expr', 0, 1)],
+    'Yield': [fr_kids('expr', 0, 1)],
+    'NamedExpr': [fr_first('target', 1), fr_kids('expr', 1, 1)],
+    'Lambda': [fr_kids('nested', 0, 1), fr_field('defaults', 'default', 1), fr_field('kw_defaults', 'default', 1)],
+    'ExprStmt': [fr_kids('expr', 0, 0)],
+    'Assign': [fr_group('target:', 'target', 0), fr_group('value:', 'expr', 0)],
+    'AugAssign': [fr_group('target:', 'target', 0), fr_group('value:', 'expr', 0)],
+    'AnnAssign': [fr_group('target:', 'target', 0), fr_group('annotation:', 'type', 0), fr_group('value:', 'expr', 0)],
+    'Return': [fr_kids('expr', 0, 1)],
+    'If': [fr_group('branch(test):', 'branch', 0), fr_group('body:', 'body', 1), fr_group('orelse:', 'body', 1)],
+    'While': [fr_group('cond:', 'branch', 0), fr_group('body:', 'body', 1), fr_group('orelse:', 'body', 1)],
+    'For': [fr_group('target:', 'target', 0), fr_group('iter:', 'expr', 0), fr_group('body:', 'body', 1), fr_group('orelse:', 'body', 1)],
+    'FunctionDef': [fr_field('func_name', 'name', 1), fr_group('decorator:', 'decorator', 0),
+                    fr_field('defaults', 'default', 0), fr_field('kw_defaults', 'default', 0),
+                    fr_group('returns:', 'expr', 0), fr_field('args_ann', 'type', 0),
+                    fr_group('body:', 'nested', 1)],
+    'ClassDef': [fr_field('class_name', 'name', 1), fr_kids('base', 0, 1),
+                 fr_field('dec_exprs', 'decorator', 1), fr_field('kw_defaults', 'base', 1),
+                 fr_group('body:', 'class_body', 1)],
+    'Try': [fr_group('body:', 'body', 1), fr_prefix('except ', 'except', 1),
+            fr_group('finally:', 'body', 1), fr_field('elsebody', 'body', 1),
+            fr_field('exc_types', 'handler', 1)],
+    'With': [fr_kids('expr', 0, 1), fr_group('', 'body', 1), fr_field('labels', 'name', 1)],
+    'Raise': [fr_kids('expr', 0, 1)],
+    'Assert': [fr_kids('expr', 0, 1), fr_group('msg:', 'lazy', 1)],
+    'Delete': [fr_kids('target', 0, 1)],
+    'Match': [fr_first('expr', 1), fr_kids('branch', 1, 1),
+              fr_field('patterns', 'pattern', 1), fr_all_groups('body', 1)],
+    'Import': [fr_field('imp_names', 'import', 1)],
+    'ImportFrom': [fr_field('imp_names', 'import', 1)],
+    'CImport': [fr_field('imp_names', 'import', 1)],
+    'Global': [fr_field('imp_names', 'import', 1)],
+    'Nonlocal': [fr_field('imp_names', 'import', 1)],
+}
+
+def node_roles(c: str) -> list[FieldRole]:
+    if c in NODE_ROLES:
+        return NODE_ROLES[c]
+    return EMPTY_ROLES
+
+def role_matches(f: FieldRole, label: str) -> bool:
+    if f.prefix == 1:
+        return label.startswith(f.label)
+    return label == f.label
+
+def group_role(c: str, label: str) -> str:
+    for f in node_roles(c):
+        if f.kind == 'group' or f.kind == 'groups':
+            if f.kind == 'groups' or role_matches(f, label):
+                return f.role
+    return ''
+
+def role_nodes(n: Node, f: FieldRole) -> list[Node]:
+    # Borrow complete fields; only split ranges and repeated groups need a list.
+    if f.kind == 'kids':
+        if f.start == 0 and f.stop < 0:
+            return n.kids
+        return n.kids[f.start:role_end(n, f)]
+    if f.kind == 'defaults':
+        return n.defaults
+    if f.kind == 'kw_defaults':
+        return n.kw_defaults
+    if f.kind == 'dec_exprs':
+        return n.dec_exprs
+    if f.kind == 'elsebody':
+        return n.elsebody
+    if f.kind == 'exc_types':
+        return n.exc_types
+    out: list[Node] = []
+    if f.kind == 'args_ann':
+        for a in n.args_info:
+            out.append(a.ann)
+    elif f.kind == 'group' or f.kind == 'groups':
+        for g in n.groups:
+            if f.kind == 'groups' or role_matches(f, g.label):
+                for k in g.kids:
+                    out.append(k)
+    return out
+
+def role_group_kids(n: Node, c: str, role: str) -> list[Node]:
+    for f in node_roles(c):
+        if f.role == role and f.kind == 'group':
+            return role_nodes(n, f)
+    return []
+
+def field_has_lambda(n: Node, f: FieldRole) -> bool:
+    for k in role_nodes(n, f):
+        if has_lambda(k):
             return True
-        return expr_binds(e.kids[1], n)
-    if c == 'Call':
-        for g in e.groups:
-            for x in g.kids:
-                if expr_binds(x, n):
-                    return True
-        return False
-    if c == 'BinOp':
-        return expr_binds(e.kids[0], n) or expr_binds(e.kids[1], n)
-    if c == 'UnaryOp':
-        return expr_binds(e.kids[0], n)
-    if c in ('BoolOp', 'Compare'):
-        for x in e.kids:
-            if expr_binds(x, n):
-                return True
-        return False
-    if c == 'Subscript':
-        return expr_binds(e.kids[0], n) or expr_binds(e.kids[1], n)
-    if c == 'Attribute':
-        return expr_binds(e.kids[0], n)
-    if c == 'IfExp':
-        for g in e.groups:
-            for x in g.kids:
-                if expr_binds(x, n):
-                    return True
-        return False
-    if c == 'Lambda':
-        return expr_binds(e.kids[0], n)
-    if c == 'Starred':
-        return expr_binds(e.kids[0], n)
     return False
+
+def collect_role_binds(n: Node, f: FieldRole, out: dict[str, int]) -> None:
+    role: str = f.role
+    if role == 'name':
+        if f.kind == 'func_name':
+            out[func_name(n)] = 1
+        elif f.kind == 'class_name':
+            out[class_name(n)] = 1
+        elif f.kind == 'labels':
+            for nm in n.labels:
+                out[nm] = 1
+        return
+    if role == 'import':
+        for x in n.imp_names:
+            out[x] = 1
+        return
+    if role == 'pattern':
+        for p in n.patterns:
+            pattern_binds(p, out)
+        return
+    if role == 'nested' or role == 'class_body':
+        return
+    if role == 'body' or role == 'except':
+        if f.kind == 'group':
+            for g in n.groups:
+                if role_matches(f, g.label):
+                    if role == 'except':
+                        hname: str = g.label[7:]
+                        if hname.endswith(':'):
+                            hname = hname[:len(hname) - 1]
+                        if hname != '':
+                            out[hname] = 1
+                    collect_stmts_binds(g.kids, out)
+        elif f.kind == 'groups':
+            for g in n.groups:
+                collect_stmts_binds(g.kids, out)
+        elif f.kind == 'elsebody':
+            collect_stmts_binds(n.elsebody, out)
+        return
+    for k in role_nodes(n, f):
+        if role == 'target':
+            target_names(k, out)
+        else:
+            collect_expr_binds(k, out)
+
+def collect_expr_binds(e: Node, out: dict[str, int]) -> None:
+    if len(e.kids) == 0 and len(e.groups) == 0:
+        return
+    c: str = node_class(e)
+    roles: list[FieldRole] = node_roles(c)
+    if len(roles) == 0:
+        for x in e.kids:
+            collect_expr_binds(x, out)
+        for g in e.groups:
+            for x in g.kids:
+                collect_expr_binds(x, out)
+        return
+    for f in roles:
+        collect_role_binds(e, f, out)
+
+def expr_binds(e: Node, n: str) -> bool:
+    out: dict[str, int] = {}
+    collect_expr_binds(e, out)
+    return n in out
+
+def pattern_binds(p: str, out: dict[str, int]) -> None:
+    # Match captures are stored as raw pattern token text; record every identifier conservatively.
+    word: str = ''
+    for ch in p:
+        if (ch >= 'a' and ch <= 'z') or (ch >= 'A' and ch <= 'Z') or (ch >= '0' and ch <= '9') or ch == '_':
+            word += ch
+        else:
+            if len(word) > 0:
+                out[word] = 1
+                word = ''
+    if len(word) > 0:
+        out[word] = 1
+
+def collect_stmt_binds(s: Node, out: dict[str, int]) -> None:
+    c: str = node_class(s)
+    roles: list[FieldRole] = node_roles(c)
+    if len(roles) == 0:
+        for k in s.kids:
+            collect_expr_binds(k, out)
+        return
+    for f in roles:
+        collect_role_binds(s, f, out)
+
+def collect_stmts_binds(body: list[Node], out: dict[str, int]) -> None:
+    for s in body:
+        collect_stmt_binds(s, out)
 
 def body_binds(body: list[Node], n: str) -> bool:
-    for s in body:
-        if stmt_binds(s, n):
-            return True
-    return False
+    out: dict[str, int] = {}
+    collect_stmts_binds(body, out)
+    return n in out
 
-def stmt_binds(s: Node, n: str) -> bool:
-    c: str = node_class(s)
-    if c == 'Assign':
-        for g in s.groups:
-            if g.label == 'target:':
-                for t in g.kids:
-                    if target_binds(t, n):
-                        return True
-        for g in s.groups:
-            if g.label == 'value:':
-                for v in g.kids:
-                    if expr_binds(v, n):
-                        return True
-        return False
-    if c == 'AnnAssign':
-        return target_binds(first_kid(s, 'target:'), n)
-    if c == 'AugAssign':
-        return target_binds(first_kid(s, 'target:'), n)
-    if c == 'For':
-        if target_binds(first_kid(s, 'target:'), n):
-            return True
-        return body_binds(body_kids(s), n) or body_binds(group_kids(s, 'orelse:'), n)
-    if c == 'While':
-        if expr_binds(first_kid(s, 'cond:'), n):
-            return True
-        return body_binds(body_kids(s), n) or body_binds(group_kids(s, 'orelse:'), n)
-    if c == 'If':
-        for g in s.groups:
-            if g.label == 'body:' or g.label == 'orelse:':
-                if body_binds(g.kids, n):
-                    return True
-        return False
-    if c == 'With':
-        if body_binds(group_kids(s, ''), n):
-            return True
-        return False
-    if c == 'Try':
-        if body_binds(body_kids(s), n):
-            return True
-        for g in s.groups:
-            if g.label.startswith('except '):
-                hname: str = g.label[7:]
-                if hname.endswith(':'):
-                    hname = hname[:len(hname) - 1]
-                if hname == n:
-                    return True
-                if body_binds(g.kids, n):
-                    return True
-            elif g.label == 'finally:':
-                if body_binds(g.kids, n):
-                    return True
-        return False
-    if c == 'FunctionDef':
-        if func_name(s) == n:
-            return True
-        if args_bind(s.args_info, n):
-            return True
-        return body_binds(body_kids(s), n)
-    if c == 'ClassDef':
-        if class_name(s) == n:
-            return True
-        return body_binds(body_kids(s), n)
-    if c in ('Import', 'ImportFrom', 'Global', 'Nonlocal'):
-        for x in s.imp_names:
-            if x == n:
-                return True
-        return False
-    if c == 'Match':
-        if len(s.kids) > 0 and expr_binds(s.kids[0], n):
-            return True
-        for g in s.groups:
-            if body_binds(g.kids, n):
-                return True
-        return False
-    if c == 'Delete':
-        for t in s.kids:
-            if target_binds(t, n):
-                return True
-        return False
-    if c == 'ExprStmt':
-        if len(s.kids) == 0:
-            return False
-        return expr_binds(s.kids[0], n)
-    if c == 'Return':
-        if len(s.kids) == 0:
-            return False
-        return expr_binds(s.kids[0], n)
-    return False
+def collect_scope_binds(body: list[Node], args_info: list[ArgRec], out: dict[str, int]) -> None:
+    for a in args_info:
+        out[a.name] = 1
+    collect_stmts_binds(body, out)
+
+def scope_binds(body: list[Node], args_info: list[ArgRec], n: str) -> bool:
+    out: dict[str, int] = {}
+    collect_scope_binds(body, args_info, out)
+    return n in out
 
 class RangeInfo:
     ok: bool
@@ -651,454 +815,3 @@ class RangeInfo:
         self.step_val = 1
         self.step_expr = empty_node()
         self.dyn_step = False
-
-# Canonical lowering (dc=0) @dataclass subset (lowering accepts bare @dataclass + literal defaults):
-# - @dataclass(frozen=True) -> bare @dataclass (frozen is not statically enforced)
-# - constant defaults (unary/binary/shift/pow) -> exact Constant literals
-# - field(default=X) -> class initializer X; field() -> no initializer
-# - field(default_factory=f) -> drop initializer and synthesize __init__ using a module sentinel
-#   so explicit None is still treated as None
-# - asdict(x)/dataclasses.asdict(x) -> vars(x), then drop unused dataclasses imports
-DC0_MOD_ALIASES: list[str] = []
-DC0_FROM_ASDICT: list[str] = []
-DC0_FROM_FIELD: list[str] = []
-
-class Dc0Field:
-    # Local DcFieldRec record so this segment stays independent of desugar_class.py
-    # (module export contract requires parameter types to be visible in this segment).
-    name: str
-    stmt: Node
-    ann: Node
-    val: Node
-    has_val: int
-    kind: str
-    factory: str
-    def __init__(self) -> None:
-        self.name = ''
-        self.stmt = Node()
-        self.ann = Node()
-        self.val = Node()
-        self.has_val = 0
-        self.kind = ''
-        self.factory = ''
-
-def dc0_has_str(xs: list[str], s: str) -> int:
-    for item in xs:
-        if item == s:
-            return 1
-    return 0
-
-def dc0_call(func: Node, args: list[Node]) -> Node:
-    # Use kind=CALL for synthesized vars()/factory/sentinel calls; lowering allows
-    # kind=LABELED only for genexp/builtin lowering forms.
-    n: Node = new_node('CALL', 'Call')
-    add_group(n, 'func:', [func])
-    if args:
-        add_group(n, 'args:', args)
-    return n
-
-def dc0_factory_value(factory: str) -> Node:
-    if factory == 'list':
-        return mk_seq('List', [])
-    if factory == 'dict':
-        return mk_labeled('Dict')
-    if factory == 'set':
-        return dc0_call(mk_name('set'), [])
-    if factory == 'str':
-        return dc_str_const('')
-    if factory == 'bytes':
-        return leaf('Constant(b' + quote_bytes('') + ')')
-    return dc0_call(mk_name(factory), [])
-
-def dc0_reset_lists() -> None:
-    DC0_MOD_ALIASES.clear()
-    DC0_FROM_ASDICT.clear()
-    DC0_FROM_FIELD.clear()
-
-def dc0_import_aliases(head: str) -> None:
-    # head = "Import dataclasses[ as alias][...]"; record only local dataclasses bindings.
-    toks: list[str] = head.split(' ')
-    i: int = 1
-    while i < len(toks):
-        nm: str = toks[i]
-        i += 1
-        if i < len(toks) and toks[i] == 'as':
-            al: str = toks[i + 1]
-            i += 2
-            if nm == 'dataclasses' and dc0_has_str(DC0_MOD_ALIASES, al) == 0:
-                DC0_MOD_ALIASES.append(al)
-        elif nm == 'dataclasses' and dc0_has_str(DC0_MOD_ALIASES, nm) == 0:
-            DC0_MOD_ALIASES.append(nm)
-
-def dc0_collect_imports(m: Node) -> None:
-    dc0_reset_lists()
-    for st in m.kids:
-        if st.kind != 'LEAF':
-            continue
-        h: str = st.head
-        if h == 'ImportFrom(dataclasses)':
-            i: int = 0
-            while i < len(st.labels):
-                lb: str = st.labels[i]
-                if lb == 'asdict':
-                    DC0_FROM_ASDICT.append(lb)
-                elif lb == 'field':
-                    DC0_FROM_FIELD.append(lb)
-                i += 1
-        elif h.startswith('Import '):
-            dc0_import_aliases(h)
-
-def dc0_scan_names(n: Node, out: list[str]) -> None:
-    # Collect bare Name references (import labels/imp_names do not count).
-    if n.kind == 'LEAF':
-        # Only these two imports can be elided below. Do not build a
-        # quadratic unique-name list for every identifier in the module.
-        if n.head == "Name(field)" or n.head == "Name(asdict)":
-            nm: str = desugar_name_of(n)
-            if dc0_has_str(out, nm) == 0:
-                out.append(nm)
-        return
-    for k in n.kids:
-        dc0_scan_names(k, out)
-    for g in n.groups:
-        for k2 in g.kids:
-            dc0_scan_names(k2, out)
-    for d in n.dec_exprs:
-        dc0_scan_names(d, out)
-
-def dc0_attr_base_used(n: Node, alias: str) -> int:
-    if n.kind == 'BIN' and attr_of(n) != '':
-        b: Node = n.kids[0]
-        if b.kind == 'LEAF' and desugar_name_of(b) == alias:
-            return 1
-    for k in n.kids:
-        if dc0_attr_base_used(k, alias) == 1:
-            return 1
-    for g in n.groups:
-        for k2 in g.kids:
-            if dc0_attr_base_used(k2, alias) == 1:
-                return 1
-    for d in n.dec_exprs:
-        if dc0_attr_base_used(d, alias) == 1:
-            return 1
-    return 0
-
-def dc0_shadowed(m: Node, nm: str) -> int:
-    # Skip rewriting if the name is also bound by a non-import statement.
-    body: list[Node] = []
-    for st in m.kids:
-        c: str = node_class(st)
-        if c in ('Import', 'ImportFrom'):
-            continue
-        body.append(st)
-    if body_binds(body, nm):
-        return 1
-    return 0
-
-def dc0_attr_ok(f: Node) -> int:
-    # Match bare asdict or <dataclasses_alias>.asdict.
-    if f.kind == 'LEAF':
-        return dc0_has_str(DC0_FROM_ASDICT, desugar_name_of(f))
-    if f.kind == 'BIN' and attr_of(f) == 'asdict':
-        b: Node = f.kids[0]
-        if b.kind == 'LEAF' and dc0_has_str(DC0_MOD_ALIASES, desugar_name_of(b)) == 1:
-            return 1
-    return 0
-
-def dc0_rewrite_calls(n: Node) -> None:
-    if node_class(n) == 'Call' and dc0_attr_ok(first_kid(n, 'func:')) == 1:
-        args: list[Node] = group_kids(n, 'args:')
-        ln: int = n.line
-        if len(args) != 1 or len(n.groups) != 2:
-            return
-        nv: Node = dc0_call(mk_name('__pyadamas$asdict'), args)
-        copy_node(n, nv)
-        n.line = ln
-        return
-    for k in n.kids:
-        dc0_rewrite_calls(k)
-    for g in n.groups:
-        for k2 in g.kids:
-            dc0_rewrite_calls(k2)
-    for d in n.dec_exprs:
-        dc0_rewrite_calls(d)
-
-def dc0_dec_head(d: Node) -> Node:
-    h: Node = d
-    if d.kind == 'CALL':
-        h = first_kid(d, 'func:')
-    if h.kind == 'LEAF' and desugar_name_of(h) == 'dataclass':
-        return h
-    if h.kind == 'BIN' and attr_of(h) == 'dataclass':
-        b: Node = h.kids[0]
-        if b.kind == 'LEAF' and dc0_has_str(DC0_MOD_ALIASES, desugar_name_of(b)) == 1:
-            return h
-    return Node()
-
-def dc0_dec_call_ok(d: Node) -> int:
-    # Accept only zero positional args and the frozen keyword arg.
-    for g in d.groups:
-        if g.label == 'args:' and len(g.kids) > 0:
-            return 0
-        if g.label.startswith('keyword '):
-            kn: str = g.label[8:len(g.label) - 1]
-            if kn != 'frozen':
-                return 0
-    return 1
-
-def dc0_fold_const(v: Node) -> Node:
-    if v.kind == 'LEAF' and v.head[0:9] == 'Constant(':
-        return dc_clone(v)
-    fs: FoldState = FoldState()
-    rv: FoldVal = fold_int_const(v, fs)
-    if rv.st == 1:
-        return leaf('Constant(' + str(rv.val) + ')')
-    if rv.st == 2 and fs.dec != '':
-        return leaf('Constant(big ' + fs.dec + ')')
-    return Node()
-
-def dc0_module_needs(m: Node) -> int:
-    for st in m.kids:
-        if st.kind != 'CLASSDEF':
-            continue
-        if len(st.dec_exprs) != 1:
-            continue
-        dn: Node = st.dec_exprs[0]
-        if dc0_dec_head(dn).kind == '':
-            continue
-        if dn.kind == 'CALL':
-            return 1
-        for b in body_kids(st):
-            if b.kind == 'LABELED' and b.head == 'AnnAssign' and desugar_has_group(b, 'value:'):
-                return 1
-    return 0
-
-def dc0_ann_base(ann: Node) -> str:
-    if ann.kind == 'LEAF':
-        return desugar_name_of(ann)
-    if ann.kind == 'BIN' and ann.head[0:9] == 'Subscript':
-        b: Node = ann.kids[0]
-        if b.kind == 'LEAF':
-            return desugar_name_of(b)
-    return ''
-
-def dc0_fstr(value: Node) -> Node:
-    fv: Node = new_node('FMT', 'FormattedValue(conv=-1)')
-    one_group(fv, 'value:', value)
-    js: Node = new_node('SEQ', 'JoinedStr')
-    js.kids = [fv]
-    return js
-
-def dc0_repr_node(cname: str, recs: list[Dc0Field], line: int) -> Node:
-    # Lowering repr synthesis does not handle set/frozenset (only list/dict/bytes);
-    # route sets through pa_repr_set since set str and repr are identical.
-    fn: Node = new_node('FUNCDEF', 'FunctionDef(__repr__)')
-    fn.line = line
-    sa: ArgRec = ArgRec()
-    sa.name = 'self'
-    sa.kind = 'arg'
-    fn.args_info.append(sa)
-    fn.pannot.append(empty_node())
-    fn.params = format_params(fn.args_info)
-    one_group(fn, 'returns:', mk_name('str'))
-    acc: Node = dc_str_const(cname + '(')
-    first: bool = True
-    for rec in recs:
-        if not first:
-            acc = mk_bin('BinOp(+)', [acc, dc_str_const(', ')])
-        first = False
-        acc = mk_bin('BinOp(+)', [acc, dc_str_const(rec.name + '=')])
-        av: Node = dc_attr(mk_name('self'), rec.name)
-        ab: str = dc0_ann_base(rec.ann)
-        if ab == 'set':
-            acc = mk_bin('BinOp(+)', [acc, dc0_fstr(av)])
-        else:
-            acc = mk_bin('BinOp(+)', [acc, dc0_call(mk_name('repr'), [av])])
-    acc = mk_bin('BinOp(+)', [acc, dc_str_const(')')])
-    add_group(fn, 'body:', [dc_return(acc)])
-    return fn
-
-def dc0_expand_class(st: Node, field_ok: int) -> None:
-    if len(st.kids) > 0:
-        return
-    if len(st.dec_exprs) != 1:
-        return
-    dn: Node = st.dec_exprs[0]
-    head: Node = dc0_dec_head(dn)
-    if head.kind == '':
-        return
-    if dn.kind == 'CALL' and dc0_dec_call_ok(dn) == 0:
-        return
-    body: list[Node] = body_kids(st)
-    recs: list[Dc0Field] = []
-    has_init: bool = False
-    has_repr: bool = False
-    has_set: bool = False
-    seen_def: bool = False
-    for b in body:
-        if b.kind == 'FUNCDEF':
-            if func_name(b) == '__init__':
-                has_init = True
-            elif func_name(b) == '__repr__':
-                has_repr = True
-            continue
-        if b.kind != 'LABELED' or b.head != 'AnnAssign':
-            continue
-        tgt: Node = first_kid(b, 'target:')
-        if tgt.kind != 'LEAF' or not tgt.head.startswith('Name('):
-            continue
-        rec: Dc0Field = Dc0Field()
-        rec.name = desugar_name_of(tgt)
-        rec.stmt = b
-        rec.ann = first_kid(b, 'annotation:')
-        rec.val = first_kid(b, 'value:')
-        ab0: str = dc0_ann_base(rec.ann)
-        if ab0 == 'set':
-            has_set = True
-        if desugar_has_group(b, 'value:'):
-            rec.has_val = 1
-        if rec.has_val == 1:
-            v: Node = rec.val
-            if dc_callee_name(v) == 'field':
-                if field_ok == 0:
-                    return
-                dv: Node = dc_kw_value(v, 'default')
-                fv: Node = dc_kw_value(v, 'default_factory')
-                if not is_empty(fv) and is_empty(dv):
-                    if fv.kind == 'LEAF' and fv.head.startswith('Name('):
-                        rec.kind = 'factory'
-                        rec.factory = desugar_name_of(fv)
-                    else:
-                        return
-                elif not is_empty(dv) and is_empty(fv):
-                    f2: Node = dc0_fold_const(dv)
-                    if is_empty(f2):
-                        return
-                    rec.kind = 'lit'
-                    rec.val = f2
-                elif is_empty(dv) and is_empty(fv):
-                    rec.kind = 'nodefault'
-                else:
-                    return
-            else:
-                f3: Node = dc0_fold_const(v)
-                if is_empty(f3):
-                    return
-                rec.kind = 'lit'
-                rec.val = f3
-        if rec.kind == 'factory' or rec.kind == 'lit':
-            seen_def = True
-        elif seen_def:
-            return
-        recs.append(rec)
-    need_factory: bool = False
-    for rec in recs:
-        if rec.kind == 'factory':
-            need_factory = True
-    if need_factory and has_init:
-        return
-    if dn.kind == 'CALL' or head.kind == 'BIN':
-        hm: Node = head
-        if head.kind == 'BIN':
-            hm = mk_name('dataclass')
-        st.dec_exprs = [hm]
-        st.decorators = st.dec_exprs
-    for rec2 in recs:
-        if rec2.kind == 'lit':
-            dc_set_value(rec2.stmt, dc_clone(rec2.val))
-        elif rec2.kind == 'nodefault' or rec2.kind == 'factory':
-            dc_clear_value(rec2.stmt)
-    if not need_factory:
-        if has_set and not has_repr:
-            body.append(dc0_repr_node(class_name(st), recs, st.line))
-        return
-    fn: Node = new_node('FUNCDEF', 'FunctionDef(__init__)')
-    fn.line = st.line
-    sa: ArgRec = ArgRec()
-    sa.name = 'self'
-    sa.kind = 'arg'
-    fn.args_info.append(sa)
-    fn.pannot.append(empty_node())
-    for rec3 in recs:
-        a: ArgRec = ArgRec()
-        a.name = rec3.name
-        a.kind = 'arg'
-        a.ann = dc_clone(rec3.ann)
-        fn.args_info.append(a)
-        fn.pannot.append(dc_clone(rec3.ann))
-        if rec3.kind == 'factory':
-            fn.defaults.append(leaf('Constant(None)'))
-        elif rec3.kind == 'lit':
-            fn.defaults.append(dc_clone(rec3.val))
-    fn.params = format_params(fn.args_info)
-    one_group(fn, 'returns:', leaf('Constant(None)'))
-    stmts: list[Node] = []
-    for rec4 in recs:
-        if rec4.kind == 'factory':
-            cond: Node = dc_compare(mk_name(rec4.name), 'is', leaf('Constant(None)'))
-            as1: Node = mk_assign(dc_attr(mk_name('self'), rec4.name), dc0_factory_value(rec4.factory))
-            as2: Node = mk_assign(dc_attr(mk_name('self'), rec4.name), mk_name(rec4.name))
-            stmts.append(dc_ifstmt(cond, [as1], [as2]))
-        else:
-            stmts.append(mk_assign(dc_attr(mk_name('self'), rec4.name), mk_name(rec4.name)))
-    add_group(fn, 'body:', stmts)
-    body.append(fn)
-    if has_set and not has_repr:
-        body.append(dc0_repr_node(class_name(st), recs, st.line))
-
-def dc0_prepare(m: Node) -> None:
-    """Expand dataclass definitions and rewrite ``asdict`` calls in AST module ``m``.
-
-    Mutates ``m`` in place when dataclass markers are present and unshadowed.
-    Does not lower IR or touch RC.
-    """
-    dc0_collect_imports(m)
-    if len(DC0_FROM_ASDICT) == 0 and len(DC0_MOD_ALIASES) == 0 and dc0_module_needs(m) == 0:
-        return
-    asdict_ok: bool = True
-    if len(DC0_FROM_ASDICT) > 0 and dc0_shadowed(m, 'asdict') == 1:
-        asdict_ok = False
-    field_ok: int = 1
-    if dc0_shadowed(m, 'field') == 1:
-        field_ok = 0
-    if asdict_ok and (len(DC0_FROM_ASDICT) > 0 or len(DC0_MOD_ALIASES) > 0):
-        dc0_rewrite_calls(m)
-    for st in m.kids:
-        if st.kind == 'CLASSDEF':
-            dc0_expand_class(st, field_ok)
-    used: list[str] = []
-    dc0_scan_names(m, used)
-    out: list[Node] = []
-    for st in m.kids:
-        if st.kind != 'LEAF':
-            out.append(st)
-            continue
-        h: str = st.head
-        if h == 'ImportFrom(dataclasses)':
-            nl: list[str] = []
-            changed: bool = False
-            for lb in st.labels:
-                if lb == 'asdict' and dc0_has_str(used, 'asdict') == 0:
-                    changed = True
-                    continue
-                if lb == 'field' and dc0_has_str(used, 'field') == 0:
-                    changed = True
-                    continue
-                nl.append(lb)
-            if changed:
-                if not nl:
-                    continue
-                st.labels = nl
-                st.imp_names = nl
-            out.append(st)
-            continue
-        if h == 'Import dataclasses' or h.startswith('Import dataclasses as '):
-            al: str = 'dataclasses'
-            if len(st.imp_names) > 0:
-                al = st.imp_names[0]
-            if dc0_attr_base_used(m, al) == 0:
-                continue
-            out.append(st)
-            continue
-        out.append(st)
-    m.kids = out

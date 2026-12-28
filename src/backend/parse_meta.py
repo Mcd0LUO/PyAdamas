@@ -18,6 +18,7 @@ CLASS_TYPE_NAMES: list[str] = NAT_IR_TYS
 class TargetTypes:
     def __init__(self) -> None:
         self.tagged: int = 0
+        self.boxed_optionals: bool = True
         self.local: list[str] = []
         self.imported: list[str] = []
         self.aliases: list[str] = []
@@ -66,17 +67,15 @@ def bind_output_plan(plan: OutputPlan, identity: ModuleIdentity, opt2: int, link
 
 
 def bind_output_plan_target(plan: OutputPlan, target: str) -> None:
-    norm: str = normalize_target_name(target)
-    if norm == "":
-        norm = TARGET_SYSV.name
-    plan.target = norm
-    plan.abi = target_abi_for(norm)
+    spec: TargetSpec = target_spec(target)
+    plan.target = spec.name
+    plan.abi = spec.abi
     # Environment settings are fixed at binding, not on first use in a process.
     if plan.opt2 == 1:
         plan.linear_ra = 1 if os.getenv("PYADAMAS_NO_RA") == None else 0
         plan.caller_ra = 1 if os.getenv("PYADAMAS_RA_CALLER") == "1" else 0
         plan.slot_alias = 0 if os.getenv("PYADAMAS_RA_SLOTALIAS") == "0" else plan.linear_ra
-    pgo_configure(plan, norm)
+    pgo_configure(plan, spec.name)
 
 
 def target_has_class(types: TargetTypes, name: str) -> bool:
@@ -98,6 +97,8 @@ MAX_SLOT_REGS: int = 6
 ARG_REGS: list[str] = ["%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"]
 SYSV_FP_ARGS: int = 8
 BIG: int = 1 << 60
+# Negative sentinel outside ordinary constants; cdef_known distinguishes valid values.
+CDEF_UNKNOWN: int = -(1 << 62)
 # 32-bit word mask for liveness bitsets (avoids 1<<63 overflow).
 FULL32: int = 0xFFFFFFFF
 # Cached %fs TLS symbol text constants.
@@ -194,6 +195,7 @@ class Func:
         self.def_block: list[int] = []
         # Unique const.int definition value (for wide power-of-two div_const).
         self.cdef_val: list[int] = []
+        self.cdef_known: list[int] = []
         self.first_use: list[int] = []
         self.last_use: list[int] = []
         self.live_lo: list[int] = []
@@ -353,16 +355,40 @@ class IndexMiss:
     origin: int
 
 
+class EmissionStep:
+    # Optional per-state trace. One step can consume several selected rows.
+    def __init__(self, fi: int, bi: int, pos: int, ins: Inst) -> None:
+        self.function: int = fi
+        self.block: int = bi
+        self.start: int = pos
+        self.stop: int = pos
+        self.line: int = ins.line
+        self.origin: int = ins.origin
+        self.calls: list[str] = []
+        self.spill_masks: list[int] = []
+        self.jumps: list[str] = []
+        self.fallthrough: int = -1
+
+
 class EmitState:
     def __init__(self, nv: int) -> None:
         self.abi: TargetABI = ABI_SYSV
         self.out: list[str] = []
+        self.trace_steps: bool = False
+        self.in_step: bool = False
+        self.steps: list[EmissionStep] = []
+        # Installed for the duration of a block with promoted FP slots.
+        self.fp_owner: list[Func] = []
+        self.rax_store_end: int = -1
+        self.rax_store_dst: str = ""
+        self.comment_end: int = -1
         self.cur_block: int = -1
         # True if module maintains the live heap index (!disable_unknown_index).
         self.span_needs_index: int = 0
         self.unknown_index_on: int = 0
         self.relocate: int = 0
         self.parallel_eh: list[str] = []
+        self.canonical_serialization: bool = False
         self.lc: list[int] = [0]
         self.dbgseq: list[int] = [0]
         # Per-function EH protection-region labels and LSDA plans.
@@ -422,6 +448,7 @@ def new_state(nv: int) -> EmitState:
 def new_state_for_plan(nv: int, plan: OutputPlan) -> EmitState:
     st: EmitState = EmitState(nv)
     st.abi = plan.abi
+    st.canonical_serialization = plan.policy.canonical_serialization
     return st
 
 

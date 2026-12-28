@@ -234,7 +234,7 @@ def gen_dict_pairs_call(m: IrMod, f: IrFn, env: Env, n: Node,
     if ktd2 == "" or vtd2 == "":
         unsup("dict() pair element type")
     if ty_is_cls(m.imports, ktd2) or pymodcls_is_ty(m.imports, ktd2):
-        unsup("dict() from pairs with class key (__hash__ 槽未建模)")
+        unsup("dict() from pairs with class key (__hash__ slot not modeled)")
     sed: list[str] = [""]
     xsd: int = seq_as_list_lower(m, f, env, argsd[0], sed)
     kkd2: int = 9 if ktd2 == "big" else key_kind_of(ktd2)

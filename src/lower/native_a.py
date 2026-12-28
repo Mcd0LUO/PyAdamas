@@ -26,13 +26,13 @@ def dq_meth_ret(attr: str) -> str:
     return ""
 def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
     if call_has_keywords(n) == 1:
-        unsup("deque." + attr + "() 关键字实参未建模")
+        unsup("deque." + attr + "() keyword arguments not modeled")
     args: list[Node] = maybe_grp(n, "args:")
     et: str = dq_elem_ty("collections.deque")
     ko: int = own_kind_of(m.imports, et)
     if attr in ("append", "appendleft"):
         if len(args) != 1:
-            unsup("deque." + attr + " 实参数")
+            unsup("deque." + attr + " argument count")
         recv: int = gen_expr(m, f, env, fn0.kids[0])
         v: int = gen_expr(m, f, env, args[0])
         dq_retain(m, f, v)
@@ -43,7 +43,7 @@ def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> i
         return e_const_none(m, f)
     if attr in ("pop", "popleft"):
         if args:
-            unsup("deque." + attr + " 实参数")
+            unsup("deque." + attr + " argument count")
         recv2: int = gen_expr(m, f, env, fn0.kids[0])
         sym2: str = "pa_deque_pop"
         if attr == "popleft":
@@ -53,14 +53,14 @@ def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> i
         return v2
     if attr == "rotate":
         if len(args) != 1:
-            unsup("deque.rotate 实参数")
+            unsup("deque.rotate argument count")
         recv3: int = gen_expr(m, f, env, fn0.kids[0])
         dv: int = dq_arg_int(m, f, env, args[0])
         e_call_rt_void(m, f, "pa_deque_rotate", [recv3, dv])
         return e_const_none(m, f)
     if attr in ("clear", "reverse"):
         if args:
-            unsup("deque." + attr + " 实参数")
+            unsup("deque." + attr + " argument count")
         recv4: int = gen_expr(m, f, env, fn0.kids[0])
         sym4: str = "pa_deque_clear"
         if attr == "reverse":
@@ -69,7 +69,7 @@ def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> i
         return e_const_none(m, f)
     if attr in ("extend", "extendleft"):
         if len(args) != 1:
-            unsup("deque." + attr + " 实参数")
+            unsup("deque." + attr + " argument count")
         recv5: int = gen_expr(m, f, env, fn0.kids[0])
         xs: int = gen_expr(m, f, env, args[0])
         sym5: str = "pa_deque_extend"
@@ -79,7 +79,7 @@ def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> i
         return e_const_none(m, f)
     if attr == "insert":
         if len(args) != 2:
-            unsup("deque.insert 实参数")
+            unsup("deque.insert argument count")
         recv6: int = gen_expr(m, f, env, fn0.kids[0])
         iv: int = dq_arg_int(m, f, env, args[0])
         vv: int = gen_expr(m, f, env, args[1])
@@ -88,7 +88,7 @@ def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> i
         return e_const_none(m, f)
     if attr in ("remove", "count", "index"):
         if len(args) != 1:
-            unsup("deque." + attr + " 实参数")
+            unsup("deque." + attr + " argument count")
         recv7: int = gen_expr(m, f, env, fn0.kids[0])
         xv: int = gen_expr(m, f, env, args[0])
         kv: int = e_const_int(m, f, key_kind_of("unknown"))  # arg 3 = key_kind(et)
@@ -105,12 +105,12 @@ def dq_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> i
         return v7
     if attr == "copy":
         if args:
-            unsup("deque.copy 实参数")
+            unsup("deque.copy argument count")
         recv8: int = gen_expr(m, f, env, fn0.kids[0])
         v8: int = e_call_rt(m, f, "pa_deque_copy", "collections.deque", [recv8])
         rc_temp_push_borrowed(m, f, v8)
         return v8
-    unsup("原生模块类 collections.deque 没有方法 " + attr)
+    unsup("native module class collections.deque has no method " + attr)
     return -1
 def seq_len_gen(m: IrMod, f: IrFn, env: Env, an: Node, ty: str) -> int:
     v: int = gen_expr(m, f, env, an)
@@ -206,10 +206,11 @@ def re_mod_args(n: Node, mod: str, member: str) -> list[Node]:
         return args
     # One trailing bound in its declaration position. Do not mutate the AST.
     key: str = ""
-    if mod == "re" and natcls_kw_count(n) == 1:
-        if (member in ("sub", "subn")) and len(args) == 3:
+    if mod in ("re", "re.Pattern") and natcls_kw_count(n) == 1:
+        base: int = 3 if mod == "re" else 2
+        if member in ("sub", "subn") and len(args) == base:
             key = "keyword count:"
-        elif member == "split" and len(args) == 2:
+        elif member == "split" and len(args) == base - 1:
             key = "keyword maxsplit:"
     if key != "":
         for g in n.groups:

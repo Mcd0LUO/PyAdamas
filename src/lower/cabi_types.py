@@ -69,13 +69,13 @@ def cabi_kind(table: CDeclarations, n: Node) -> str:
     if n.head == "Name(uint64)":
         return "W"
     if n.head == "Name(ulong)":
-        return "u" if table.win64 == 1 else "W"
+        return "u" if table.long_bits == 32 else "W"
     if n.head == "Name(u64)":
         return "W"
     if n.head == "Name(int64)":
         return "i"
     if n.head == "Name(long)":
-        return "d" if table.win64 == 1 else "i"
+        return "d" if table.long_bits == 32 else "i"
     if n.head == "Name(float)":
         return "f"
     if n.head == "Name(str)":

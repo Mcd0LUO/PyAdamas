@@ -166,7 +166,7 @@ def struct_prescan(table: CDeclarations, body: list[Node]) -> None:
     struct_prescan_stmts(table, body)
 
 def c_type_size(options: LowerOptions, nm: str) -> int:
-    if nm == "int" or nm == "int64" or nm == "i64" or nm == "uint64" or nm == "u64" or nm == "float" or nm == "f64" or nm == "float64" or nm == "double" or nm == "ptr" or ((nm in ("long", "ulong")) and options.win64 == 0):
+    if nm == "int" or nm == "int64" or nm == "i64" or nm == "uint64" or nm == "u64" or nm == "float" or nm == "f64" or nm == "float64" or nm == "double" or nm == "ptr" or ((nm in ("long", "ulong")) and options.target.long_bits == 64):
         return 8
     if nm in ("int32", "i32", "uint32", "u32", "float32", "f32", "long", "ulong"):
         return 4
@@ -421,11 +421,10 @@ def fn_pnames_of(m: IrMod, fi: int) -> list[str]:
 
 
 def fn_find(m: IrMod, name: str) -> int:
-    return m.semantic.functions.lookup(m.fn_names, name)
+    return m.semantic.function_id(name)
 
 
 def fn_name_count(m: IrMod, name: str) -> int:
-    m.semantic.functions.extend(m.fn_names)
     return m.semantic.functions.counts.get(name, 0)
 
 

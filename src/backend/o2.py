@@ -339,27 +339,22 @@ def o2_analyze(m: Module, f: Func) -> None:
     # -O2 backend pre-analysis (no-op at -O0).
     if m.plan.opt2 == 0:
         return
-    gimm: list[int] = []
-    v: int = 0
-    while v < f.nv:
-        gimm.append(BIG)
-        v += 1
+    gimm: list[int] = [BIG] * f.nv
     hf: int = 0
     if f.idx >= 0 and f.idx < len(m.handler_flags):
         hf = m.handler_flags[f.idx]
     if m.plan.opt2 == 1 and f.is_gen == 0 and hf == 0:
-        for bb in f.blocks:
-            for ins in bb.insts:
-                if ins.op != "const.int":
-                    continue
-                if ins.dst < 0 or ins.dst >= f.nv:
-                    continue
-                if ins.ival < -2147483648 or ins.ival > 2147483647:
-                    continue
-                # Do not fold constants into unknown dst (would skip tag write).
-                if f.n_tag_words > 0 and m4_ty_of(f, ins.dst) == "unknown":
-                    continue
-                gimm[ins.dst] = ins.ival
+        # Immediate eligibility is a projection of the published integer facts.
+        for v in range(f.nv):
+            if f.cdef_known[v] != 1:
+                continue
+            value: int = f.cdef_val[v]
+            if value < -2147483648 or value > 2147483647:
+                continue
+            # Do not skip an unknown destination tag write.
+            if f.n_tag_words > 0 and m4_ty_of(f, v) == "unknown":
+                continue
+            gimm[v] = value
     f.gimm_val = gimm
     if m.plan.opt2 == 1:
         o2_assign_global_vregs(m, f)

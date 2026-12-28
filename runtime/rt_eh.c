@@ -35,8 +35,8 @@ typedef struct PaEhExc {
     PyAdamasList* args;              /* borrowed args list (RC) */
 } PaEhExc;
 
-_Static_assert(offsetof(PaEhExc, unwind) == 0, "展开对象必须与 _Unwind_Exception 同址");
-_Static_assert(_Alignof(PaEhExc) >= 16, "libgcc 要求展开对象 16 字节对齐");
+_Static_assert(offsetof(PaEhExc, unwind) == 0, "unwind object must be at the same address as _Unwind_Exception");
+_Static_assert(_Alignof(PaEhExc) >= 16, "libgcc requires 16-byte aligned unwind objects");
 
 /* Active unwind wrapper; must be TLS so concurrent M>1 unwinds do not
    clobber each other's state. */
@@ -97,7 +97,7 @@ int pa_eh_throw(PyAdamasException* e) {
     _Unwind_Reason_Code rc;
     PaEhExc* w;
 
-    if (!e) panic_c("pa_eh_throw: 空异常对象");
+    if (!e) panic_c("pa_eh_throw: null exception object");
 
     /* Drop any prior unfinished wrapper before allocating a new one. */
     if (pa_eh_current) pa_eh_done();
@@ -149,7 +149,7 @@ int pa_eh_throw(PyAdamasException* e) {
 PyAdamasException* pa_eh_landing(void* unwound) {
     PaEhExc* w = (PaEhExc*)unwound;
 
-    if (!w) panic_c("pa_eh_landing: 空展开对象指针");
+    if (!w) panic_c("pa_eh_landing: null unwind object pointer");
     /* Check exception_class before reading magic: foreign exceptions only
        guarantee the _Unwind_Exception header. */
     if (w->unwind.exception_class != PA_EH_EXC_CLASS) {
@@ -158,7 +158,7 @@ PyAdamasException* pa_eh_landing(void* unwound) {
 #endif
         return NULL;
     }
-    if (w->magic != PA_EH_WRAPPER_MAGIC) panic_c("pa_eh_landing: 包装魔数不对");
+    if (w->magic != PA_EH_WRAPPER_MAGIC) panic_c("pa_eh_landing: wrapper magic mismatch");
 
     /* Restore globals to match post-longjmp state. Leave current_exc and
        exc_save_top untouched because no generated code ran during unwind. */
@@ -183,7 +183,7 @@ void pa_eh_done(void) {
     PaEhExc* w = (PaEhExc*)pa_eh_current;
     if (!w) return;
     pa_eh_current = NULL;
-    if (w->magic != PA_EH_WRAPPER_MAGIC) panic_c("pa_eh_done: 包装魔数不对");
+    if (w->magic != PA_EH_WRAPPER_MAGIC) panic_c("pa_eh_done: wrapper magic mismatch");
 #ifdef PA_PERSONALITY_TRACE
     ++pa_dbg_eh_dones;
 #endif
@@ -215,7 +215,7 @@ void pa_frame_unwind_to_cfa(uintptr_t target_cfa) {
     int64_t released = 0;
 
     if (in_frame_release)
-        panic_c("pa_frame_unwind_to_cfa: 帧释放过程中又发生异常展开（重入）");
+        panic_c("pa_frame_unwind_to_cfa: exception unwind during frame release (reentry)");
     in_frame_release = 1;
 
     /* Use <= rather than <: in phase 2 libgcc's _Unwind_GetCFA(ctx) reports
@@ -234,7 +234,7 @@ void pa_frame_unwind_to_cfa(uintptr_t target_cfa) {
     (void)released;
 
     if (pa_frame_top && pa_frame_top->cfa <= target_cfa)
-        panic_c("pa_frame_unwind_to_cfa: 帧链 cfa 未单调（释放不完整）");
+        panic_c("pa_frame_unwind_to_cfa: frame chain cfa not monotonic (incomplete release)");
 
 #ifdef PA_PERSONALITY_TRACE
     ++pa_dbg_frame_release_calls;
@@ -279,7 +279,7 @@ static _Noreturn void pa_eh_throw_or_exit(PyAdamasException* e) {
         pa_exc_clear();
         exit(1);
     }
-    panic_c("pa_eh_throw: _Unwind_RaiseException 内部错误");
+    panic_c("pa_eh_throw: _Unwind_RaiseException internal error");
     exit(1); /* panic_c is not declared noreturn */
 }
 
@@ -323,7 +323,7 @@ _Noreturn void pa_eh_reraise(void) {
 }
 
 _Noreturn void pa_eh_rethrow(void) {
-    if (!pending_exc) panic_c("pa_eh_rethrow: 没有待重抛的异常");
+    if (!pending_exc) panic_c("pa_eh_rethrow: no pending exception to rethrow");
     pa_eh_throw_or_exit(pending_exc);
 }
 
@@ -331,6 +331,6 @@ _Noreturn void pa_eh_rethrow(void) {
    globals and delete the wrapper immediately; payloads live in globals now. */
 void pa_eh_land(void* unwound) {
     PyAdamasException* e = pa_eh_landing(unwound);
-    if (!e) panic_c("pa_eh_land: 外来异常落到 PyAdamas landing pad（Z2 不支持）");
+    if (!e) panic_c("pa_eh_land: foreign exception reached a PyAdamas landing pad (Z2 unsupported)");
     pa_eh_done();
 }

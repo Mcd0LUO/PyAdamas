@@ -285,6 +285,8 @@ def gen_while(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     coro_loop_done(m, f, loop_mark, pushes_before_cond)
 def const_int_node(n: Node) -> int:
     if n.kind == "LEAF" and n.head[0:9] == "Constant(":
+        if node_has_label(n, "float") or node_has_label(n, "complex"):
+            unsup("expected int constant")
         inner: str = const_inner(n.head)
         if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
             unsup("expected int constant")
@@ -298,17 +300,17 @@ def const_int_node(n: Node) -> int:
 
 def range_call_args(n: Node) -> list[Node]:
     if n.kind != "CALL":
-        unsup("for 迭代源（只支持 range）")
+        unsup("for iterable source (only range is supported)")
     fk: list[Node] = grp(n, "func:")
     if len(fk) != 1:
         unsup("range call shape")
     if fk[0].kind != "LEAF" or fk[0].head != "Name(range)":
-        unsup("for 迭代源（只支持 range）")
+        unsup("for iterable source (only range is supported)")
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1 or len(args) > 3:
-        unsup("range() 参数个数（只支持 1~3）")
+        unsup("range() argument count (only 1-3 are supported)")
     if len(n.groups) > 2:
-        unsup("range() keyword 参数")
+        unsup("range() keyword argument")
     return args
 
 def gen_for(m: IrMod, f: IrFn, env: Env, n: Node) -> None:

@@ -21,6 +21,30 @@ The GIL has been removed entirely; the runtime no longer has a GIL concept. `PYA
 - Both Linux x86-64 and Win64 support M:N; see [../reference/targets.md](../reference/targets.md).
 - Implementation: `runtime/rt_vthread.c` (scheduler, stacks, channels, vthread lifecycle), `runtime/rt_core.c` and `runtime/rt_rc.c` (per-M heaps, shared index, owner routing, atomic RC), `src/backend` (`tls_sym()` for per-thread symbol access), `src/typecheck` (isolation checks), `runtime/rt_exc.c` (exception context globals; fortify disabled for this file only).
 
+### Shared runtime state exercised by regex workers
+
+The regex cache publishes immutable programs and keeps active operations
+alive across eviction or purge. Worker result channels carry integers only.
+The same workload also exercises lazy decimal string creation. Cache misses
+register one immortal string in the shared index before release publication;
+hits use an acquire load. The sticky untracked-object flag and page-index
+generation are atomic bookkeeping, not object-liveness guarantees. RC and
+temporary-stack immortal checks use atomic snapshots because the count can
+change on another M. The retain and last-release protocols are unchanged.
+
+Run the isolated regression with an existing Linux build:
+
+```bash
+bash tools/tsan_build.sh tests/run/runtime_parallel_regex.py build/native/regex-tsan build/native
+for m in 4 8; do
+    PYADAMAS_VT_ISOLATE=1 PYADAMAS_VT_M=$m TSAN_OPTIONS=halt_on_error=1 build/native/regex-tsan
+done
+```
+
+The script instruments the C runtime with ThreadSanitizer and compiles the
+test at `-O2`; generated assembly is not instrumented. The expected sum is
+8000 independent of scheduling. A clean run covers this workload only.
+
 ## Constraints and baseline inventory
 
 - The M=1 vthread scheduler uses one OS thread, a dedicated scheduler stack (libco-style), a `PyAdamasList` run queue, and single-threaded static arrays for timers and fd polling, all with zero locks.

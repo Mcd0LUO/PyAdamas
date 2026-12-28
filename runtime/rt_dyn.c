@@ -2,9 +2,8 @@
 //
 // Each class registers its name-to-slot and field tables keyed by stable class
 // id (vtable meta[-3], i.e. (vt - 10)[7]); lookups walk the MRO chain.
-#include "rt_internal.h"
+#include "rt_dyn_internal.h"
 
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,22 +25,12 @@ typedef struct {
     int64_t cid0, code0, env0;
     int64_t cid1, code1, env1;
 } PaDynSite;
-static PaDynSite g_dyn_sites[PA_DYN_MAX_SITES];
+static PA_MT_TLS PaDynSite g_dyn_sites[PA_DYN_MAX_SITES];
 
 static int dyn_dbg(void) {
-    static int on = -1;
+    static PA_MT_TLS int on = -1;
     if (on < 0) on = getenv("PYADAMAS_DEBUG_DYN") != NULL;
     return on;
-}
-
-_Noreturn static void dyn_fail(const char* type, const char* fmt, ...) {
-    char buf[512];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
-    pa_raise_c(type, buf);
-    abort();
 }
 
 void pa_dyn_register_arity(const int64_t* tbl) {
@@ -208,7 +197,7 @@ typedef struct {
     int64_t getattr_e;
     int64_t getattribute_e;
 } PaDynDunder;
-static PaDynDunder g_dunder_cache[PA_DYN_DUNDER_CACHE];
+static PA_MT_TLS PaDynDunder g_dunder_cache[PA_DYN_DUNDER_CACHE];
 
 static void dyn_dunders_of(int64_t* vt, const int64_t** ge, const int64_t** go) {
     const int64_t cid = (vt - 10)[7];
@@ -281,99 +270,8 @@ static int64_t* dyn_check_receiver(void* obj) {
     return vt;
 }
 
-// Bound method closure layout:
-//   +0 code = pa_dyn_boundm_tramp, +8 n_caps = 2,
-//   +16 cell0 = [self], +24 cell1 = [impl, argc, flags].
-// flags bits 6..7 encode method kind (0 normal, 1 static, 2 class, 3 property).
 #define PA_DYN_KIND_NORMAL 0
 #define PA_DYN_FLAG_KIND_SHIFT 6
-
-typedef int64_t (*PaDynBoundFn1)(int64_t);
-typedef int64_t (*PaDynBoundFn2)(int64_t, int64_t);
-typedef int64_t (*PaDynBoundFn3)(int64_t, int64_t, int64_t);
-typedef int64_t (*PaDynBoundFn4)(int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*PaDynBoundFn5)(int64_t, int64_t, int64_t, int64_t, int64_t);
-typedef int64_t (*PaDynBoundFn6)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-
-static int64_t dyn_boundm_dispatch(int64_t impl, int64_t self, int64_t argc,
-                                   int64_t a0, int64_t a1, int64_t a2, int64_t a3,
-                                   int64_t a4) {
-    switch (argc) {
-        case 0: return ((PaDynBoundFn1)(uintptr_t)impl)(self);
-        case 1: return ((PaDynBoundFn2)(uintptr_t)impl)(self, a0);
-        case 2: return ((PaDynBoundFn3)(uintptr_t)impl)(self, a0, a1);
-        case 3: return ((PaDynBoundFn4)(uintptr_t)impl)(self, a0, a1, a2);
-        case 4: return ((PaDynBoundFn5)(uintptr_t)impl)(self, a0, a1, a2, a3);
-        default: return ((PaDynBoundFn6)(uintptr_t)impl)(self, a0, a1, a2, a3, a4);
-    }
-}
-
-// Naked trampoline forwards %r10 (closure env) before any prologue clobbers it
-// (e.g. -mstackrealign under ASan).
-__attribute__((naked)) int64_t pa_dyn_boundm_tramp(int64_t, int64_t, int64_t, int64_t,
-                                                   int64_t, int64_t) {
-#if defined(_WIN32)
-    /* MS x64: a0..a3 in rcx/rdx/r8/r9, a4 at entry 40(%rsp), env in %r10.
-       Allocate 56B so rsp becomes 16B-aligned and pass (a4, env) at 32/40(%rsp). */
-    __asm__ __volatile__(
-        "subq $56, %rsp\n\t"
-        "movq 96(%rsp), %rax\n\t"
-        "movq %rax, 32(%rsp)\n\t"
-        "movq %r10, 40(%rsp)\n\t"
-        "call pa_dyn_boundm_body\n\t"
-        "addq $56, %rsp\n\t"
-        "ret\n\t");
-#else
-    __asm__ __volatile__("movq %r10, %r9");
-    __asm__ __volatile__("jmp pa_dyn_boundm_body");
-#endif
-}
-
-__attribute__((used)) static int64_t pa_dyn_boundm_body(int64_t a0, int64_t a1, int64_t a2, int64_t a3,
-                                  int64_t a4, uintptr_t env) {
-    if (!env) dyn_fail("TypeError", "bound method value: missing closure environment");
-    int64_t* clos = (int64_t*)env;
-    PyAdamasList* self_cell = (PyAdamasList*)(uintptr_t)clos[2];
-    PyAdamasList* meta = (PyAdamasList*)(uintptr_t)clos[3];
-    const int64_t self = self_cell->data[0];
-    const int64_t impl = meta->data[0];
-    const int64_t argc = meta->data[1];
-    const int64_t mflags = meta->data[2];
-    // Consume and clear TLS call-site representation flags so nested calls never inherit them.
-    const int64_t want_f64 = pa_dyn_ret_f64;
-    if (want_f64) pa_dyn_ret_f64 = 0;
-    const int64_t boxret = pa_dyn_boxret;
-    if (boxret) pa_dyn_boxret = 0;
-    const int64_t argbox = pa_dyn_argbox;
-    if (argbox) pa_dyn_argbox = 0;
-    int64_t args[5] = {a0, a1, a2, a3, a4};
-    int64_t boxes[5];
-    int nbox = 0;
-    if (!boxret && !want_f64) {
-        // Typed indirect calls pass raw double bits; box them per argmask for .Ldynw.
-        int64_t argmask = (mflags >> 8) & 0x1F;
-        for (int j = 0; j < 5; ++j) {
-            if (!((argmask >> j) & 1)) continue;
-            int64_t bits = args[j];
-            double d;
-            memcpy(&d, &bits, sizeof d);
-            int64_t box = pa_any_from_f64(d);
-            boxes[nbox++] = box;
-            args[j] = box;
-        }
-    }
-    int64_t r = dyn_boundm_dispatch(impl, self, argc, args[0], args[1], args[2], args[3],
-                                    args[4]);
-    for (int j = 0; j < nbox; ++j) pa_rc_dec_unknown(boxes[j]);
-    if (want_f64 || (!boxret && (mflags & 2))) {
-        double d = pa_any_to_f64(r);
-        pa_rc_dec_unknown(r);
-        int64_t bits;
-        memcpy(&bits, &d, sizeof bits);
-        return bits;
-    }
-    return r;
-}
 
 // Returns 0 for unsupported method shapes (varargs, defaults, >5 args, non-normal kind).
 static int64_t dyn_make_bound_method(void* obj, const int64_t* e, int64_t* vt,

@@ -51,6 +51,8 @@ class PgoTests(unittest.TestCase):
         tools = Path(__file__).resolve().parents[1] / "tools"
         with patch.object(sys, "path", [str(tools), *sys.path]):
             import pc_irfast_check
+            import pgo
+            cls.tool = pgo
             cls.ns = pc_irfast_check.load_ns()
             if "pgo_configure" not in cls.ns:
                 exec((Path(__file__).resolve().parents[1] / "src/backend/pgo.py").read_text(), cls.ns)
@@ -98,6 +100,40 @@ class PgoTests(unittest.TestCase):
         self.assertEqual(plan.pgo_cfg, "123")
         self.assertEqual(plan.pgo_blocks["0:0"], 10)
         self.assertEqual(plan.pgo_blocks["0:1"], 0)
+
+    def test_binding_confirmation_distinguishes_caller_checks(self):
+        for source, opt, binding in (("", "", "cfg_only"), ("src", "", "source_only"),
+                                     ("", "2", "opt_only"), ("src", "2", "full"),
+                                     ("other", "2", "source mismatch"), ("src", "3", "opt mismatch")):
+            with self.subTest(binding=binding), tempfile.TemporaryDirectory() as td, contextlib.redirect_stderr(io.StringIO()):
+                m = self.module()
+                plan = m.plan
+                plan.pgo_requested = 1
+                plan.pgo_source = source
+                plan.pgo_opt = opt
+                plan.pgo_confirm = str(Path(td) / "confirm")
+                profile = self.profile(td, cfg=self.ns["pgo_cfg_hash"](m))
+                self.ns["pgo_load_profile"](plan, str(profile), plan.target)
+                self.ns["pgo_write_confirm"](m)
+                fields, _ = self.tool.read_confirm(plan.pgo_confirm)
+                if "mismatch" in binding:
+                    self.assertEqual(fields["status"], "ignored")
+                    self.assertIn(binding, fields["reason"])
+                    self.assertEqual(self.ns["pgo_validate_profile"](m), 0)
+                    continue
+                self.assertEqual(fields["status"], "no_hit")
+                self.assertEqual(fields["binding"], binding)
+                self.assertEqual(fields.get("source", ""), source)
+                self.assertEqual(fields.get("opt", ""), opt)
+                expected, _ = self.tool.read_fields(profile)
+                if binding == "full":
+                    self.tool.require_binding(fields, expected)
+                    for key in ("source", "opt", "target"):
+                        with self.assertRaises(SystemExit):
+                            self.tool.require_binding({**fields, key: "other"}, expected)
+                else:
+                    with self.assertRaises(SystemExit):
+                        self.tool.require_binding(fields, expected)
 
     def test_bad_profiles_are_ignored_with_a_warning(self):
         ns = self.ns
@@ -231,6 +267,7 @@ class PgoTests(unittest.TestCase):
             m.plan.pgo_requested = 1
             m.plan.pgo_valid = 1
             m.plan.pgo_cfg = pre
+            m.plan.pgo_blocks = {"0:0": 1, "0:1": 1, "0:2": 1}
             m.plan.pgo_used_branches = 1
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
@@ -315,6 +352,16 @@ class PgoTests(unittest.TestCase):
                 ns["bind_output_plan_target"](plan2, "x86_64-sysv")
             self.assertEqual(plan2.pgo_valid, 0)
             self.assertIn("LTO+PGO", err.getvalue())
+
+    def test_training_rejects_incomplete_provenance(self):
+        for source, opt in (("", "2"), ("src", ""), ("src", "1")):
+            env = {"PYADAMAS_PGO_TRAIN": "1", "PYADAMAS_PGO_SCHEMA": "schema",
+                   "PYADAMAS_PGO_SOURCE": source, "PYADAMAS_PGO_OPT": opt}
+            plan = self.module().plan
+            with patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(io.StringIO()):
+                self.ns["pgo_configure"](plan, plan.target)
+            self.assertEqual(plan.pgo_train, 0)
+            self.assertIn("requires source and opt", plan.pgo_reason)
 
     def test_training_configuration_is_explicit_and_needs_schema(self):
         ns = self.ns

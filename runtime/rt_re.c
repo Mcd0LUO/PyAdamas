@@ -1,17 +1,12 @@
-// rt_re.c - byte-oriented backtracking regex VM, Pattern, and Match objects.
-#include "rt_internal.h"
+// Regex compiler, cached programs, backtracking VM and cursor-driven operations.
+#include "rt_re_match.h"
+#include <stdatomic.h>
 
 #define RE_I 2
 #define RE_M 8
 #define RE_S 16
 #define RE_X 64
 #define RE_STEP_LIMIT 200000000LL
-
-// CPython 3.7+ empty-match retry state for findall/finditer. Kept file-static
-// rather than inside ReCtx so ReCtx stays compact on the hot recursion path;
-// checked only at RE_MATCH_TOP, leaving assertion/atomic subprograms unaffected.
-static int re_no_empty;
-static int64_t re_no_empty_pos;
 
 enum {
     RE_CHAR = 1,
@@ -44,12 +39,7 @@ typedef struct {
     unsigned char cls[32];
 } ReInst;
 
-typedef struct {
-    char* name;
-    int group;
-} ReName;
-
-// Lazily computed pruning metadata (first_kind: 0 unknown, 1 first-byte set,
+// Immutable pruning metadata (first_kind: 0 unknown, 1 first-byte set,
 // 2 pos 0 only, 3 line start under MULTILINE).
 typedef struct {
     int first_kind;
@@ -131,6 +121,7 @@ typedef struct {
     int64_t ep_pos;
     // fullmatch mode: require consuming to len at RE_MATCH_TOP only.
     int full;
+    int64_t reject_empty;  /* Retry position, or -1 on an ordinary search. */
 } ReCtx;
 
 static void* re_alloc(size_t n) {
@@ -1152,8 +1143,8 @@ static void prog_analyze(ReProg* g) {
     }
 }
 
-// Small pinned LRU cache keyed by (pattern bytes, flags); pins protect active
-// entries during re.sub callbacks.
+/* Cache slots and leases each own one reference. Compilation, matching and
+   reclamation happen outside the lock; published programs are immutable. */
 #define RE_CACHE_SLOTS 8
 
 typedef struct {
@@ -1161,88 +1152,100 @@ typedef struct {
     int keylen;
     int64_t flags;
     ReProg prog;
-    int used;
-    int pin;
-    unsigned long stamp;
+    unsigned refs;
+    uint64_t stamp;
 } ReCacheEnt;
 
-static ReCacheEnt re_cache[RE_CACHE_SLOTS];
-static unsigned long re_cache_stamp;
+static ReCacheEnt* re_cache[RE_CACHE_SLOTS];
+static uint64_t re_cache_stamp;
+static atomic_flag re_cache_lock = ATOMIC_FLAG_INIT;
 
-static int cache_lookup(const unsigned char* pat, int len, int64_t flags) {
-    for (int i = 0; i < RE_CACHE_SLOTS; ++i) {
-        ReCacheEnt* e = &re_cache[i];
-        if (e->used && e->flags == flags && e->keylen == len &&
-            (len == 0 || memcmp(e->key, pat, (size_t)len) == 0)) {
-            e->stamp = ++re_cache_stamp;
-            return i;
-        }
-    }
-    return -1;
+static void cache_lock(void) {
+    while (atomic_flag_test_and_set_explicit(&re_cache_lock, memory_order_acquire)) {}
 }
 
-static int cache_slot_for_insert(void) {
-    int victim = -1;
-    unsigned long oldest = 0;
-    for (int i = 0; i < RE_CACHE_SLOTS; ++i) {
-        ReCacheEnt* e = &re_cache[i];
-        if (!e->used) return i;
-        if (e->pin == 0 && (victim < 0 || e->stamp < oldest)) {
-            victim = i;
-            oldest = e->stamp;
-        }
-    }
-    return victim;
+static void cache_unlock(void) {
+    atomic_flag_clear_explicit(&re_cache_lock, memory_order_release);
 }
 
-// lease >= 0 refers to a pinned cache slot; -1 means caller owns the ReProg.
-static ReProg* re_prog_acquire(const unsigned char* pat, int len, int64_t flags,
-                               const char** err, int* lease) {
-    int hit = cache_lookup(pat, len, flags);
-    if (hit >= 0) {
-        re_cache[hit].pin++;
-        *lease = hit;
-        return &re_cache[hit].prog;
-    }
-    ReProg tmp;
-    memset(&tmp, 0, sizeof tmp);
-    if (!prog_build(&tmp, pat, len, (int)flags, err)) {
-        prog_free(&tmp);
-        return NULL;
-    }
-    prog_analyze(&tmp);
-    int slot = cache_slot_for_insert();
-    if (slot < 0) {
-        ReProg* g = (ReProg*)re_alloc(sizeof(ReProg));
-        *g = tmp;
-        *lease = -1;
-        return g;
-    }
-    ReCacheEnt* e = &re_cache[slot];
-    if (e->used) {
+static void cache_release(ReCacheEnt* e) {
+    if (!e) return;
+    cache_lock();
+    unsigned refs = --e->refs;
+    cache_unlock();
+    if (refs == 0) {
         prog_free(&e->prog);
         free(e->key);
+        free(e);
     }
-    e->prog = tmp;
-    e->key = (unsigned char*)re_alloc((size_t)len + 1);
-    if (len > 0) memcpy(e->key, pat, (size_t)len);
-    e->key[len] = 0;
-    e->keylen = len;
-    e->flags = flags;
-    e->used = 1;
-    e->pin = 1;
-    e->stamp = ++re_cache_stamp;
-    *lease = slot;
-    return &e->prog;
 }
 
-static void re_prog_release(ReProg* g, int lease) {
-    if (lease >= 0) {
-        if (re_cache[lease].pin > 0) re_cache[lease].pin--;
-    } else {
-        prog_free(g);
-        free(g);
+/* Caller holds the lock. A hit acquires its lease before leaving the slot. */
+static ReCacheEnt* cache_lookup(const unsigned char* pat, int len, int64_t flags) {
+    for (int i = 0; i < RE_CACHE_SLOTS; ++i) {
+        ReCacheEnt* e = re_cache[i];
+        if (e && e->flags == flags && e->keylen == len &&
+            (!len || memcmp(e->key, pat, (size_t)len) == 0)) {
+            e->stamp = ++re_cache_stamp;
+            e->refs++;
+            return e;
+        }
     }
+    return NULL;
+}
+
+static ReCacheEnt* cache_acquire(PyAdamasStr* pattern, int64_t flags) {
+    const unsigned char* pat = (const unsigned char*)pattern->data;
+    int len = (int)pattern->len;
+    cache_lock();
+    ReCacheEnt* hit = cache_lookup(pat, len, flags);
+    cache_unlock();
+    if (hit) return hit;
+
+    const char* err = NULL;
+    ReCacheEnt* fresh = re_alloc(sizeof *fresh);
+    if (!prog_build(&fresh->prog, pat, len, (int)flags, &err)) {
+        prog_free(&fresh->prog);
+        free(fresh);
+        pa_raise_c("ValueError", err ? err : "bad pattern");
+    }
+    prog_analyze(&fresh->prog);
+    fresh->key = re_alloc((size_t)len);
+    if (len) memcpy(fresh->key, pat, (size_t)len);
+    fresh->keylen = len;
+    fresh->flags = flags;
+    fresh->refs = 1;
+
+    /* Another M may have published the same key while we compiled. */
+    cache_lock();
+    hit = cache_lookup(pat, len, flags);
+    if (hit) {
+        cache_unlock();
+        cache_release(fresh);
+        return hit;
+    }
+    int slot = 0;
+    for (int i = 0; i < RE_CACHE_SLOTS; ++i) {
+        if (!re_cache[i]) { slot = i; break; }
+        if (re_cache[i]->stamp < re_cache[slot]->stamp) slot = i;
+    }
+    ReCacheEnt* old = re_cache[slot];
+    fresh->stamp = ++re_cache_stamp;
+    fresh->refs++;
+    re_cache[slot] = fresh;
+    cache_unlock();
+    cache_release(old);
+    return fresh;
+}
+
+void pa_re_purge(void) {
+    ReCacheEnt* old[RE_CACHE_SLOTS];
+    cache_lock();
+    memcpy(old, re_cache, sizeof old);
+    memset(re_cache, 0, sizeof re_cache);
+    re_cache_stamp = 0;
+    cache_unlock();
+    for (int i = 0; i < RE_CACHE_SLOTS; ++i) cache_release(old[i]);
 }
 
 static int is_word(int c) {
@@ -1420,6 +1423,40 @@ static __attribute__((noinline)) int run_loop(ReProg* g, const ReInst* in, int p
     return 0;
 }
 
+/* Successful assertions and atomic groups commit their own inner choices,
+   but their captures still roll back if the enclosing branch later fails. */
+static __attribute__((noinline)) int run_subprogram(ReProg* g, const ReInst* in, ReCtx* c) {
+    int64_t save = c->pos, local[32];
+    size_t bytes = sizeof(int64_t) * (size_t)c->ncap;
+    int64_t* snap = c->ncap <= 32 ? local : re_alloc(bytes);
+    memcpy(snap, c->caps, bytes);
+    int ok = 0;
+    if (in->op == RE_ATOMIC) {
+        ok = run(g, in->x, c) && run(g, in->y, c);
+    } else {
+        int positive = in->x == AS_LA_POS || in->x == AS_LB_POS;
+        if (in->x < AS_LB_POS) {
+            ok = run(g, in->y, c);
+        } else {
+            int64_t lo = in->aux < 0 || save < in->aux ? 0 : save - in->aux;
+            for (int64_t s = lo; s <= save && !c->err; ++s) {
+                c->pos = s;
+                if (run(g, in->y, c) && c->pos == save) { ok = 1; break; }
+                memcpy(c->caps, snap, bytes);
+            }
+        }
+        c->pos = save;
+        if (!positive) memcpy(c->caps, snap, bytes);
+        ok = !c->err && ok == positive && run(g, in->ch, c);
+    }
+    if (!ok) {
+        c->pos = save;
+        memcpy(c->caps, snap, bytes);
+    }
+    if (snap != local) free(snap);
+    return ok;
+}
+
 static int run(ReProg* g, int pc, ReCtx* c) {
     for (;;) {
         if (++c->steps > RE_STEP_LIMIT) {
@@ -1505,47 +1542,8 @@ static int run(ReProg* g, int pc, ReCtx* c) {
                 pc++;
                 break;
             }
-            case RE_ASSERT: {
-                int kind = in->x;
-                int64_t save = c->pos;
-                int64_t stackbuf[32];
-                int64_t* snap =
-                    c->ncap <= 32 ? stackbuf
-                                  : (int64_t*)re_alloc(sizeof(int64_t) * (size_t)c->ncap);
-                memcpy(snap, c->caps, sizeof(int64_t) * (size_t)c->ncap);
-                int ok = 0;
-                if (kind < AS_LB_POS) {
-                    ok = run(g, in->y, c);
-                    c->pos = save;
-                } else {
-                    int64_t ml = in->aux;
-                    int64_t lo = ml < 0 ? 0 : (save - ml > 0 ? save - ml : 0);
-                    for (int64_t s = lo; s <= save; ++s) {
-                        c->pos = s;
-                        if (run(g, in->y, c) && c->pos == save) {
-                            ok = 1;
-                            break;
-                        }
-                        memcpy(c->caps, snap, sizeof(int64_t) * (size_t)c->ncap);
-                    }
-                    c->pos = save;
-                }
-                int want = (kind == AS_LA_POS || kind == AS_LB_POS);
-                if (ok != want) {
-                    memcpy(c->caps, snap, sizeof(int64_t) * (size_t)c->ncap);
-                    if (snap != stackbuf) free(snap);
-                    return 0;
-                }
-                if (!want) memcpy(c->caps, snap, sizeof(int64_t) * (size_t)c->ncap);
-                if (snap != stackbuf) free(snap);
-                pc = in->ch;
-                break;
-            }
-            case RE_ATOMIC: {
-                if (!run(g, in->x, c)) return 0;
-                pc = in->y;
-                break;
-            }
+            case RE_ASSERT:
+            case RE_ATOMIC: return run_subprogram(g, in, c);
             case RE_SPLIT: {
                 int64_t save = c->pos;
                 if (in->ch) {
@@ -1583,19 +1581,21 @@ static int run(ReProg* g, int pc, ReCtx* c) {
             case RE_LOOP: return run_loop(g, in, pc, c);
             case RE_JMP: pc = in->x; break;
             case RE_SAVE: {
-                int64_t old = c->caps[in->x];
+                /* The extra capture slot follows the same rollback rules as spans. */
+                int64_t* last = &c->caps[c->ncap - 1];
+                int64_t old = c->caps[in->x], old_last = *last;
                 c->caps[in->x] = c->pos;
+                if ((in->x & 1) && in->x > 1) *last = in->x / 2;
                 if (run(g, pc + 1, c)) return 1;
                 c->caps[in->x] = old;
+                *last = old_last;
                 return 0;
             }
             case RE_MATCH: return 1;
             case RE_MATCH_TOP:
                 /* Fail inside fullmatch or empty-match retry so the VM backtracks. */
                 if (__builtin_expect(c->full, 0) && c->pos != c->len) return 0;
-                if (__builtin_expect(re_no_empty, 0) && c->pos == re_no_empty_pos &&
-                    c->caps[0] == c->pos)
-                    return 0;
+                if (c->pos == c->reject_empty && c->caps[0] == c->pos) return 0;
                 return 1;
             default: return 0;
         }
@@ -1604,25 +1604,16 @@ static int run(ReProg* g, int pc, ReCtx* c) {
 
 #define RE_CAPS_STACK 64
 
-static int64_t* caps_take(int64_t ncap, int64_t* stack) {
-    return ncap <= RE_CAPS_STACK ? stack : (int64_t*)re_alloc(sizeof(int64_t) * (size_t)ncap);
-}
-
-static void caps_drop(int64_t* caps, int64_t* stack) {
-    if (caps != stack) free(caps);
-}
-
 static void caps_fill(int64_t* caps, int64_t ncap, int64_t v) {
     for (int64_t i = 0; i < ncap; ++i) caps[i] = v;
 }
 
-// mode: 0 search, 1 match, 2 fullmatch.
+/* 0 search, 1 match, 2 fullmatch. A negative result defers the step-limit
+   exception until the caller has released any cache lease. */
 static int find_from(ReProg* g, PyAdamasStr* text, int64_t start, int mode, int64_t* caps,
                      int must_advance) {
-    if (!g->an) prog_analyze(g);
-    re_no_empty = 0;
     const ReAnalysis* an = g->an;
-    int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
+    int64_t ncap = capture_words(g->ngroups);
     const unsigned char* s = (const unsigned char*)text->data;
     int64_t len = text->len;
     if (start < 0) start = 0;
@@ -1644,65 +1635,9 @@ static int find_from(ReProg* g, PyAdamasStr* text, int64_t start, int mode, int6
         caps[1] = start + L;
         return 1;
     }
-
-    ReCtx c;
-    memset(&c, 0, sizeof c);
-    c.full = (mode == 2);
-    c.flags = g->flags;
-    c.caps = caps;
-    c.ncap = ncap;
-    if (start == len) {
-        if (must_advance) return 0;
-        /* start == 0 on an empty string still matches ^ or \A. */
-        if (an->first_kind == 2 && start > 0) return 0;
-        if (an->first_kind == 3 && len > 0 && s[len - 1] != '\n') return 0;
-        caps_fill(caps, ncap, -1);
-        c.s = s;
-        c.len = len;
-        c.pos = len;
-        c.steps = 0;
-        c.err = 0;
-        if (!run(g, 0, &c)) {
-            if (c.err) pa_raise_c("RuntimeError", "regex step limit exceeded");
-            return 0;
-        }
-        return 1;
-    }
-
+    ReCtx c = {.s = s, .len = len, .flags = g->flags, .caps = caps, .ncap = ncap,
+               .ep_pc = -1, .full = mode == 2, .reject_empty = must_advance ? start : -1};
     const unsigned char* fb = an->first;
-    /* Retry the same position rejecting empty matches (CPython 3.7+ semantics). */
-    if (must_advance) {
-        if (mode != 0) return 0;
-        int64_t s0 = start;
-        bool try_here = true;
-        if (an->first_kind == 2) {
-            try_here = s0 == 0;
-        } else if (an->first_kind == 3) {
-            try_here = s0 == 0 || s[s0 - 1] == '\n';
-        } else if (an->first_kind == 1 && s0 < len &&
-                   !((fb[s[s0] >> 3] >> (s[s0] & 7)) & 1)) {
-            try_here = false;
-        }
-        if (try_here) {
-            caps_fill(caps, ncap, -1);
-            c.s = s;
-            c.len = len;
-            c.pos = s0;
-            c.steps = 0;
-            c.err = 0;
-            re_no_empty = 1;
-            re_no_empty_pos = s0;
-            int matched = run(g, 0, &c);
-            re_no_empty = 0;
-            if (matched) {
-                if (mode == 2 && caps[1] != len) return 0;
-                return 1;
-            }
-            if (c.err) pa_raise_c("RuntimeError", "regex step limit exceeded");
-        }
-        start += re_utf8_step(s, start, len);
-        if (start > len) return 0;
-    }
     for (int64_t s0 = start; s0 <= len; s0 += re_utf8_step(s, s0, len)) {
         if (an->first_kind == 2) {
             if (s0 > 0) return 0;
@@ -1719,28 +1654,14 @@ static int find_from(ReProg* g, PyAdamasStr* text, int64_t start, int mode, int6
             }
         }
         caps_fill(caps, ncap, -1);
-        c.s = s;
-        c.len = len;
         c.pos = s0;
         c.steps = 0;
-        c.err = 0;
-        if (run(g, 0, &c)) {
-            if (mode == 2 && caps[1] != len) return 0;
-            return 1;
-        }
-        if (c.err) pa_raise_c("RuntimeError", "regex step limit exceeded");
+        if (run(g, 0, &c)) return 1;
+        if (c.err) return -1;
         if (mode != 0) return 0;
     }
     return 0;
 }
-
-typedef struct PyAdamasMatch {
-    PyAdamasStr* text;
-    int64_t ngroups;
-    int64_t* caps;
-    ReName* names;
-    int nnames;
-} PyAdamasMatch;
 
 typedef struct PyAdamasRegex {
     ReProg prog;
@@ -1751,14 +1672,6 @@ void regex_dtor(void* p) {
     PyAdamasRegex* r = (PyAdamasRegex*)p;
     prog_free(&r->prog);
     if (r->pat) pa_rc_dec(r->pat);
-}
-
-void match_dtor(void* p) {
-    PyAdamasMatch* m = (PyAdamasMatch*)p;
-    if (m->text) pa_rc_dec(m->text);
-    free(m->caps);
-    for (int i = 0; i < m->nnames; ++i) free(m->names[i].name);
-    free(m->names);
 }
 
 static void names_copy(ReName** dst, int* dstn, const ReName* src, int n) {
@@ -1783,38 +1696,11 @@ static PyAdamasMatch* match_new(PyAdamasStr* text, int64_t ngroups, const int64_
     m->text = text;
     pa_rc_inc(text);
     m->ngroups = ngroups;
-    int64_t ncap = 2 * (ngroups + 1);
+    int64_t ncap = capture_words(ngroups);
     m->caps = (int64_t*)re_alloc(sizeof(int64_t) * (size_t)ncap);
     memcpy(m->caps, caps, sizeof(int64_t) * (size_t)ncap);
     names_copy(&m->names, &m->nnames, names, nnames);
     return m;
-}
-
-static PyAdamasStr* group_str(PyAdamasMatch* m, int64_t n) {
-    if (!m || n < 0 || n > m->ngroups) return str_new("", 0);
-    int64_t a = m->caps[2 * n];
-    int64_t b = m->caps[2 * n + 1];
-    if (a < 0 || b < a) return str_new("", 0);
-    return str_new(m->text->data + a, b - a);
-}
-
-/* Convert internal byte offset to external codepoint index. */
-static int64_t byte_to_char(PyAdamasStr* text, int64_t off) {
-    if (off < 0) return off;
-    if (!text) return 0;
-    if (off > text->len) off = text->len;
-    if (text->pub == text->len) return off;
-    return str_count_cp(text->data, off);
-}
-
-static int64_t group_start(PyAdamasMatch* m, int64_t n) {
-    if (!m || n < 0 || n > m->ngroups) return -1;
-    return byte_to_char(m->text, m->caps[2 * n]);
-}
-
-static int64_t group_end(PyAdamasMatch* m, int64_t n) {
-    if (!m || n < 0 || n > m->ngroups) return -1;
-    return byte_to_char(m->text, m->caps[2 * n + 1]);
 }
 
 int64_t pa_re_compile(PyAdamasStr* pat, int64_t flags) {
@@ -1822,9 +1708,10 @@ int64_t pa_re_compile(PyAdamasStr* pat, int64_t flags) {
     r->pat = NULL;
     const char* err = NULL;
     if (!prog_build(&r->prog, (const unsigned char*)pat->data, (int)pat->len, (int)flags, &err)) {
-        prog_free(&r->prog);
+        pa_rc_dec(r);
         pa_raise_c("ValueError", err ? err : "bad pattern");
     }
+    prog_analyze(&r->prog);
     r->pat = pat;
     pa_rc_inc(pat);
     return (int64_t)r;
@@ -1840,171 +1727,101 @@ int64_t pa_re_pattern_str(PyAdamasRegex* re) {
     return (int64_t)re->pat;
 }
 
-int64_t pa_re_search_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t flags, int64_t mode) {
-    const char* err = NULL;
-    int lease = -1;
-    ReProg* g = re_prog_acquire((const unsigned char*)pat->data, (int)pat->len, flags, &err,
-                                &lease);
-    if (!g) pa_raise_c("ValueError", err ? err : "bad pattern");
-    int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    int ok = find_from(g, text, 0, (int)mode, caps, 0);
-    PyAdamasMatch* m = ok ? match_new(text, g->ngroups, caps, g->names, g->nnames) : NULL;
-    caps_drop(caps, stackcaps);
-    re_prog_release(g, lease);
+/* The cursor is local to one operation. Only string patterns lease cache
+   entries. Explicit Patterns own their program, including across callbacks. */
+typedef struct {
+    ReCacheEnt* lease;
+    ReProg* prog;
+    PyAdamasStr* text;
+    int64_t mark, pos;
+    int retry;
+    int64_t* caps;
+    int64_t local[RE_CAPS_STACK];
+} ReMatchCursor;
+
+static void cursor_open(ReMatchCursor* c, PyAdamasRegex* re, PyAdamasStr* pat,
+                        PyAdamasStr* text, int64_t flags) {
+    if (!re && !pat) pa_raise_c("AttributeError", "NoneType has no regex method");
+    c->mark = pa_rc_mark();
+    c->lease = pat ? cache_acquire(pat, flags) : NULL;
+    c->prog = pat ? &c->lease->prog : &re->prog;
+    c->text = text;
+    c->pos = 0;
+    c->retry = 0;
+    int64_t n = capture_words(c->prog->ngroups);
+    c->caps = c->local;
+    if (n > RE_CAPS_STACK) {
+        PyAdamasList* storage = pa_list_new(n, 0);
+        pa_rc_temp(storage);
+        c->caps = storage->data;
+    }
+}
+
+static void cursor_close(ReMatchCursor* c) {
+    cache_release(c->lease);
+    pa_rc_cleanup(c->mark);
+}
+
+static int cursor_next(ReMatchCursor* c, int mode) {
+    int ok = find_from(c->prog, c->text, c->pos, mode, c->caps, c->retry);
+    if (ok < 0) {
+        cursor_close(c);
+        pa_raise_c("RuntimeError", "regex step limit exceeded");
+    }
+    if (!ok) return 0;
+    c->pos = c->caps[1];
+    c->retry = c->caps[0] == c->pos;
+    return 1;
+}
+
+static PyAdamasMatch* cursor_match(ReMatchCursor* c) {
+    ReProg* g = c->prog;
+    return match_new(c->text, g->ngroups, c->caps, g->names, g->nnames);
+}
+
+static int64_t search_impl(PyAdamasRegex* re, PyAdamasStr* pat, PyAdamasStr* text,
+                           int64_t flags, int64_t mode) {
+    ReMatchCursor c;
+    cursor_open(&c, re, pat, text, flags);
+    PyAdamasMatch* m = cursor_next(&c, (int)mode) ? cursor_match(&c) : NULL;
+    cursor_close(&c);
     return (int64_t)m;
+}
+
+int64_t pa_re_search_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t flags, int64_t mode) {
+    return search_impl(NULL, pat, text, flags, mode);
 }
 
 int64_t pa_re_search(PyAdamasRegex* re, PyAdamasStr* text, int64_t mode) {
-    if (!re) pa_raise_c("AttributeError", "NoneType has no regex method");
-    int64_t ncap = 2 * (int64_t)(re->prog.ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    int ok = find_from(&re->prog, text, 0, (int)mode, caps, 0);
-    PyAdamasMatch* m = ok ? match_new(text, re->prog.ngroups, caps, re->prog.names,
-                                  re->prog.nnames)
-                      : NULL;
-    caps_drop(caps, stackcaps);
-    return (int64_t)m;
+    return search_impl(re, NULL, text, 0, mode);
 }
 
-int64_t pa_re_group(PyAdamasMatch* m, int64_t n) { return (int64_t)group_str(m, n); }
-
-int64_t pa_re_group_str(PyAdamasMatch* m, PyAdamasStr* name) {
-    if (m) {
-        for (int i = 0; i < m->nnames; ++i) {
-            if ((int64_t)strlen(m->names[i].name) == name->len &&
-                memcmp(m->names[i].name, name->data, (size_t)name->len) == 0)
-                return (int64_t)group_str(m, m->names[i].group);
-        }
-    }
-    pa_raise_c("IndexError", "no such group");
-    return (int64_t)str_new("", 0);
-}
-
-int64_t pa_re_groups(PyAdamasMatch* m) {
-    PyAdamasList* out = pa_list_new(0, 1);
-    pa_gc_pin(out);
-    if (m) {
-        for (int64_t i = 1; i <= m->ngroups; ++i) {
-            PyAdamasStr* s = group_str(m, i);
-            pa_list_append(out, (int64_t)s, 2);
-        }
-    }
-    pa_gc_unpin(out);
-    return (int64_t)out;
-}
-
-int64_t pa_re_groupdict(PyAdamasMatch* m) {
-    PyAdamasDict* d = pa_dict_new(1, 1, 1, -1, -1);
-    pa_gc_pin(d);
-    if (m) {
-        for (int i = 0; i < m->nnames; ++i) {
-            PyAdamasStr* k = str_new(m->names[i].name, (int64_t)strlen(m->names[i].name));
-            pa_gc_pin(k);
-            PyAdamasStr* v = group_str(m, m->names[i].group);
-            pa_dict_set(d, (int64_t)k, (int64_t)v);
-            pa_gc_unpin(k);
-        }
-    }
-    pa_gc_unpin(d);
-    return (int64_t)d;
-}
-
-int64_t pa_re_lastindex(PyAdamasMatch* m) {
-    if (!m) return 0;
-    int64_t last = 0;
-    for (int64_t i = 1; i <= m->ngroups; ++i)
-        if (m->caps[2 * i] >= 0) last = i;
-    return last;
-}
-
-int64_t pa_re_lastgroup(PyAdamasMatch* m) {
-    int64_t idx = pa_re_lastindex(m);
-    if (!m || idx <= 0) return (int64_t)str_new("", 0);
-    for (int i = 0; i < m->nnames; ++i) {
-        if (m->names[i].group == idx)
-            return (int64_t)str_new(m->names[i].name, (int64_t)strlen(m->names[i].name));
-    }
-    return (int64_t)str_new("", 0);
-}
-
-int64_t pa_re_start(PyAdamasMatch* m, int64_t n) { return group_start(m, n); }
-int64_t pa_re_end(PyAdamasMatch* m, int64_t n) { return group_end(m, n); }
-
-int64_t pa_re_span(PyAdamasMatch* m, int64_t n) {
-    PyAdamasList* out = pa_list_new(0, 0);
-    pa_list_append(out, group_start(m, n), 2);
-    pa_list_append(out, group_end(m, n), 2);
-    return (int64_t)out;
-}
-
+/* Buffer growth uses scalar storage on the temporary stack. If a replacement
+   callback raises, both the partial result and the current Match unwind. */
 typedef struct {
     char* p;
     size_t n, cap;
+    char local[128];
 } ReBuf;
 
 static void buf_add(ReBuf* b, const char* p, size_t n) {
-    if (b->n + n + 1 > b->cap) {
-        size_t cap = b->cap ? b->cap * 2 : 128;
-        while (cap < b->n + n + 1) cap *= 2;
-        b->p = (char*)re_realloc(b->p, cap);
+    if (!n) return;
+    if (!b->p) { b->p = b->local; b->cap = sizeof b->local; }
+    if (n > INT64_MAX - b->n) panic_c("regex output too large");
+    if (b->n + n > b->cap) {
+        size_t cap = b->cap;
+        while (cap < b->n + n) cap *= 2;
+        PyAdamasList* storage = pa_list_new((int64_t)(cap / sizeof(int64_t)), 0);
+        pa_rc_temp(storage);
+        memcpy(storage->data, b->p, b->n);
+        b->p = (char*)storage->data;
         b->cap = cap;
     }
     memcpy(b->p + b->n, p, n);
     b->n += n;
-    b->p[b->n] = 0;
 }
 
 static void buf_ch(ReBuf* b, char c) { buf_add(b, &c, 1); }
-
-static int64_t re_skip_char(PyAdamasStr* text, int64_t pos, ReBuf* out) {
-    if (pos >= text->len) return pos + 1;
-    int64_t n = re_utf8_step((const unsigned char*)text->data, pos, text->len);
-    if (out) buf_add(out, text->data + pos, (size_t)n);
-    return pos + n;
-}
-
-static int find_next(ReProg* g, PyAdamasStr* text, int64_t from, int64_t* caps,
-                     int must_advance) {
-    return find_from(g, text, from, 0, caps, must_advance);
-}
-
-static PyAdamasList* finditer_impl(ReProg* g, PyAdamasStr* text) {
-    PyAdamasList* out = pa_list_new(0, 1);
-    pa_gc_pin(out);
-    int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    int64_t pos = 0;
-    int adv = 0;
-    while (pos <= text->len && find_next(g, text, pos, caps, adv)) {
-        pa_list_append(out, (int64_t)match_new(text, g->ngroups, caps, g->names, g->nnames), 2);
-        /* On empty match, retry same pos with must_advance (CPython 3.7+). */
-        adv = caps[1] == caps[0];
-        pos = caps[1];
-    }
-    pa_gc_unpin(out);
-    caps_drop(caps, stackcaps);
-    return out;
-}
-
-int64_t pa_re_finditer(PyAdamasRegex* re, PyAdamasStr* text) {
-    if (!re) pa_raise_c("AttributeError", "NoneType has no regex method");
-    return (int64_t)finditer_impl(&re->prog, text);
-}
-
-int64_t pa_re_finditer_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t flags) {
-    const char* err = NULL;
-    int lease = -1;
-    ReProg* g = re_prog_acquire((const unsigned char*)pat->data, (int)pat->len, flags, &err,
-                                &lease);
-    if (!g) pa_raise_c("ValueError", err ? err : "bad pattern");
-    PyAdamasList* out = finditer_impl(g, text);
-    re_prog_release(g, lease);
-    return (int64_t)out;
-}
 
 static void findall_push(PyAdamasList* out, PyAdamasStr* text, int64_t ngroups, const int64_t* caps) {
     int64_t a = caps[0], b = caps[1];
@@ -2033,71 +1850,42 @@ static void findall_push_tuple(PyAdamasList* out, PyAdamasStr* text, int64_t ngr
     pa_list_append(out, (int64_t)t, 2);
 }
 
-int64_t pa_re_findall_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t flags) {
-    const char* err = NULL;
-    int lease = -1;
-    ReProg* g = re_prog_acquire((const unsigned char*)pat->data, (int)pat->len, flags, &err,
-                                &lease);
-    if (!g) pa_raise_c("ValueError", err ? err : "bad pattern");
+enum { RE_COLLECT_MATCH, RE_COLLECT_STR, RE_COLLECT_TUPLE };
+
+static int64_t collect_impl(PyAdamasRegex* re, PyAdamasStr* pat, PyAdamasStr* text,
+                            int64_t flags, int kind) {
+    ReMatchCursor c;
+    cursor_open(&c, re, pat, text, flags);
     PyAdamasList* out = pa_list_new(0, 1);
-    pa_gc_pin(out);
-    int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    int64_t pos = 0;
-    int adv = 0;
-    while (pos <= text->len && find_next(g, text, pos, caps, adv)) {
-        findall_push(out, text, g->ngroups, caps);
-        adv = caps[1] == caps[0];
-        pos = caps[1];
+    pa_rc_temp(out);
+    while (cursor_next(&c, 0)) {
+        if (kind == RE_COLLECT_MATCH) pa_list_append(out, (int64_t)cursor_match(&c), 2);
+        else if (kind == RE_COLLECT_TUPLE) findall_push_tuple(out, text, c.prog->ngroups, c.caps);
+        else findall_push(out, text, c.prog->ngroups, c.caps);
     }
-    pa_gc_unpin(out);
-    caps_drop(caps, stackcaps);
-    re_prog_release(g, lease);
+    pa_rc_temp_take(out);
+    cursor_close(&c);
     return (int64_t)out;
+}
+
+int64_t pa_re_finditer(PyAdamasRegex* re, PyAdamasStr* text) {
+    return collect_impl(re, NULL, text, 0, RE_COLLECT_MATCH);
+}
+
+int64_t pa_re_finditer_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t flags) {
+    return collect_impl(NULL, pat, text, flags, RE_COLLECT_MATCH);
+}
+
+int64_t pa_re_findall_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t flags) {
+    return collect_impl(NULL, pat, text, flags, RE_COLLECT_STR);
 }
 
 int64_t pa_re_findall_groups_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t flags) {
-    const char* err = NULL;
-    int lease = -1;
-    ReProg* g = re_prog_acquire((const unsigned char*)pat->data, (int)pat->len, flags, &err,
-                                &lease);
-    if (!g) pa_raise_c("ValueError", err ? err : "bad pattern");
-    PyAdamasList* out = pa_list_new(0, 1);
-    pa_gc_pin(out);
-    int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    int64_t pos = 0;
-    int adv = 0;
-    while (pos <= text->len && find_next(g, text, pos, caps, adv)) {
-        findall_push_tuple(out, text, g->ngroups, caps);
-        adv = caps[1] == caps[0];
-        pos = caps[1];
-    }
-    pa_gc_unpin(out);
-    caps_drop(caps, stackcaps);
-    re_prog_release(g, lease);
-    return (int64_t)out;
+    return collect_impl(NULL, pat, text, flags, RE_COLLECT_TUPLE);
 }
 
 int64_t pa_re_findall(PyAdamasRegex* re, PyAdamasStr* text) {
-    if (!re) pa_raise_c("AttributeError", "NoneType has no regex method");
-    PyAdamasList* out = pa_list_new(0, 1);
-    pa_gc_pin(out);
-    int64_t ncap = 2 * (int64_t)(re->prog.ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    int64_t pos = 0;
-    int adv = 0;
-    while (pos <= text->len && find_next(&re->prog, text, pos, caps, adv)) {
-        findall_push(out, text, re->prog.ngroups, caps);
-        adv = caps[1] == caps[0];
-        pos = caps[1];
-    }
-    pa_gc_unpin(out);
-    caps_drop(caps, stackcaps);
-    return (int64_t)out;
+    return collect_impl(re, NULL, text, 0, RE_COLLECT_STR);
 }
 
 static int64_t group_index_by_name(PyAdamasMatch* m, const char* s, int64_t len) {
@@ -2116,7 +1904,7 @@ static void add_repl(ReBuf* b, const char* r, int64_t rlen, PyAdamasMatch* m) {
         if (c == '\\' && i + 1 < rlen) {
             char d = r[i + 1];
             if (d >= '0' && d <= '9') {
-                PyAdamasStr* s = group_str(m, d - '0');
+                PyAdamasStr* s = (PyAdamasStr*)pa_re_group(m, d - '0');
                 buf_add(b, s->data, (size_t)s->len);
                 pa_rc_dec(s);
                 i++;
@@ -2143,7 +1931,7 @@ static void add_repl(ReBuf* b, const char* r, int64_t rlen, PyAdamasMatch* m) {
                         gi = group_index_by_name(m, r + ns, j - ns);
                     }
                     if (gi >= 0) {
-                        PyAdamasStr* s = group_str(m, gi);
+                        PyAdamasStr* s = (PyAdamasStr*)pa_re_group(m, gi);
                         buf_add(b, s->data, (size_t)s->len);
                         pa_rc_dec(s);
                         i = j;
@@ -2162,266 +1950,113 @@ static void add_repl(ReBuf* b, const char* r, int64_t rlen, PyAdamasMatch* m) {
 }
 
 int64_t pa_re_expand(PyAdamasMatch* m, PyAdamasStr* tmpl) {
-    ReBuf b = {NULL, 0, 0};
+    int64_t mark = pa_rc_mark();
+    ReBuf b = {0};
     add_repl(&b, tmpl->data, tmpl->len, m);
     PyAdamasStr* out = str_new(b.p ? b.p : "", (int64_t)b.n);
-    free(b.p);
+    pa_rc_cleanup(mark);
     return (int64_t)out;
+}
+
+static int64_t sub_impl(PyAdamasRegex* re, PyAdamasStr* pat, PyAdamasStr* repl,
+                        int64_t closure, PyAdamasStr* text, int64_t count,
+                        int64_t flags, int with_count) {
+    ReMatchCursor c;
+    cursor_open(&c, re, pat, text, flags);
+    ReBuf b = {0};
+    int64_t last = 0, done = 0;
+    while ((!count || done < count) && cursor_next(&c, 0)) {
+        buf_add(&b, text->data + last, (size_t)(c.caps[0] - last));
+        if (closure) {
+            int64_t mark = pa_rc_mark();
+            PyAdamasMatch* m = cursor_match(&c);
+            pa_rc_temp(m);
+            PyAdamasStr* r = (PyAdamasStr*)pa_call1((void*)closure, (int64_t)(uintptr_t)m);
+            pa_rc_cleanup(mark);
+            if (r) {
+                buf_add(&b, r->data, (size_t)r->len);
+                pa_rc_dec(r);
+            }
+        } else {
+            PyAdamasMatch view = {text, c.prog->ngroups, c.caps, c.prog->names, c.prog->nnames};
+            add_repl(&b, repl->data, repl->len, &view);
+        }
+        last = c.pos;
+        done++;
+    }
+    buf_add(&b, text->data + last, (size_t)(text->len - last));
+    PyAdamasStr* out = str_new(b.p ? b.p : "", (int64_t)b.n);
+    cursor_close(&c);
+    if (!with_count) return (int64_t)out;
+    return (int64_t)pa_tuple_new_filled(2, 2, (int64_t)(uintptr_t)out, done, 0, 0);
 }
 
 int64_t pa_re_sub_str(PyAdamasStr* pat, PyAdamasStr* repl, PyAdamasStr* text, int64_t count,
                         int64_t flags) {
-    const char* err = NULL;
-    int lease = -1;
-    ReProg* g = re_prog_acquire((const unsigned char*)pat->data, (int)pat->len, flags, &err,
-                                &lease);
-    if (!g) pa_raise_c("ValueError", err ? err : "bad pattern");
-    int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    ReBuf b = {NULL, 0, 0};
-    int64_t pos = 0, done = 0;
-    while (pos <= text->len && (count <= 0 || done < count) && find_next(g, text, pos, caps, 0)) {
-        buf_add(&b, text->data + pos, (size_t)(caps[0] - pos));
-        PyAdamasMatch tmp;
-        memset(&tmp, 0, sizeof tmp);
-        tmp.text = text;
-        tmp.ngroups = g->ngroups;
-        tmp.caps = caps;
-        tmp.names = g->names;
-        tmp.nnames = g->nnames;
-        add_repl(&b, repl->data, repl->len, &tmp);
-        done++;
-        if (caps[1] == caps[0]) {
-            pos = re_skip_char(text, caps[1], &b);
-        } else {
-            pos = caps[1];
-        }
-    }
-    if (pos < text->len) buf_add(&b, text->data + pos, (size_t)(text->len - pos));
-    PyAdamasStr* out = str_new(b.p ? b.p : "", (int64_t)b.n);
-    free(b.p);
-    caps_drop(caps, stackcaps);
-    re_prog_release(g, lease);
-    return (int64_t)out;
+    return sub_impl(NULL, pat, repl, 0, text, count, flags, 0);
 }
 
 int64_t pa_re_sub(PyAdamasRegex* re, PyAdamasStr* repl, PyAdamasStr* text, int64_t count) {
-    if (!re) pa_raise_c("AttributeError", "NoneType has no regex method");
-    int64_t ncap = 2 * (int64_t)(re->prog.ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    ReBuf b = {NULL, 0, 0};
-    int64_t pos = 0, done = 0;
-    while (pos <= text->len && (count <= 0 || done < count) &&
-           find_next(&re->prog, text, pos, caps, 0)) {
-        buf_add(&b, text->data + pos, (size_t)(caps[0] - pos));
-        PyAdamasMatch tmp;
-        memset(&tmp, 0, sizeof tmp);
-        tmp.text = text;
-        tmp.ngroups = re->prog.ngroups;
-        tmp.caps = caps;
-        tmp.names = re->prog.names;
-        tmp.nnames = re->prog.nnames;
-        add_repl(&b, repl->data, repl->len, &tmp);
-        done++;
-        if (caps[1] == caps[0]) {
-            pos = re_skip_char(text, caps[1], &b);
-        } else {
-            pos = caps[1];
-        }
-    }
-    if (pos < text->len) buf_add(&b, text->data + pos, (size_t)(text->len - pos));
-    PyAdamasStr* out = str_new(b.p ? b.p : "", (int64_t)b.n);
-    free(b.p);
-    caps_drop(caps, stackcaps);
-    return (int64_t)out;
+    return sub_impl(re, NULL, repl, 0, text, count, 0, 0);
 }
 
 int64_t pa_re_subn_str(PyAdamasStr* pat, PyAdamasStr* repl, PyAdamasStr* text, int64_t count,
                          int64_t flags) {
-    const char* err = NULL;
-    int lease = -1;
-    ReProg* g = re_prog_acquire((const unsigned char*)pat->data, (int)pat->len, flags, &err,
-                                &lease);
-    if (!g) pa_raise_c("ValueError", err ? err : "bad pattern");
-    int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    ReBuf b = {NULL, 0, 0};
-    int64_t pos = 0, done = 0;
-    while (pos <= text->len && (count <= 0 || done < count) && find_next(g, text, pos, caps, 0)) {
-        buf_add(&b, text->data + pos, (size_t)(caps[0] - pos));
-        PyAdamasMatch tmp;
-        memset(&tmp, 0, sizeof tmp);
-        tmp.text = text;
-        tmp.ngroups = g->ngroups;
-        tmp.caps = caps;
-        tmp.names = g->names;
-        tmp.nnames = g->nnames;
-        add_repl(&b, repl->data, repl->len, &tmp);
-        done++;
-        if (caps[1] == caps[0]) {
-            pos = re_skip_char(text, caps[1], &b);
-        } else {
-            pos = caps[1];
-        }
-    }
-    if (pos < text->len) buf_add(&b, text->data + pos, (size_t)(text->len - pos));
-    PyAdamasStr* out = str_new(b.p ? b.p : "", (int64_t)b.n);
-    free(b.p);
-    caps_drop(caps, stackcaps);
-    re_prog_release(g, lease);
-    return (int64_t)pa_tuple_new_filled(2, 2, (int64_t)(uintptr_t)out, done, 0, 0);
+    return sub_impl(NULL, pat, repl, 0, text, count, flags, 1);
 }
 
 int64_t pa_re_subn(PyAdamasRegex* re, PyAdamasStr* repl, PyAdamasStr* text, int64_t count) {
-    if (!re) pa_raise_c("AttributeError", "NoneType has no regex method");
-    int64_t ncap = 2 * (int64_t)(re->prog.ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    ReBuf b = {NULL, 0, 0};
-    int64_t pos = 0, done = 0;
-    while (pos <= text->len && (count <= 0 || done < count) &&
-           find_next(&re->prog, text, pos, caps, 0)) {
-        buf_add(&b, text->data + pos, (size_t)(caps[0] - pos));
-        PyAdamasMatch tmp;
-        memset(&tmp, 0, sizeof tmp);
-        tmp.text = text;
-        tmp.ngroups = re->prog.ngroups;
-        tmp.caps = caps;
-        tmp.names = re->prog.names;
-        tmp.nnames = re->prog.nnames;
-        add_repl(&b, repl->data, repl->len, &tmp);
-        done++;
-        if (caps[1] == caps[0]) {
-            pos = re_skip_char(text, caps[1], &b);
-        } else {
-            pos = caps[1];
-        }
-    }
-    if (pos < text->len) buf_add(&b, text->data + pos, (size_t)(text->len - pos));
-    PyAdamasStr* out = str_new(b.p ? b.p : "", (int64_t)b.n);
-    free(b.p);
-    caps_drop(caps, stackcaps);
-    return (int64_t)pa_tuple_new_filled(2, 2, (int64_t)(uintptr_t)out, done, 0, 0);
+    return sub_impl(re, NULL, repl, 0, text, count, 0, 1);
 }
+
 int64_t pa_re_sub_fn(PyAdamasRegex* re, int64_t closure, PyAdamasStr* text, int64_t count) {
-    if (!re) pa_raise_c("AttributeError", "NoneType has no regex method");
-    ReProg* g = &re->prog;
-    int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    ReBuf b = {NULL, 0, 0};
-    int64_t pos = 0, done = 0;
-    while (pos <= text->len && (count <= 0 || done < count) && find_next(g, text, pos, caps, 0)) {
-        buf_add(&b, text->data + pos, (size_t)(caps[0] - pos));
-        PyAdamasMatch* m = match_new(text, g->ngroups, caps, g->names, g->nnames);
-        pa_gc_pin(m);
-        PyAdamasStr* r = (PyAdamasStr*)pa_call1((void*)closure, (int64_t)(uintptr_t)m);
-        pa_gc_unpin(m);
-        if (r) {
-            buf_add(&b, r->data, (size_t)r->len);
-            pa_rc_dec(r);
+    PA_PIN_SCOPE(re);
+    PA_PIN_SCOPE(text);
+    return sub_impl(re, NULL, NULL, closure, text, count, 0, 0);
+}
+
+static int64_t split_impl(PyAdamasRegex* re, PyAdamasStr* pat, PyAdamasStr* text,
+                          int64_t maxsplit, int64_t flags) {
+    ReMatchCursor c;
+    cursor_open(&c, re, pat, text, flags);
+    PyAdamasList* out = pa_list_new(0, 1);
+    pa_rc_temp(out);
+    int64_t last = 0, done = 0;
+    while ((!maxsplit || done < maxsplit) && cursor_next(&c, 0)) {
+        PyAdamasStr* piece = str_new(text->data + last, c.caps[0] - last);
+        pa_list_append(out, (int64_t)piece, 2);
+        for (int64_t i = 1; i <= c.prog->ngroups; ++i) {
+            int64_t a = c.caps[2 * i], b = c.caps[2 * i + 1];
+            PyAdamasStr* group = a >= 0 && b >= a ? str_new(text->data + a, b - a) : str_new("", 0);
+            pa_list_append(out, (int64_t)group, 2);
         }
-        pa_rc_dec(m);
+        last = c.pos;
         done++;
-        if (caps[1] == caps[0]) {
-            pos = re_skip_char(text, caps[1], &b);
-        } else {
-            pos = caps[1];
-        }
     }
-    if (pos < text->len) buf_add(&b, text->data + pos, (size_t)(text->len - pos));
-    PyAdamasStr* out = str_new(b.p ? b.p : "", (int64_t)b.n);
-    free(b.p);
-    caps_drop(caps, stackcaps);
+    pa_list_append(out, (int64_t)str_new(text->data + last, text->len - last), 2);
+    pa_rc_temp_take(out);
+    cursor_close(&c);
     return (int64_t)out;
 }
 
 int64_t pa_re_split_str(PyAdamasStr* pat, PyAdamasStr* text, int64_t maxsplit, int64_t flags) {
-    const char* err = NULL;
-    int lease = -1;
-    ReProg* g = re_prog_acquire((const unsigned char*)pat->data, (int)pat->len, flags, &err,
-                                &lease);
-    if (!g) pa_raise_c("ValueError", err ? err : "bad pattern");
-    int64_t ncap = 2 * (int64_t)(g->ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    PyAdamasList* out = pa_list_new(0, 1);
-    pa_gc_pin(out);
-    int64_t pos = 0, last = 0, done = 0;
-    while (pos <= text->len && (maxsplit <= 0 || done < maxsplit) &&
-           find_next(g, text, pos, caps, 0)) {
-        PyAdamasStr* s = str_new(text->data + last, caps[0] - last);
-        pa_list_append(out, (int64_t)s, 2);
-        for (int64_t gi = 1; gi <= g->ngroups; ++gi) {
-            int64_t a = caps[2 * gi], b = caps[2 * gi + 1];
-            pa_list_append(out, (int64_t)(a >= 0 && b >= a
-                                                ? str_new(text->data + a, b - a)
-                                                : str_new("", 0)), 2);
-        }
-        done++;
-        last = caps[1];
-        if (caps[1] == caps[0]) {
-            pos = re_skip_char(text, caps[1], NULL);
-        } else {
-            pos = caps[1];
-        }
-    }
-    PyAdamasStr* tail = str_new(text->data + last, text->len - last);
-    pa_list_append(out, (int64_t)tail, 2);
-    pa_gc_unpin(out);
-    caps_drop(caps, stackcaps);
-    re_prog_release(g, lease);
-    return (int64_t)out;
+    return split_impl(NULL, pat, text, maxsplit, flags);
 }
 
 int64_t pa_re_split(PyAdamasRegex* re, PyAdamasStr* text, int64_t maxsplit) {
-    if (!re) pa_raise_c("AttributeError", "NoneType has no regex method");
-    int64_t ncap = 2 * (int64_t)(re->prog.ngroups + 1);
-    int64_t stackcaps[RE_CAPS_STACK];
-    int64_t* caps = caps_take(ncap, stackcaps);
-    PyAdamasList* out = pa_list_new(0, 1);
-    pa_gc_pin(out);
-    int64_t pos = 0, last = 0, done = 0;
-    while (pos <= text->len && (maxsplit <= 0 || done < maxsplit) &&
-           find_next(&re->prog, text, pos, caps, 0)) {
-        PyAdamasStr* s = str_new(text->data + last, caps[0] - last);
-        pa_list_append(out, (int64_t)s, 2);
-        for (int64_t gi = 1; gi <= re->prog.ngroups; ++gi) {
-            int64_t a = caps[2 * gi], b = caps[2 * gi + 1];
-            pa_list_append(out, (int64_t)(a >= 0 && b >= a
-                                                ? str_new(text->data + a, b - a)
-                                                : str_new("", 0)), 2);
-        }
-        done++;
-        last = caps[1];
-        if (caps[1] == caps[0]) {
-            pos = re_skip_char(text, caps[1], NULL);
-        } else {
-            pos = caps[1];
-        }
-    }
-    PyAdamasStr* tail = str_new(text->data + last, text->len - last);
-    pa_list_append(out, (int64_t)tail, 2);
-    pa_gc_unpin(out);
-    caps_drop(caps, stackcaps);
-    return (int64_t)out;
+    return split_impl(re, NULL, text, maxsplit, 0);
 }
 
 int64_t pa_re_escape(PyAdamasStr* s) {
     static const char specials[] = "\\^$.*+?{}[]|()-#&~ \t\n\r\v\f";
-    ReBuf b = {NULL, 0, 0};
+    int64_t mark = pa_rc_mark();
+    ReBuf b = {0};
     for (int64_t i = 0; i < s->len; ++i) {
         char c = s->data[i];
         if (c && strchr(specials, c)) buf_ch(&b, '\\');
         buf_ch(&b, c);
     }
     PyAdamasStr* out = str_new(b.p ? b.p : "", (int64_t)b.n);
-    free(b.p);
+    pa_rc_cleanup(mark);
     return (int64_t)out;
 }
-
-/* No-op: compiled patterns live in the small pinned LRU cache above. */
-void pa_re_purge(void) {}

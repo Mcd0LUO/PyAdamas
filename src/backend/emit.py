@@ -26,27 +26,13 @@ def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movsd", sa, "%xmm0")
         emit1(st, "xorpd", "%xmm1, %xmm1")
         emit2(st, "ucomisd", "%xmm1", "%xmm0")
-        if next_block_is(st, f, ins.tgt2):
-            # Omit unconditional jump when either branch target is the next emitted block.
-            emit1(st, "jne", block_label(f.idx, ins.tgt))
-        elif next_block_is(st, f, ins.tgt):
-            emit1(st, "je", block_label(f.idx, ins.tgt2))
-        else:
-            emit1(st, "jne", block_label(f.idx, ins.tgt))
-            emit1(st, "jp", block_label(f.idx, ins.tgt))
-            emit1(st, "jmp", block_label(f.idx, ins.tgt2))
+        o2_emit_fp_truth_branch(st, f, ins.tgt, ins.tgt2)
         return
-    if is_heap_truth_ty(aty):
-        # str/list/tuple/dict/set truthiness checks length at +0 (empty is false).
+    if is_heap_truth_ty(f, aty):
+        # Heap sequence and mapping truth tests read length at +0.
         emit2(st, "movq", sa, "%rax")
         emit2(st, "cmpq", "$0", "(%rax)")
-        if next_block_is(st, f, ins.tgt2):
-            emit1(st, "jne", block_label(f.idx, ins.tgt))
-        elif next_block_is(st, f, ins.tgt):
-            emit1(st, "je", block_label(f.idx, ins.tgt2))
-        else:
-            emit1(st, "jne", block_label(f.idx, ins.tgt))
-            emit1(st, "jmp", block_label(f.idx, ins.tgt2))
+        emit_nonzero_branch(st, f, ins)
         return
     if len(sa) > 0 and sa[0] == "$":
         v: int = int(sa[1:])
@@ -57,6 +43,10 @@ def gen_branch(st: EmitState, f: Func, ins: Inst) -> None:
             emit1(st, "jmp", block_label(f.idx, tgt))
         return
     emit2(st, "cmpq", "$0", sa)
+    emit_nonzero_branch(st, f, ins)
+
+
+def emit_nonzero_branch(st: EmitState, f: Func, ins: Inst) -> None:
     if next_block_is(st, f, ins.tgt2):
         emit1(st, "jne", block_label(f.idx, ins.tgt))
     elif next_block_is(st, f, ins.tgt):
@@ -77,7 +67,7 @@ def gen_setjmp(st: EmitState, f: Func, ins: Inst) -> None:
     # jmp_buf is the first field of the handler record; longjmp returns non-zero in %rax.
     # Use _setjmp instead of setjmp to avoid saving the signal mask on every call.
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
-    emit1(st, "call", st.abi.setjmp_sym)
+    emit_machine_call(st, st.abi.setjmp_sym)
     emit1(st, "movslq", "%eax, %rax")
     emit2(st, "movq", "%rax", dst_mop(f, st, ins.dst))
 
@@ -321,7 +311,7 @@ def emit_rc_temp(st: EmitState, f: Func, v: int) -> None:
     emit1(st, "incq", t_len)
     emit(st, "\tjmp .Ltmpdone_" + asm_number(st, done, 0))
     emit(st, ".Ltmpslow_" + asm_number(st, slow, 0) + ":")
-    emit(st, "\tcall pa_rc_temp")
+    emit_machine_call(st, "pa_rc_temp")
     emit(st, ".Ltmpdone_" + asm_number(st, done, 0) + ":")
 
 def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
@@ -375,7 +365,7 @@ def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
     emit(st, "\tmovq %rdx, (%r11,%rax,8)")
     emit(st, "\tjmp .Ltkdone_" + asm_number(st, done, 0))
     emit(st, ".Ltkslow_" + asm_number(st, slow, 0) + ":")
-    emit(st, "\tcall pa_rc_temp_take")
+    emit_machine_call(st, "pa_rc_temp_take")
     emit(st, ".Ltkdone_" + asm_number(st, done, 0) + ":")
 
 def emit_rc_mark(st: EmitState, f: Func, ins: Inst) -> None:
@@ -401,7 +391,7 @@ def emit_rc_cleanup(st: EmitState, f: Func, ins: Inst) -> None:
     else:
         emit2(st, "cmpq", abi_tls(st, "temp_len"), abi_arg_i(st, 0))
     emit(st, "\tje .Lcln_" + asm_number(st, skip, 0))
-    emit(st, "\tcall pa_rc_cleanup")
+    emit_machine_call(st, "pa_rc_cleanup")
     emit(st, ".Lcln_" + asm_number(st, skip, 0) + ":")
 
 def any_tag_arg(f: Func, rt: str, v: int) -> str:
@@ -430,7 +420,7 @@ def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
         if rt == "pa_any_arith":
             abi_emit_int_arg(st, first + 5, "$" + str(any_reuse_arg(st, f, ins)))
         if rt == "pa_any_cmp":
-            emit1(st, "call", "pa_any_cmp_t")
+            emit_machine_call(st, "pa_any_cmp_t")
         else:
             abi_call_pair(st, rt + "_t")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
@@ -456,7 +446,7 @@ def gen_any_tagged(st: EmitState, f: Func, ins: Inst) -> None:
         callee2 = "pa_any_to_f64_t"
     elif rt == "pa_any_to_i64":
         callee2 = "pa_any_to_i64_t"
-    emit1(st, "call", callee2)
+    emit_machine_call(st, callee2)
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         d3: str = dst_mop(f, st, ins.dst)
         if rt == "pa_any_to_f64":
@@ -489,7 +479,7 @@ def gen_rc_rt(st: EmitState, f: Func, ins: Inst) -> bool:
     if ins.rt == "pa_rc_dec_exit":
         # Exit-time global root release (not hot; ordinary 1-pointer call).
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
-        emit1(st, "call", "pa_rc_dec_exit")
+        emit_machine_call(st, "pa_rc_dec_exit")
         return True
     if ins.rt == "pa_rc_temp":
         emit_rc_temp(st, f, ins.uses[0])
@@ -507,13 +497,13 @@ def gen_rc_rt(st: EmitState, f: Func, ins: Inst) -> bool:
             gen_rc_unknown_tagged(st, f, ins)
             return True
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
-        emit1(st, "call", ins.rt)
+        emit_machine_call(st, ins.rt)
         return True
     if ins.rt == "pa_rc_cleanup":
         emit_rc_cleanup(st, f, ins)
         return True
     if ins.rt == "pa_vt_shutdown" or ins.rt == "pa_gc_shutdown" or ins.rt == "pa_rc_shutdown":
-        emit1(st, "call", ins.rt)
+        emit_machine_call(st, ins.rt)
         return True
     return False
 
@@ -528,29 +518,29 @@ def gen_fp_rt(st: EmitState, f: Func, ins: Inst) -> bool:
         case "pa_any_from_f64":
             # Single double arg in %xmm0, returns i64 (or boxed float pointer) in %rax.
             emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
                 emit_call_dst_tag(st, f, ins)
         case "pa_print_f64":
             # PrintF64 takes a single float arg in %xmm0.
             emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
         case "pa_fmt_f64":
             abi_emit_arg(st, 0, 1, 0, src_mop(f, st, ins.uses[0]))
             abi_emit_arg(st, 1, 0, 0, src_mop(f, st, ins.uses[1]))
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
         case "pa_sys_float_info_f":
             emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
         case "pa_math_fabs":
             # Single double arg in %xmm0, returns double in %xmm0.
             emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
         case _:
@@ -562,7 +552,7 @@ def gen_special_abi_rt(st: EmitState, f: Func, ins: Inst) -> bool:
             ins.rt == "pa_float_as_integer_ratio" or ins.rt == "pa_hash_f64"):
         # Single double arg in %xmm0, returns non-float (bool/str*/tuple*/i64) in %rax.
         emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
-        emit1(st, "call", ins.rt)
+        emit_machine_call(st, ins.rt)
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             df1: str = dst_mop(f, st, ins.dst)
             if df1 != "%rax":
@@ -572,54 +562,54 @@ def gen_special_abi_rt(st: EmitState, f: Func, ins: Inst) -> bool:
         case "pa_round_f64":
             abi_emit_arg(st, 0, 1, 0, src_mop(f, st, ins.uses[0]))
             abi_emit_arg(st, 1, 0, 0, src_mop(f, st, ins.uses[1]))
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
         case "pa_eh_land":
             emit2(st, "movq", "%rax", st.abi.arg_int[0])
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
         case "pa_list_sum_f64" | "pa_range_sum_f64":
             abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
             abi_emit_arg(st, 1, 1, 0, src_mop(f, st, ins.uses[1]))
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
         case "pa_list_contains_f64":
             abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
             abi_emit_arg(st, 1, 1, 0, src_mop(f, st, ins.uses[1]))
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
         case "pa_chan_send_f":
             abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
             abi_emit_arg(st, 1, 1, 0, src_mop(f, st, ins.uses[1]))
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
         case "pa_big_from_f64":
             emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
         case "pa_buffer_set_f64":
             abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
             abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
             abi_emit_arg(st, 2, 1, 0, src_mop(f, st, ins.uses[2]))
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
         case "pa_complex_new":
             emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
             emit_fp_arg(st, src_mop(f, st, ins.uses[1]), "%xmm1")
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
-        case "pa_big_cmp_f64":
+        case "pa_big_cmp_f64" | "pa_num_cmp_i64_f64":
             abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
             abi_emit_arg(st, 1, 1, 0, src_mop(f, st, ins.uses[1]))
-            emit1(st, "call", ins.rt)
+            emit_machine_call(st, ins.rt)
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
         case "pa_asyncio_sleep":
             # Double arg in %xmm0, returns coroutine pointer in %rax.
             emit_fp_arg(st, src_mop(f, st, ins.uses[0]), "%xmm0")
-            emit1(st, "call", "pa_asyncio_sleep")
+            emit_machine_call(st, "pa_asyncio_sleep")
             if ins.dst >= 0 and f.use_count[ins.dst] > 0:
                 emit_rt_rax_result(st, f, ins)
                 emit_call_dst_tag(st, f, ins)
@@ -656,7 +646,7 @@ def gen_sqrt_rt(st: EmitState, f: Func, ins: Inst) -> bool:
             emit2(st, "sqrtsd", "%xmm0", "%xmm0")
             emit1(st, "jmp", ".Lsqrtdone_" + asm_number(st, done0, 0))
             emit(st, ".Lsqrtneg_" + asm_number(st, cold0, 0) + ":")
-            emit1(st, "call", "pa_math_sqrt")
+            emit_machine_call(st, "pa_math_sqrt")
             emit(st, ".Lsqrtdone_" + asm_number(st, done0, 0) + ":")
             dd0: str = dst_mop(f, st, ins.dst)
             move_fp(st, dd0, "%xmm0")
@@ -687,7 +677,7 @@ def gen_generic_rt(st: EmitState, f: Func, ins: Inst) -> None:
     if f.plan.opt2 == 1 and callee == "pa_dict_bump_str" and indexed_str_key(st, f, ins):
         emit_str_bump(st)
     else:
-        emit1(st, "call", callee)
+        emit_machine_call(st, callee)
     if ins.dst >= 0:
         if f.use_count[ins.dst] > 0:
             d: str = dst_mop(f, st, ins.dst)
@@ -714,7 +704,7 @@ def gen_native_rt(st: EmitState, f: Func, ins: Inst) -> None:
         ni += 1
     nlocs: list[list[int]] = classify_args_abi(st.abi, ntypes)
     abi_emit_native_args(st, f, ins, nlocs)
-    emit1(st, "call", ins.rt)
+    emit_machine_call(st, ins.rt)
     if ins.dst >= 0:
         if f.use_count[ins.dst] > 0:
             nd: str = dst_mop(f, st, ins.dst)
@@ -805,7 +795,7 @@ def is_native_mod_rt(name: str) -> bool:
 
 def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
     # List construction (-O0): pa_list_new(n, kind) plus per-element append.
-    # pa_list_append(list, elem, heap_kind)。
+    # pa_list_append(list, elem, heap_kind).
     kind: int = container_elem_kind(f.types, ins.typ)
     # Recover unset MakeList imm=3: 1 if all elements share a heap type, else 2.
     if kind == 3 and len(ins.uses) > 0:
@@ -813,7 +803,7 @@ def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
     d: str = dst_mop(f, st, ins.dst)
     emit2(st, "movq", "$" + str(text_reserve_hint(f, st, ins)), st.abi.arg_int[0])
     emit2(st, "movq", "$" + str(kind), st.abi.arg_int[1])
-    emit1(st, "call", "pa_list_new")
+    emit_machine_call(st, "pa_list_new")
     emit2(st, "movq", "%rax", d)
     i: int = 0
     while i < len(ins.uses):
@@ -832,5 +822,5 @@ def gen_list_new(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", d, st.abi.arg_int[0])
         emit2(st, "movq", src_mop(f, st, ins.uses[i]), st.abi.arg_int[1])
         emit2(st, "movq", "$" + str(hk), st.abi.arg_int[2])
-        emit1(st, "call", "pa_list_append")
+        emit_machine_call(st, "pa_list_append")
         i += 1

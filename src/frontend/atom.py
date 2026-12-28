@@ -6,6 +6,11 @@ def _Parser___init__(self: Parser, toks: list[Tok]) -> None:
     self.pending_kinds = []
     # Current token line recorded on parse failure for typecheck diagnostics.
     self.err_line = 0
+    self.err_col = 0
+    self.err_end_line = 0
+    self.err_end_col = 0
+    self.walrus_ok = 1
+    self.canonical_parse = 0
 
 
 def _Parser_cur(self: Parser) -> Tok:
@@ -48,8 +53,9 @@ def _Parser_expect(self: Parser, kind: str) -> Tok:
 
 
 def _Parser_skip_newlines(self: Parser) -> None:
-    while self.at('NEWLINE') or self.at(';'):
+    while self.at('NEWLINE'):
         self.adv()
+
 
 
 def _Parser_at_stmt_end(self: Parser) -> bool:
@@ -70,7 +76,7 @@ def _Parser_parse(self: Parser) -> Node:
     self.skip_newlines()
     while not self.at('END'):
         try:
-            mod.kids.append(self.parse_statement())
+            self.parse_stmt_line(mod.kids)
         except ValueError:
             if self.err_line == 0:
                 self.err_line = self.cur().line
@@ -155,7 +161,7 @@ def _Parser_parse_suite(self: Parser) -> list[Node]:
         self.adv()
         self.skip_newlines()
         while not self.at('DEDENT') and not self.at('END'):
-            body.append(self.parse_statement())
+            self.parse_stmt_line(body)
             self.skip_newlines()
         if self.at('DEDENT'):
             self.adv()
@@ -168,6 +174,8 @@ def _Parser_parse_suite(self: Parser) -> list[Node]:
             ns.line = line0
             body.append(ns)
             if self.eat(';'):
+                if self.at(';'):
+                    raise ValueError('invalid syntax')
                 if self.at('NEWLINE') or self.at('END'):
                     break
                 continue
@@ -223,7 +231,10 @@ def _Parser_parse_for(self: Parser, is_async: bool) -> Node:
     n: Node = new_node('FOR', head)
     one_group(n, 'target:', self.parse_target_list())
     self.expect('in')
+    wf: int = self.walrus_ok
+    self.walrus_ok = 0
     one_group(n, 'iter:', self.parse_expr_list())
+    self.walrus_ok = wf
     self.expect(':')
     add_group(n, 'body:', self.parse_suite())
     if self.at('else'):
@@ -238,7 +249,9 @@ def _Parser_parse_try(self: Parser) -> Node:
     n: Node = new_node('TRY', 'Try')
     self.expect(':')
     add_group(n, 'body:', self.parse_suite())
+    has_except: int = 0
     while self.at('except'):
+        has_except = 1
         self.adv()
         ename: str = ''
         etype: Node = Node()
@@ -263,13 +276,19 @@ def _Parser_parse_try(self: Parser) -> Node:
         n.exc_types = push_node(n.exc_types, etype)
         add_group(n, 'except ' + ename + ':', self.parse_suite())
     if self.at('else'):
+        if has_except == 0:
+            raise ValueError("'try' with 'else' requires 'except'")
         self.adv()
         self.expect(':')
         n.elsebody = self.parse_suite()
+    has_finally: int = 0
     if self.at('finally'):
+        has_finally = 1
         self.adv()
         self.expect(':')
         add_group(n, 'finally:', self.parse_suite())
+    if has_except == 0 and has_finally == 0:
+        raise ValueError("'try' requires 'except' or 'finally'")
     return n
 
 
@@ -284,7 +303,10 @@ def _Parser_parse_with(self: Parser, is_async: bool) -> Node:
         self.adv()
     as_targets: list[str] = []
     while True:
+        ww: int = self.walrus_ok
+        self.walrus_ok = 0
         n.kids.append(self.parse_namedexpr())
+        self.walrus_ok = ww
         if self.at('as'):
             self.adv()
             wt: Node = self.parse_target()
@@ -395,26 +417,48 @@ def _Parser_parse_arguments(self: Parser) -> tuple[list[ArgRec], list[Node], lis
     defaults: list[Node] = []
     kw_defaults: list[Node] = []
     kwonly: bool = False
+    seen_slash: int = 0
+    seen_star: int = 0
+    seen_bare_star: int = 0
+    bare_star_ok: int = 0
+    seen_default_pos: int = 0
+    names: dict[str, int] = {}
     self.pending_annots = []
     self.pending_kinds = []
     if self.at(')'):
         return (args_info, defaults, kw_defaults)
     while True:
         if self.at('*'):
+            if seen_star == 1:
+                raise ValueError('* may appear only once in parameter list')
             self.adv()
             if self.at(',') or self.at(')'):
                 kwonly = True
+                seen_star = 1
+                seen_bare_star = 1
+                bare_star_ok = 0
             else:
-                av: ArgRec = make_arg(self.expect('NAME').text, 'vararg')
+                an: str = self.expect('NAME').text
+                if an in names:
+                    raise ValueError("duplicate argument '" + an + "' in function definition")
+                names[an] = 1
+                av: ArgRec = make_arg(an, 'vararg')
                 if self.eat(':'):
                     av.ann = self.parse_annotation_expr()
                 args_info.append(av)
                 self.pending_annots.append(av.ann)
                 self.pending_kinds.append('var')
                 kwonly = True
+                seen_star = 1
         elif self.at('**'):
+            if seen_bare_star == 1 and bare_star_ok == 0:
+                raise ValueError('named arguments must follow bare *')
             self.adv()
-            ak: ArgRec = make_arg(self.expect('NAME').text, 'kwarg')
+            an2: str = self.expect('NAME').text
+            if an2 in names:
+                raise ValueError("duplicate argument '" + an2 + "' in function definition")
+            names[an2] = 1
+            ak: ArgRec = make_arg(an2, 'kwarg')
             if self.eat(':'):
                 ak.ann = self.parse_annotation_expr()
             args_info.append(ak)
@@ -423,12 +467,22 @@ def _Parser_parse_arguments(self: Parser) -> tuple[list[ArgRec], list[Node], lis
             self.eat(',')
             break
         elif self.at('/'):
+            if seen_slash == 1:
+                raise ValueError('/ may appear only once in parameter list')
+            if kwonly == 1 or seen_star == 1:
+                raise ValueError('/ must be before * parameters')
+            if len(args_info) == 0:
+                raise ValueError('at least one argument must precede /')
             self.adv()
             for ap in args_info:
                 if ap.kind == 'arg':
                     ap.kind = 'posonly'
+            seen_slash = 1
         else:
             aname: str = self.expect('NAME').text
+            if aname in names:
+                raise ValueError("duplicate argument '" + aname + "' in function definition")
+            names[aname] = 1
             akind: str = 'arg'
             if kwonly:
                 akind = 'kwonly'
@@ -440,7 +494,10 @@ def _Parser_parse_arguments(self: Parser) -> tuple[list[ArgRec], list[Node], lis
             self.pending_annots.append(an_node)
             has_def: int = 0
             if self.eat('='):
+                w0: int = self.walrus_ok
+                self.walrus_ok = 0
                 dv: Node = self.parse_namedexpr()
+                self.walrus_ok = w0
                 has_def = 1
                 if kwonly:
                     kw_defaults.append(dv)
@@ -448,19 +505,25 @@ def _Parser_parse_arguments(self: Parser) -> tuple[list[ArgRec], list[Node], lis
                     defaults.append(dv)
             args_info.append(aa)
             if kwonly:
+                bare_star_ok = 1
                 if has_def == 1:
                     self.pending_kinds.append('kwd')
                 else:
                     self.pending_kinds.append('kw')
             else:
                 if has_def == 1:
+                    seen_default_pos = 1
                     self.pending_kinds.append('posd')
                 else:
+                    if seen_default_pos == 1:
+                        raise ValueError('parameter without a default follows parameter with a default')
                     self.pending_kinds.append('pos')
         if not self.eat(','):
             break
         if self.at(')'):
             break
+    if seen_bare_star == 1 and bare_star_ok == 0:
+        raise ValueError('named arguments must follow bare *')
     return (args_info, defaults, kw_defaults)
 
 
@@ -607,7 +670,10 @@ def _Parser_parse_simple_statement(self: Parser) -> Node:
         self.adv()
         n0: Node = new_node('BIN', 'Return')
         if not self.at_stmt_end():
+            w0: int = self.walrus_ok
+            self.walrus_ok = 0
             n0.kids.append(self.parse_expr_list())
+            self.walrus_ok = w0
         return n0
     if k == 'break':
         self.adv()
@@ -622,18 +688,24 @@ def _Parser_parse_simple_statement(self: Parser) -> Node:
         self.adv()
         n1: Node = new_node('BIN', 'Raise')
         if not self.at_stmt_end():
+            w1: int = self.walrus_ok
+            self.walrus_ok = 0
             n1.kids.append(self.parse_namedexpr())
             if self.at('from'):
                 self.adv()
                 n1.kids.append(self.parse_namedexpr())
+            self.walrus_ok = w1
         return n1
     if k == 'assert':
         self.adv()
         n2: Node = new_node('BIN', 'Assert')
+        w2: int = self.walrus_ok
+        self.walrus_ok = 0
         n2.kids.append(self.parse_namedexpr())
         if self.eat(','):
             # Store assert message in group (AST dump prints only test; lowering evaluates msg to str).
             one_group(n2, 'msg:', self.parse_namedexpr())
+        self.walrus_ok = w2
         return n2
     if k == 'global' or k == 'nonlocal':
         self.adv()
@@ -666,12 +738,18 @@ def _Parser_parse_simple_statement(self: Parser) -> Node:
         return self.parse_import_from()
     if k == 'NAME' and self.cur().text == 'struct' and self.looks_like_struct_def():
         return self.parse_structdef()
+    w3: int = self.walrus_ok
+    self.walrus_ok = 0
     first: Node = self.parse_expr_list()
+    self.walrus_ok = w3
     if self.at('='):
         targets: list[Node] = [first]
         value: Node = Node()
         while self.eat('='):
+            w4: int = self.walrus_ok
+            self.walrus_ok = 0
             rhs: Node = self.parse_expr_list()
+            self.walrus_ok = w4
             if self.at('='):
                 targets.append(rhs)
             else:
@@ -687,7 +765,10 @@ def _Parser_parse_simple_statement(self: Parser) -> Node:
         self.adv()
         n5: Node = new_node('LABELED', 'AugAssign(' + aug + ')')
         one_group(n5, 'target:', first)
+        w5: int = self.walrus_ok
+        self.walrus_ok = 0
         one_group(n5, 'value:', self.parse_expr_list())
+        self.walrus_ok = w5
         return n5
     if self.at(':'):
         self.adv()
@@ -695,7 +776,10 @@ def _Parser_parse_simple_statement(self: Parser) -> Node:
         one_group(n6, 'target:', first)
         one_group(n6, 'annotation:', self.parse_annotation_expr())
         if self.eat('='):
+            w6: int = self.walrus_ok
+            self.walrus_ok = 0
             one_group(n6, 'value:', self.parse_expr_list())
+            self.walrus_ok = w6
         return n6
     n7: Node = new_node('BIN', 'ExprStmt')
     n7.kids.append(first)
@@ -712,46 +796,6 @@ def _Parser_aug_kind(self: Parser, k: str) -> str:
             return ''
 
 
-def _Parser_parse_import(self: Parser) -> Node:
-    self.adv()
-    head: str = 'Import'
-    bound: list[str] = []
-    while True:
-        nm: str = self.parse_dotted_name()
-        bname: str = nm
-        if self.at('as'):
-            self.adv()
-            bname = self.expect('NAME').text
-            nm = nm + ' as ' + bname
-        head += ' ' + nm
-        bound.append(bname)
-        if not self.eat(','):
-            break
-    n: Node = new_node('LEAF', head)
-    n.imp_names = bound
-    return n
-
-
-def _Parser_parse_cimport(self: Parser) -> Node:
-    self.adv()
-    head: str = 'CImport'
-    while True:
-        nm: str = self.parse_dotted_name()
-        if self.at('as'):
-            self.adv()
-            nm = nm + ' as ' + self.expect('NAME').text
-        head += ' ' + nm
-        if not self.eat(','):
-            break
-    return new_node('LEAF', head)
-
-
-def _Parser_parse_dotted_name(self: Parser) -> str:
-    nm: str = self.expect('NAME').text
-    while self.at('.'):
-        self.adv()
-        nm += '.' + self.expect('NAME').text
-    return nm
 
 
 def _Parser_parse_import_from(self: Parser) -> Node:
@@ -816,6 +860,8 @@ def _Parser_parse_expr_list(self: Parser) -> Node:
 
 def _Parser_parse_namedexpr(self: Parser) -> Node:
     if self.cur().kind == 'NAME' and self.pk(1).kind == ':=':
+        if self.walrus_ok == 0:
+            raise ValueError('assignment expression not allowed in this context')
         n: Node = new_node('BIN', 'NamedExpr')
         n.line = self.cur().line
         n.kids.append(new_node('LEAF', 'Name(' + self.adv().text + ')'))
@@ -860,7 +906,10 @@ def _Parser_parse_lambda(self: Parser) -> Node:
         n.kw_defaults = linfo[2]
         n.params = format_lambda_params(n.args_info)
     self.expect(':')
+    wl: int = self.walrus_ok
+    self.walrus_ok = 0
     n.kids.append(self.parse_namedexpr())
+    self.walrus_ok = wl
     return n
 
 
@@ -869,43 +918,89 @@ def _Parser_parse_lambda_params(self: Parser) -> tuple[list[ArgRec], list[Node],
     defaults: list[Node] = []
     kw_defaults: list[Node] = []
     kwonly: bool = False
+    seen_slash: int = 0
+    seen_star: int = 0
+    seen_bare_star: int = 0
+    bare_star_ok: int = 0
+    seen_default_pos: int = 0
+    names: dict[str, int] = {}
     while True:
         if self.at('*'):
+            if seen_star == 1:
+                raise ValueError('* may appear only once in parameter list')
             self.adv()
             if self.at(','):
                 kwonly = True
+                seen_star = 1
+                seen_bare_star = 1
+                bare_star_ok = 0
             else:
-                av: ArgRec = make_arg(self.expect('NAME').text, 'vararg')
+                an0: str = self.expect('NAME').text
+                if an0 in names:
+                    raise ValueError("duplicate argument '" + an0 + "' in lambda")
+                names[an0] = 1
+                av: ArgRec = make_arg(an0, 'vararg')
                 args_info.append(av)
                 kwonly = True
+                seen_star = 1
         elif self.at('**'):
+            if seen_bare_star == 1 and bare_star_ok == 0:
+                raise ValueError('named arguments must follow bare *')
             self.adv()
-            ak: ArgRec = make_arg(self.expect('NAME').text, 'kwarg')
+            an1: str = self.expect('NAME').text
+            if an1 in names:
+                raise ValueError("duplicate argument '" + an1 + "' in lambda")
+            names[an1] = 1
+            ak: ArgRec = make_arg(an1, 'kwarg')
             args_info.append(ak)
             self.eat(',')
             break
         elif self.at('/'):
+            if seen_slash == 1:
+                raise ValueError('/ may appear only once in parameter list')
+            if kwonly == 1 or seen_star == 1:
+                raise ValueError('/ must be before * parameters')
+            if len(args_info) == 0:
+                raise ValueError('at least one argument must precede /')
             self.adv()
             for ap in args_info:
                 if ap.kind == 'arg':
                     ap.kind = 'posonly'
+            seen_slash = 1
         else:
             an: str = self.expect('NAME').text
+            if an in names:
+                raise ValueError("duplicate argument '" + an + "' in lambda")
+            names[an] = 1
             akind: str = 'arg'
             if kwonly:
                 akind = 'kwonly'
             aa: ArgRec = make_arg(an, akind)
+            has_def: int = 0
             if self.eat('='):
+                w1: int = self.walrus_ok
+                self.walrus_ok = 0
                 dv: Node = self.parse_namedexpr()
+                self.walrus_ok = w1
+                has_def = 1
                 if kwonly:
                     kw_defaults.append(dv)
                 else:
                     defaults.append(dv)
             args_info.append(aa)
+            if kwonly:
+                bare_star_ok = 1
+            else:
+                if has_def == 1:
+                    seen_default_pos = 1
+                elif seen_default_pos == 1:
+                    raise ValueError('parameter without a default follows parameter with a default')
         if not self.eat(','):
             break
         if self.at(':'):
             break
+    if seen_bare_star == 1 and bare_star_ok == 0:
+        raise ValueError('named arguments must follow bare *')
     return (args_info, defaults, kw_defaults)
 
 
@@ -1080,5 +1175,3 @@ def _Parser_chain_guard(self: Parser, cnt: int) -> None:
     # emit the same diagnostic instead of overflowing recursive typecheck.
     if cnt > 800:
         raise ValueError('expression nested too deeply')
-
-

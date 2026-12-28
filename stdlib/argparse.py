@@ -229,32 +229,6 @@ def _list_remove_action(items: list[_Action], target: _Action) -> None:
         i += 1
 
 
-def _split_file_lines(text: str) -> list[str]:
-    # ASCII/CRLF subset of str.splitlines: split on \r, \n and \r\n, terminators dropped.
-    lines: list[str] = []
-    cur: list[str] = []
-    i = 0
-    while i < len(text):
-        c = text[i]
-        if c == "\r":
-            if i + 1 < len(text) and text[i + 1] == "\n":
-                i += 1
-            lines.append("".join(cur))
-            cur = []
-            i += 1
-            continue
-        if c == "\n":
-            lines.append("".join(cur))
-            cur = []
-            i += 1
-            continue
-        cur.append(c)
-        i += 1
-    if len(cur) > 0:
-        lines.append("".join(cur))
-    return lines
-
-
 class _Action:
     option_strings: list[str]
     dest: str
@@ -1629,7 +1603,7 @@ class ArgumentParser:
                     fp.close()
             except OSError as err:
                 raise ArgumentError(str(err))
-            lines = _split_file_lines(text)
+            lines = text.splitlines()
             file_args: list[str] = []
             for line in lines:
                 for arg in self.convert_arg_line_to_args(line):

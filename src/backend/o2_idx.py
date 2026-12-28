@@ -437,7 +437,7 @@ def direct_index_branch(st: EmitState, f: Func, rows: list[Inst], i: int) -> boo
 # Keep checked reads on a contiguous hot path. The miss must execute
 # with the original frame, source location, argument and destination.
 def emit_checked_get(st: EmitState, d: str, floating: int) -> None:
-    emit1(st, "call", "pa_list_get")
+    emit_machine_call(st, "pa_list_get")
     if floating == 1:
         emit2(st, "movq", "%rax", "%xmm0")
         move_fp(st, d, "%xmm0")
@@ -465,7 +465,7 @@ def gen_index_get_o2(st: EmitState, f: Func, ins: Inst) -> None:
     if base_ty == "str":
         gen_str_index_o2(st, f, ins)
         return
-    separate: int = st.outline_reads == 1 and fpslot_patch_skip(f, st.cur_block, st.cur_pos)
+    separate: int = st.outline_reads == 1 and fpslot_preserved_by_index(f, st.cur_block, st.cur_pos)
     target: str = fresh_label(st, "idxmiss" if separate == 1 else "idxfast")
     done: str = fresh_label(st, "idxdone")
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), abi_arg_i(st, 0))
@@ -529,7 +529,7 @@ def o2i_index_load_tag(st: EmitState, f: Func, ins: Inst, have_regs: int) -> Non
     emit1(st, "jmp", done)
     emit(st, probe + ":")
     emit2(st, "movq", dst_mop(f, st, ins.dst), abi_arg_i(st, 0))
-    emit1(st, "call", "pa_any_load_tag")
+    emit_machine_call(st, "pa_any_load_tag")
     emit2(st, "movq", "%rax", tag_mem(f, ins.dst))
     emit(st, done + ":")
 
@@ -551,7 +551,7 @@ def gen_str_index_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "movq", "(%r10,%rax,8), %rax")
     emit1(st, "jmp", done)
     emit(st, slow + ":")
-    emit1(st, "call", "pa_str_char_at")
+    emit_machine_call(st, "pa_str_char_at")
     emit(st, done + ":")
     emit2(st, "movq", "%rax", dst_mop(f, st, ins.dst))
 
@@ -576,7 +576,7 @@ def gen_index_set_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit1(st, "js", neg)
     emit2(st, "xorl", "%edx", "%edx")
     emit2(st, "movq", "$" + str(hk), "%rcx")
-    emit1(st, "call", "pa_list_set")
+    emit_machine_call(st, "pa_list_set")
     emit(st, "\tud2")
     emit(st, neg + ":")
     emit2(st, "addq", "%rcx", "%rsi")
@@ -585,7 +585,7 @@ def gen_index_set_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", "%rcx", "%rsi")
     emit2(st, "xorl", "%edx", "%edx")
     emit2(st, "movq", "$" + str(hk), "%rcx")
-    emit1(st, "call", "pa_list_set")
+    emit_machine_call(st, "pa_list_set")
     emit(st, "\tud2")
     emit(st, fast + ":")
     if is_fp_ty(f.vtypes[ins.uses[2]]) == 1:
@@ -639,16 +639,16 @@ def gen_index_set_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit(st, slow + ":")
     emit2(st, "movq", src_mop(f, st, ins.uses[2]), "%rdx")
     emit2(st, "movq", "$" + str(hk), "%rcx")
-    emit1(st, "call", "pa_list_set")
+    emit_machine_call(st, "pa_list_set")
     emit1(st, "jmp", done)
     emit(st, decunk + ":")
     emit2(st, "movq", "%r8", "%rdi")
-    emit1(st, "call", "pa_rc_dec_unknown")
+    emit_machine_call(st, "pa_rc_dec_unknown")
     emit1(st, "jmp", done)
     if hk == 1:
         emit(st, decheap + ":")
         emit2(st, "movq", "%r8", "%rdi")
-        emit1(st, "call", "pa_rc_dec")
+        emit_machine_call(st, "pa_rc_dec")
     emit(st, done + ":")
 
 def gen_index_set_o2_fp(st: EmitState, f: Func, ins: Inst, hk: int, done: str) -> None:
@@ -668,6 +668,6 @@ def gen_index_set_o2_fp(st: EmitState, f: Func, ins: Inst, hk: int, done: str) -
     emit2(st, "movsd", src_mop(f, st, ins.uses[2]), "%xmm0")
     emit2(st, "movq", "%xmm0", "%rdx")
     emit2(st, "movq", "$" + str(hk), "%rcx")
-    emit1(st, "call", "pa_list_set")
+    emit_machine_call(st, "pa_list_set")
     emit1(st, "jmp", done)
     emit(st, done + ":")

@@ -65,8 +65,24 @@ def vt_method(m: IrMod, f: IrFn, env: Env, n: Node, recv: Node, ty: str, attr: s
     return -1
 
 
+def vt_check_transfers(f: IrFn, args: list[int], types: list[str]) -> None:
+    if vt_isolated() == 0:
+        return
+    # Both binders have flattened defaults and keywords; exclude the callee.
+    i: int = 0
+    while i < len(args):
+        t: str = types[i]
+        if t == "unknown":
+            t = fn_vty(f, args[i])
+        if (t != IR_INT and t != IR_BOOL and t != IR_FLOAT and t != IR_NONE and
+                t != "vthread" and not t.startswith("chan[") and t != "unknown"):
+            unsup("isolated go cannot transfer " + t)
+        i += 1
+
+
 def vt_spawn_pymod_values(m: IrMod, f: IrFn, callee: int, fi: int,
                           argv0: list[int], atys0: list[str]) -> int:
+    vt_check_transfers(f, argv0, atys0)
     params: list[str] = m.imports.functions[fi].params
     defs: list[str] = m.imports.functions[fi].defaults
     ret: str = m.imports.functions[fi].ret
@@ -118,7 +134,7 @@ def vt_spawn_pymod_values(m: IrMod, f: IrFn, callee: int, fi: int,
 def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str) -> int:
     fi: int = pymod_fn_row(m.imports, mod, member)
     if fi < 0:
-        unsup("go import " + mod + " member " + member + " (模块成员表未建模)")
+        unsup("go import " + mod + " member " + member + " (module member table not modeled)")
     params: list[str] = m.imports.functions[fi].params
     defs: list[str] = m.imports.functions[fi].defaults
     fn: Node = grp(call, "func:")[0]
@@ -150,7 +166,7 @@ def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str) 
     pos: int = 0
     while pos < len(args):
         if pos >= npos:
-            unsup("go import " + mod + " member " + member + " (位置实参过多)")
+            unsup("go import " + mod + " member " + member + "  (too many positional arguments)")
         pty0: str = params[pos]
         exp_p0: str = m.expect
         m.expect = pty0
@@ -171,9 +187,9 @@ def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str) 
                     pi = k2
             k2 += 1
         if pi < 0:
-            unsup("go import " + mod + " member " + member + " (未知关键字实参 " + kw_name[j] + ")")
+            unsup("go import " + mod + " member " + member + "  (unknown keyword argument " + kw_name[j] + ")")
         if hasv[pi] == 1:
-            unsup("go import " + mod + " member " + member + " (重复实参 " + kw_name[j] + ")")
+            unsup("go import " + mod + " member " + member + "  (duplicate argument " + kw_name[j] + ")")
         pty1: str = params[pi]
         exp_p1: str = m.expect
         m.expect = pty1
@@ -199,14 +215,14 @@ def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str) 
             i += 1
             continue
         if pty.startswith("*"):
-            unsup("go import " + mod + " member " + member + " (不支持 *args)")
+            unsup("go import " + mod + " member " + member + " (unsupported *args)")
         if hasv[i] == 0:
             if i < len(defs) and defs[i] != "":
                 if defs[i] == "x":
-                    unsup("go import " + mod + " member " + member + " 默认值不可字面化")
+                    unsup("go import " + mod + " member " + member + " default value is not literalizable")
                 vals[i] = pymod_call_default(m, f, fn, callee, i, pty, defs[i])
             else:
-                unsup("go import " + mod + " member " + member + " (实参不足)")
+                unsup("go import " + mod + " member " + member + "  (too few arguments)")
         argv0.append(vals[i])
         avatys.append(params[i])
         i += 1
@@ -231,16 +247,11 @@ def vt_go(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("go requires an unambiguous ordinary function: " + name)
     if f.self_name != name and expr_type(m, env, func) != fn_fty(m, fi):
         unsup("go function signature mismatch: " + name)
-    if vt_isolated() == 1:
-        for arg in maybe_grp(call, "args:"):
-            t: str = expr_type(m, env, arg)
-            if (t != IR_INT and t != IR_BOOL and t != IR_FLOAT and t != IR_NONE and
-                    t != "vthread" and not t.startswith("chan[") and t != "unknown"):
-                unsup("isolated go cannot transfer " + t)
     return gen_call_bind(m, f, env, call, func, fi, name, 1)
 
 
 def vt_spawn(m: IrMod, f: IrFn, fi: int, callee: int, args: list[int]) -> int:
+    vt_check_transfers(f, args, m.fn_info[fi - 1].params)
     # Keep prescanned indices for regular defs/methods/ctors; append wrapper bodies at end.
     idx: int = ft_wrap_fidx(m)
     wf: IrFn = IrFn(idx, "__pa_go_" + str(idx), IR_NONE)

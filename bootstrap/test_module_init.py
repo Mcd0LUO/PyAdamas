@@ -18,6 +18,49 @@ def bind(sources, contracts, *, stripped=False, external=None):
 
 
 class ModuleInitTests(unittest.TestCase):
+    def test_eager_aliases_follow_only_called_functions(self):
+        for code in ("B = get_limit()", "read = get_limit; B = read()",
+                     "read = get_limit\nagain: object = read\nB = again()",
+                     "def go():\n    read = get_limit\n    return read()\nB = go()",
+                     "def go():\n    def local(): return get_limit()\n"
+                     "    read = local\n    def nested(): return read()\n    return nested()\nB = go()",
+                     "read = get_limit\ndef go(): return read()\nB = go()"):
+            src = {"use": code, "api": "def get_limit(): return A + 1", "base": "A = 41"}
+            imports = {"use": {"api": "get_limit"}, "api": {"base": "A"}, "base": {}}
+            for stripped in (False, True):
+                with self.subTest(code=code, stripped=stripped):
+                    order = bind(src, imports, stripped=stripped)
+                    self.assertEqual(order, ["api", "base", "use"])
+                    ns = {}
+                    for name in order:
+                        exec(src[name], ns)
+                    self.assertEqual(ns["B"], 42)
+
+    def test_indirect_or_mutable_calls_fail_at_original_site(self):
+        for code, site in (
+            ("def call(fn): return fn()\nB = call(get_limit)", r"use:3: .*line 2: fn"),
+            ("def go():\n    f = get_limit\n    f = len\n    return f()\nB = go()",
+             r"use:6: .*line 5: f"),
+            ("f = get_limit\nif True: f = len\nB = f()", r"use:4: .*through f"),
+            ("if True: f = get_limit\nB = f()", r"use:3: .*through f"),
+            ("f = get_limit\ndef change():\n    global f\n    f = len\nchange()\nB = f()",
+             r"use:7: .*through f"),
+            ("B = [get_limit][0]()", r"indirect initializer call at line 2"),
+        ):
+            for stripped in (False, True):
+                with self.subTest(code=code, stripped=stripped), self.assertRaisesRegex(ValueError, site):
+                    bind({"use": "\n" + code, "api": "def get_limit(): return 42"},
+                         {"use": {"api": "get_limit"}, "api": {}}, stripped=stripped)
+
+    def test_loaded_alias_and_uncalled_callback_do_not_create_cycles(self):
+        src = {"use": "read = get_limit\ndef call(fn): return fn()\nB = 1",
+               "api": "def get_limit(): return A", "base": "A = B"}
+        imports = {"use": {"api": "get_limit"}, "api": {"base": "A"}, "base": {"use": "B"}}
+        for stripped in (False, True):
+            self.assertEqual(bind(src, imports, stripped=stripped), ["api", "use", "base"])
+            with self.assertRaisesRegex(ValueError, "initializer cycle"):
+                bind(dict(src, use="read = get_limit\nB = read()"), imports, stripped=stripped)
+
     def test_reachable_nested_sibling_and_imported_call(self):
         src = {
             "use": ("def init():\n"

@@ -84,6 +84,8 @@ class EmissionPolicy:
         self.modern_frames: bool = current
         # Canonical serialization keeps only __name__/__file__; normal builds emit full module metadata globals.
         self.module_metadata: bool = current
+        # Scalar targets cannot represent optional/runtime-path metadata; prove unused before lowering.
+        self.scalar_profile: bool = False
         # Keep canonical assembly free of runtime diagnostic hooks.
         self.canonical_serialization: bool = False
         # Source line of an inference failure before lower_finish, used for diagnostic spans.
@@ -125,11 +127,20 @@ def inl_unk_fix(frame: FrameFacts, unk: list[int]) -> None:
         i += 1
 
 
+class TargetFacts:
+    # Per-request language and C layout facts, independent of host tools.
+    def __init__(self) -> None:
+        self.long_bits: int = 64
+        self.os_name: str = "linux"
+        self.zero_cost_eh: bool = True
+        self.runtime_profile: str = "full"
+
+
 class LowerOptions:
     # Frozen by convention before semantic analysis. No environment reads in passes.
     def __init__(self) -> None:
         self.level: int = 0
-        self.win64: int = 0
+        self.target: TargetFacts = TargetFacts()
         self.stdlib: str = ""
         self.exit_elide: bool = False
         self.list_suffix: bool = True

@@ -178,7 +178,7 @@ def emit_module_head(st: EmitState, m: Module) -> None:
             if kind3 >= 3:
                 emit(st, "\tleaq " + str(8 * (10 + slot3)) + "(%rbx), " + a0)
                 emit(st, "\tmovq $" + str(kind3) + ", " + a1)
-                emit(st, "\tcall pa_gen_slot_release")
+                emit_machine_call(st, "pa_gen_slot_release")
             kk3 += 2
         emit(st, "\tcmpq $1, 8(%rbx)")
         emit(st, "\tje .Lgengcreldone" + str(gi3))
@@ -189,7 +189,7 @@ def emit_module_head(st: EmitState, m: Module) -> None:
             if kind3 == 1 or kind3 == 2:
                 emit(st, "\tleaq " + str(8 * (10 + slot3)) + "(%rbx), " + a0)
                 emit(st, "\tmovq $" + str(kind3) + ", " + a1)
-                emit(st, "\tcall pa_gen_slot_release")
+                emit_machine_call(st, "pa_gen_slot_release")
             kk3 += 2
         emit(st, ".Lgengcreldone" + str(gi3) + ":")
         if sh3 > 0:
@@ -324,7 +324,7 @@ def emit_dyn_arity(st: EmitState, m: Module) -> None:
 def register_dyn_arity(st: EmitState, m: Module) -> None:
     if has_dyn_adapter(m):
         emit(st, "\tleaq .Ldynarity(%rip), " + st.abi.arg_int[0])
-        emit(st, "\tcall pa_dyn_register_arity")
+        emit_machine_call(st, "pa_dyn_register_arity")
 
 
 def asm_emit_main(st: EmitState, m: Module) -> None:
@@ -361,27 +361,27 @@ def asm_emit_main(st: EmitState, m: Module) -> None:
         gi2 += 1
     emit(st, "\tmovq $" + str(local_n) + ", " + a1)
     emit(st, "\tmovq %rbp, " + a2)
-    emit(st, "\tcall pa_gc_init")
-    emit(st, "\tcall pa_rc_stats_init")
+    emit_machine_call(st, "pa_gc_init")
+    emit_machine_call(st, "pa_rc_stats_init")
     # Index enablement is process-wide because imported modules may use dynamic probes.
     if st.span_needs_index == 0 and (m.plan.link_closure == 0 or len(m.imports) == 0) and module_has_unknown_vreg(m) == 0 and module_has_big(m) == 0:
-        emit(st, "\tcall pa_disable_unknown_index")
+        emit_machine_call(st, "pa_disable_unknown_index")
     emit(st, "\tleaq .Lstrtab(%rip), " + a0)
     emit(st, "\tmovq $" + str(len(m.strings) + len(m.bigs)) + ", " + a1)
-    emit(st, "\tcall pa_register_literals")
-    emit(st, "\tcall pa_static_strs_init")
+    emit_machine_call(st, "pa_register_literals")
+    emit_machine_call(st, "pa_static_strs_init")
     if m.has_named_classes == 1:
         emit(st, "\tleaq .Lvtnamesreg(%rip), " + a0)
-        emit(st, "\tcall pa_dyn_register_meta")
+        emit_machine_call(st, "pa_dyn_register_meta")
     register_dyn_arity(st, m)
     emit(st, "\tleaq .Ldbgtab(%rip), " + a0)
-    emit(st, "\tcall pa_debug_register")
+    emit_machine_call(st, "pa_debug_register")
     emit(st, "\tmovslq " + off0 + "(%rsp), " + a0)
     emit(st, "\tmovq " + str(sh + 8) + "(%rsp), " + a1)
-    emit(st, "\tcall pa_sys_set_args")
+    emit_machine_call(st, "pa_sys_set_args")
     if sh == 0:
         emit(st, "\taddq $16, %rsp")
-    emit(st, "\tcall " + entry_ref(m.plan, 0))
+    emit_machine_call(st, entry_ref(m.plan, 0))
     if sh > 0:
         emit(st, "\taddq $" + str(16 + sh) + ", %rsp")
     emit(st, "\tpopq %rbp")
@@ -416,14 +416,14 @@ def asm_emit_module_init(st: EmitState, m: Module) -> None:
         emit(st, "\tmovq $1, pa_has_del_classes(%rip)")
     emit(st, "\tleaq .Lstrtab(%rip), " + a0)
     emit(st, "\tmovq $" + str(len(m.strings) + len(m.bigs)) + ", " + a1)
-    emit(st, "\tcall pa_register_literals")
-    emit(st, "\tcall pa_static_strs_init")
+    emit_machine_call(st, "pa_register_literals")
+    emit_machine_call(st, "pa_static_strs_init")
     if m.has_named_classes == 1:
         emit(st, "\tleaq .Lvtnamesreg(%rip), " + a0)
-        emit(st, "\tcall pa_dyn_register_meta")
+        emit_machine_call(st, "pa_dyn_register_meta")
     register_dyn_arity(st, m)
     emit(st, "\tleaq .Ldbgtab(%rip), " + a0)
-    emit(st, "\tcall pa_debug_register")
+    emit_machine_call(st, "pa_debug_register")
     if sh > 0:
         emit(st, "\taddq $" + str(sh) + ", %rsp")
     emit(st, "\tpopq %rbp")
@@ -456,7 +456,7 @@ def asm_emit_gc_add_roots(st: EmitState, m: Module) -> None:
         gi += 1
     emit(st, "\tleaq " + m.plan.prefix + "$roots(%rip), " + st.abi.arg_int[0])
     emit(st, "\tmovq $" + str(local_n) + ", " + st.abi.arg_int[1])
-    emit(st, "\tcall pa_gc_add_roots")
+    emit_machine_call(st, "pa_gc_add_roots")
 
 
 def asm_export_class_syms(m: Module, st: EmitState, i: int, export: bool) -> None:

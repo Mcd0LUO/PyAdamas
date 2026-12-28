@@ -274,7 +274,7 @@ def abi_pair_result(rt: str) -> bool:
 def abi_call_pair(st: EmitState, callee: str) -> None:
     if st.abi.win64 == 1:
         emit2(st, "leaq", str(WIN_PAIR_OFFSET) + "(%rsp)", "%rcx")
-    emit1(st, "call", callee)
+    emit_machine_call(st, callee)
 
 
 def abi_emit_ret_pair(st: EmitState, dst: str, tag_dst: str) -> None:
@@ -321,7 +321,7 @@ def abi_emit_dynw_win64(m: Module, st: EmitState, i: int, k: int, fl: int) -> No
     while j < len(aks):
         if aks[j] == 1:
             emit(st, "\tmovq -" + str(16 + 8 * j) + "(%rbp), " + a0)
-            emit(st, "\tcall pa_any_to_f64")
+            emit_machine_call(st, "pa_any_to_f64")
             emit(st, "\tmovsd %xmm0, -" + str(72 + 8 * fi) + "(%rbp)")
             fi += 1
         j += 1
@@ -349,12 +349,12 @@ def abi_emit_dynw_win64(m: Module, st: EmitState, i: int, k: int, fl: int) -> No
         emit(st, "\tmovq -8(%rbp), " + a0)
     emit(st, "\tmovq -8(%rbp), %rax")
     emit(st, "\tmovq (%rax), %rax")
-    emit(st, "\tcall *" + str(8 * m.ns_slots[i][k]) + "(%rax)")
+    emit_machine_call(st, "*" + str(8 * m.ns_slots[i][k]) + "(%rax)")
     if (fl & 2) != 0:
-        emit(st, "\tcall pa_any_from_f64")
+        emit_machine_call(st, "pa_any_from_f64")
     elif (fl & 8192) != 0:
         emit(st, "\tmovq %rax, " + a0)
-        emit(st, "\tcall pa_dyn_bool")
+        emit_machine_call(st, "pa_dyn_bool")
     emit(st, "\tleave")
     emit(st, "\tret")
 
@@ -471,7 +471,7 @@ def abi_emit_callback_win64(st: EmitState, i: int, ch: str) -> None:
         emit(st, "\tmovq %rax, " + str(out_off) + "(%rsp)")
         p += 1
     emit(st, "\txorl %eax, %eax")
-    emit(st, "\tcall *(%r10)")
+    emit_machine_call(st, "*(%r10)")
     emit(st, "\taddq $" + str(call_sub) + ", %rsp")
     if ret == "f":
         emit(st, "\tmovq %rax, %xmm0")
@@ -602,7 +602,7 @@ def abi_emit_tuple_inline_win64(st: EmitState, f: Func, ins: Inst, d: str, n: in
     emit(st, finish + ":")
     if st.unknown_index_on == 1:
         emit2(st, "movq", "%rax", st.abi.arg_int[0])
-        emit1(st, "call", "pa_tuple_inline_finish")
+        emit_machine_call(st, "pa_tuple_inline_finish")
     else:
         emit1(st, "leaq", "32(%rax), %rax")
     emit1(st, "jmp", done)
@@ -613,6 +613,6 @@ def abi_emit_tuple_inline_win64(st: EmitState, f: Func, ins: Inst, d: str, n: in
     while ai < 4:
         abi_emit_int_arg(st, 2 + ai, "$0")
         ai += 1
-    emit1(st, "call", "pa_tuple_new_filled")
+    emit_machine_call(st, "pa_tuple_new_filled")
     emit(st, done + ":")
     emit2(st, "movq", "%rax", d)

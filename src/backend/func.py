@@ -25,12 +25,12 @@ def gen_tuple_new(st: EmitState, f: Func, ins: Inst) -> None:
         while ai < 4:
             abi_emit_int_arg(st, 2 + ai, src_mop(f, st, ins.uses[ai]) if ai < n else "$0")
             ai += 1
-        emit1(st, "call", "pa_list_new_filled")
+        emit_machine_call(st, "pa_list_new_filled")
         emit2(st, "movq", "%rax", d)
         return
     emit2(st, "movq", "$" + str(n), st.abi.arg_int[0])
     emit2(st, "movq", "$" + str(kind), st.abi.arg_int[1])
-    emit1(st, "call", "pa_list_new")
+    emit_machine_call(st, "pa_list_new")
     emit2(st, "movq", "%rax", d)
     i = 0
     while i < n:
@@ -49,7 +49,7 @@ def gen_tuple_new(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movq", d, st.abi.arg_int[0])
         emit2(st, "movq", src_mop(f, st, ins.uses[i]), st.abi.arg_int[1])
         emit2(st, "movq", "$" + str(hk), st.abi.arg_int[2])
-        emit1(st, "call", "pa_list_append")
+        emit_machine_call(st, "pa_list_append")
         i += 1
 
 def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> None:
@@ -113,7 +113,7 @@ def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> N
     emit(st, finish + ":")
     if st.unknown_index_on == 1:
         emit2(st, "movq", "%rax", "%rdi")
-        emit1(st, "call", "pa_tuple_inline_finish")
+        emit_machine_call(st, "pa_tuple_inline_finish")
     else:
         emit1(st, "leaq", "32(%rax), %rax")
     emit1(st, "jmp", done)
@@ -124,7 +124,7 @@ def gen_tuple_new_inline(st: EmitState, f: Func, ins: Inst, d: str, n: int) -> N
     while ai < 4:
         emit2(st, "movq", "$0", ARG_REGS[2 + ai])
         ai += 1
-    emit1(st, "call", "pa_tuple_new_filled")
+    emit_machine_call(st, "pa_tuple_new_filled")
     emit(st, done + ":")
     emit2(st, "movq", "%rax", d)
 
@@ -158,14 +158,14 @@ def gen_index_get(st: EmitState, f: Func, ins: Inst) -> None:
     if base_ty == "str":
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
         emit2(st, "movq", src_mop(f, st, ins.uses[1]), st.abi.arg_int[1])
-        emit1(st, "call", "pa_str_char_at")
+        emit_machine_call(st, "pa_str_char_at")
         d0: str = dst_mop(f, st, ins.dst)
         if d0 != "%rax":
             emit2(st, "movq", "%rax", d0)
         return
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), st.abi.arg_int[1])
-    emit1(st, "call", "pa_list_get")
+    emit_machine_call(st, "pa_list_get")
     d: str = dst_mop(f, st, ins.dst)
     if d != "%rax":
         emit2(st, "movq", "%rax", d)
@@ -176,7 +176,7 @@ def gen_index_set(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), st.abi.arg_int[1])
     emit2(st, "movq", src_mop(f, st, ins.uses[2]), st.abi.arg_int[2])
     emit2(st, "movq", "$" + str(hk), st.abi.arg_int[3])
-    emit1(st, "call", "pa_list_set")
+    emit_machine_call(st, "pa_list_set")
 
 # Guarded unchecked store for ILV clones: caller proves 0 <= idx < len, elem_kind==0,
 # and non-heap scalar value (no bounds/kind check, no barrier, no RC).
@@ -203,7 +203,7 @@ def gen_index_set_unchecked(st: EmitState, f: Func, ins: Inst) -> None:
             emit2(st, "movq", vop, "%rax")
     else:
         move_to(st, "%rax", vop)
-    emit1(st, "movq", "%rax, " + addr)
+    emit2(st, "movq", "%rax", addr)
 
 def gen_len(st: EmitState, f: Func, ins: Inst) -> None:
     # Len on known container: load length at (%rax).
@@ -220,7 +220,7 @@ def gen_obj_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit2(st, "movq", "$" + str(8 * (nf + 1)), st.abi.arg_int[0])
     emit1(st, "xorl", st.abi.arg_int32[1] + ", " + st.abi.arg_int32[1])
     emit1(st, "xorl", st.abi.arg_int32[2] + ", " + st.abi.arg_int32[2])
-    emit1(st, "call", "pa_obj_new")
+    emit_machine_call(st, "pa_obj_new")
     emit2(st, "leaq", ".Lvt" + str(ins.ival) + "(%rip)", "%rcx")
     emit2(st, "movq", "%rcx", "(%rax)")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
@@ -299,14 +299,14 @@ def gen_field_addr(st: EmitState, f: Func, ins: Inst) -> None:
 def gen_struct_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # struct.new N -> pa_struct_new(N) returning payload pointer.
     emit2(st, "movq", "$" + str(ins.ival), st.abi.arg_int[0])
-    emit1(st, "call", "pa_struct_new")
+    emit_machine_call(st, "pa_struct_new")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
 def gen_struct_copy(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
-    # struct.copy %a, N -> pa_struct_copy(%a, N)。
+    # struct.copy %a, N -> pa_struct_copy(%a, N).
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
     emit2(st, "movq", "$" + str(ins.ival), st.abi.arg_int[1])
-    emit1(st, "call", "pa_struct_copy")
+    emit_machine_call(st, "pa_struct_copy")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
 def gen_class_addr(st: EmitState, f: Func, ins: Inst) -> None:
@@ -361,7 +361,7 @@ def gen_vcall(st: EmitState, f: Func, ins: Inst, keep_int_result: int, direct_fn
     if f.plan.opt2 == 0:
         # -O2 omits xorl %eax before virtual calls.
         emit1(st, "xorl", "%eax, %eax")
-    emit1(st, "call", entry_ref(f.plan, direct_fn) if direct_fn >= 0 else "*" + str(ins.ival * 8) + "(%r11)")
+    emit_machine_call(st, entry_ref(f.plan, direct_fn) if direct_fn >= 0 else "*" + str(ins.ival * 8) + "(%r11)")
     if keep_int_result == 0 and ins.dst >= 0 and f.use_count[ins.dst] > 0:
         dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
         d: str = dst_mop(f, st, ins.dst)
@@ -422,7 +422,7 @@ def gen_super_vcall(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     while k < len(f.fp_slots):
         emit2(st, "movsd", f.slot_reg[f.fp_slots[k]], fpslot_smem(f, f.fp_slots[k]))
         k += 1
-    emit1(st, "call", "pa_super_lookup")
+    emit_machine_call(st, "pa_super_lookup")
     emit2(st, "movq", "%rax", "%r11")
     k = 0
     while k < len(f.fp_slots):
@@ -467,7 +467,7 @@ def gen_super_vcall(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if m.plan.opt2 == 0:
         # -O2 omits xorl %eax before indirect calls.
         emit1(st, "xorl", "%eax, %eax")
-    emit1(st, "call", "*%r11")
+    emit_machine_call(st, "*%r11")
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
         d: str = dst_mop(f, st, ins.dst)
@@ -501,7 +501,7 @@ def gen_import_module(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     pre: str = module_prefix(m.imports[ins.ival])
     emit2(st, "leaq", pre + "$ready(%rip)", st.abi.arg_int[0])
     emit2(st, "leaq", pre + "$init(%rip)", st.abi.arg_int[1])
-    emit1(st, "call", "pa_import_module")
+    emit_machine_call(st, "pa_import_module")
 
 def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # Unified indirect call ABI: callee in %r11, args in integer arg regs (floats via %xmm15),
@@ -542,7 +542,7 @@ def gen_call_indirect(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if m.plan.opt2 == 0:
         # -O2 omits xorl %eax before closure indirect calls.
         emit1(st, "xorl", "%eax, %eax")
-    emit1(st, "call", "*(%r11)")
+    emit_machine_call(st, "*(%r11)")
     if unk_ret:
         abi_dyn_flag_store(st, "pa_dyn_boxret", "$0", "%r10", "%r11")
     if boxed:
@@ -723,9 +723,9 @@ def gen_inst(st: EmitState, m: Module, f: Func, mi: MachineInst) -> None:
         if st.ehb_seq[0] < len(st.ehb):
             emit(st, st.ehb[st.ehb_seq[0]] + ":")
             st.ehb_seq[0] += 1
-        emit1(st, "call", "pa_eh_enter")
+        emit_machine_call(st, "pa_eh_enter")
     elif opcode == "eh.end":
-        emit1(st, "call", "pa_eh_leave")
+        emit_machine_call(st, "pa_eh_leave")
         if st.ehe_seq[0] < len(st.ehe):
             emit(st, st.ehe[st.ehe_seq[0]] + ":")
             st.ehe_seq[0] += 1
@@ -814,7 +814,28 @@ def slot_alias_ok(st: EmitState, f: Func, ins: Inst) -> bool:
         kk += 1
     return True
 
+def begin_emission_step(st: EmitState, f: Func, bi: int, pos: int, ins: Inst) -> None:
+    if st.in_step:
+        st.steps[len(st.steps) - 1].stop = pos
+    st.steps.append(EmissionStep(f.idx, bi, pos, ins))
+    st.in_step = True
+
+
 def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
+    st.rax_store_end = -1
+    st.cur_pos = -1
+    st.comment_end = -1
+    if f.fp_slots:
+        st.fp_owner.append(f)
+    emit_block_rows(st, m, f, b, bi)
+    if st.in_step:
+        st.steps[len(st.steps) - 1].stop = len(b.insts)
+        st.in_step = False
+    if f.fp_slots:
+        st.fp_owner.pop()
+
+
+def emit_block_rows(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
     pgo_emit_block_probe(st, m, f, bi)
     nv: int = f.nv
     # Invalidate block-local state lazily with a generation counter (gen + 1).
@@ -840,6 +861,8 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
         ins: Inst = selected.source
         st.dst_loc = ""
         st.cur_pos = i
+        if st.trace_steps:
+            begin_emission_step(st, f, bi, i, ins)
         if i == window_end:
             emit(st, window_done + ":")
         if (i >= window_end and m.plan.opt2 == 1 and ins.op == "load.slot" and
@@ -897,14 +920,10 @@ def emit_block(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> None:
             continue
         set_loc(st, f, ins.line, ins.origin)
         comment(st, ins.text)
-        o_start: int = len(st.out)
         gen_inst(st, m, f, selected)
         if o2_fuse_after(st, m, b, i, fuse_code):
-            # Insert spill/reload of promoted fp slots around calls emitted by this instruction.
-            fpslot_patch_calls(st, f, bi, i, o_start)
             i += 2
             continue
-        fpslot_patch_calls(st, f, bi, i, o_start)
         if fused_slot >= 0:
             invalidate_slot(st, f, fused_slot)
             i += 2

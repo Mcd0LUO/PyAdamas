@@ -63,7 +63,7 @@ class TargetSpec:
                  asan_env: str, asan_names: list[str],
                  link_libs: list[str], link_stack: str, link_init_symbol: str,
                  runner: str, asan_ok: int, cdecl_long_bits: int,
-                 lower_win64: int) -> None:
+                 zero_cost_eh: bool, runtime_profile: str) -> None:
         self.name: str = name
         self.aliases: list[str] = aliases
         self.os_name: str = os_name
@@ -92,11 +92,12 @@ class TargetSpec:
         self.runner: str = runner
         self.asan_ok: int = asan_ok
         self.cdecl_long_bits: int = cdecl_long_bits
-        self.lower_win64: int = lower_win64
+        self.zero_cost_eh: bool = zero_cost_eh
+        self.runtime_profile: str = runtime_profile
 
 
 TARGET_SYSV: TargetSpec = TargetSpec(
-    "x86_64-sysv", ["", "sysv", "x86_64-sysv", "linux"], "linux",
+    "x86_64-sysv", ["sysv", "x86_64-sysv", "linux"], "linux",
     ABI_SYSV, "elf", "", ".o", "prog.bin",
     "PYADAMAS_CC", "PYADAMAS_CC", "cc", "cc",
     "PYADAMAS_AS", "as",
@@ -104,7 +105,7 @@ TARGET_SYSV: TargetSpec = TargetSpec(
     ["rt.o"], [], "runtime object", 0,
     "PYADAMAS_RT_ASAN_O", ["rt_asan.o"],
     ["-ldl", "-lm", "-lpthread"], "", "",
-    "", 1, 64, 0)
+    "", 1, 64, True, "full")
 
 TARGET_WIN64: TargetSpec = TargetSpec(
     "x86_64-win64", ["win64", "x86_64-win64", "windows"], "windows",
@@ -113,10 +114,10 @@ TARGET_WIN64: TargetSpec = TargetSpec(
     "PYADAMAS_WIN64_AS", "",
     "PYADAMAS_WIN64_RT", "PYADAMAS_WIN64_RT_A",
     ["rt_win64_full.a", "win64/rt_win64_full.a"],
-    ["rt_win_min.o", "win64/rt_win_min.o"], "Win64 运行期对象", 1,
+    ["rt_win_min.o", "win64/rt_win_min.o"], "Win64 runtime object", 1,
     "", [],
     ["-lws2_32", "-ladvapi32"], "-Wl,--stack,16777216", "pa_win32_init",
-    "wine", 0, 32, 1)
+    "wine", 0, 32, False, "full")
 
 TARGET_AARCH64: TargetSpec = TargetSpec(
     "aarch64-linux", ["aarch64-linux", "arm64", "aarch64"], "linux",
@@ -125,7 +126,7 @@ TARGET_AARCH64: TargetSpec = TargetSpec(
     "PYADAMAS_ARM64_AS", "",
     "PYADAMAS_ARM64_RT", "PYADAMAS_ARM64_RT_O", ["rt_arm64.o"], [],
     "AArch64 scalar runtime", 1, "", [], ["-lm"], "-static", "",
-    "qemu-aarch64", 0, 64, 0)
+    "qemu-aarch64", 0, 64, False, "scalar")
 
 TARGET_SPECS: list[TargetSpec] = [TARGET_SYSV, TARGET_WIN64, TARGET_AARCH64]
 
@@ -142,7 +143,7 @@ def target_spec(raw: str) -> TargetSpec:
     for spec in TARGET_SPECS:
         if spec.name == norm:
             return spec
-    return TARGET_SYSV
+    raise ValueError("unknown target: " + raw)
 
 
 def target_names_text() -> str:

@@ -12,12 +12,11 @@ def monotonic() -> float: pass
 def perf_counter() -> float: pass
 def sleep(secs: float) -> None: pass
 
-# The optional argument of localtime/gmtime uses -1e300 as the "take the current
-# time" sentinel (not a CPython convention; see the comments in runtime/rt_time.c);
-# both return a 9-element int tuple (struct_time's indexed form). Runtime symbols:
-# pa_time_localtime / pa_time_gmtime.
-def localtime(secs: float = -1e300) -> struct_time: pass
-def gmtime(secs: float = -1e300) -> struct_time: pass
+# Omitted seconds select the current time; the result is a 9-element int tuple.
+@native("pa_time_localtime_at")
+def localtime(secs: float = ..., /) -> struct_time: pass
+@native("pa_time_gmtime_at")
+def gmtime(secs: float = ..., /) -> struct_time: pass
 
 # strftime's second argument may be a 9-tuple or a 9-element list; argument wiring
 # is done by hand in the lowering pass (the declaration only lets type checking

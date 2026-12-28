@@ -172,8 +172,14 @@ def monthcalendar(year: int, month: int) -> list[list[int]]:
 
 def timegm(tm: tuple[int, ...]) -> int:
     """Convert a UTC time tuple (year, month, day, hour, minute, second) to a Unix timestamp."""
+    if len(tm) < 6:
+        raise ValueError("not enough values to unpack (expected 6, got " + str(len(tm)) + ")")
     year = tm[0]
     month = tm[1]
+    if year < 1 or year > 9999:
+        raise ValueError("year must be in 1..9999, not " + str(year))
+    if month < 1 or month > 12:
+        raise ValueError("month must be in 1..12, not " + str(month))
     day = tm[2]
     hour = tm[3]
     minute = tm[4]

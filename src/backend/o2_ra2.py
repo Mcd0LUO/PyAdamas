@@ -171,37 +171,47 @@ def ra2_liveness(f: Func, cands: list[int]) -> list[list[list[int]]]:
         live_in.append(zero_list(words))
         live_out.append(zero_list(words))
         b += 1
-    chg: bool = True
-    rounds: int = 0
-    while chg and rounds < 4096:
-        chg = False
-        rounds += 1
-        b = nb - 1
-        while b >= 0:
-            ob: list[int] = zero_list(words)
-            for sb in succ[b]:
-                w: int = 0
-                while w < words:
-                    ob[w] = ob[w] | live_in[sb][w]
-                    w += 1
-            inn: list[int] = zero_list(words)
-            w = 0
+    pred: list[list[int]] = []
+    b = 0
+    while b < nb:
+        pred.append([])
+        b += 1
+    b = 0
+    while b < nb:
+        for sb in succ[b]:
+            pred[sb].append(b)
+        b += 1
+    work: list[int] = []
+    inq: list[int] = zero_list(nb)
+    b = 0
+    while b < nb:
+        work.append(b)
+        inq[b] = 1
+        b += 1
+    while len(work) > 0:
+        b = work.pop()
+        inq[b] = 0
+        ob: list[int] = zero_list(words)
+        for sb in succ[b]:
+            w: int = 0
             while w < words:
-                inn[w] = use_b[b][w] | (ob[w] & (0 - 1 - def_b[b][w]))
+                ob[w] = ob[w] | live_in[sb][w]
                 w += 1
-            same: bool = True
-            w = 0
-            while w < words:
-                if ob[w] != live_out[b][w]:
-                    same = False
-                if inn[w] != live_in[b][w]:
-                    same = False
-                w += 1
-            if not same:
-                live_out[b] = ob
-                live_in[b] = inn
-                chg = True
-            b -= 1
+        inn: list[int] = zero_list(words)
+        changed: bool = False
+        w = 0
+        while w < words:
+            inn[w] = use_b[b][w] | (ob[w] & (0 - 1 - def_b[b][w]))
+            if ob[w] != live_out[b][w] or inn[w] != live_in[b][w]:
+                changed = True
+            w += 1
+        if changed:
+            live_out[b] = ob
+            live_in[b] = inn
+            for pb in pred[b]:
+                if inq[pb] == 0:
+                    inq[pb] = 1
+                    work.append(pb)
     return [live_in, live_out]
 
 

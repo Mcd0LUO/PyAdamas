@@ -161,16 +161,39 @@ def fixed_high(k: str) -> int:
 
 
 def assignable(dst: Ty, src: Ty) -> int:
+    return tc_assignable([], dst, src)
+
+
+def tc_subclass(classes: list[ClassInfo], child: str, parent: str) -> int:
+    if child == '' or parent == '':
+        return 0
+    pending: list[str] = [child]
+    i: int = 0
+    while i < len(pending):
+        name: str = pending[i]
+        i += 1
+        if name == parent:
+            return 1
+        for ci in classes:
+            if ci.name == name:
+                for base in ci.bases:
+                    if not str_list_has(pending, base):
+                        pending.append(base)
+    return 0
+
+
+def tc_assignable(classes: list[ClassInfo], dst: Ty, src: Ty) -> int:
     if dst.k == 'unknown' or src.k == 'unknown':
         return 1
-    if dst.k == 'union':
-        for m in dst.elems:
-            if assignable(m, src) == 1:
-                return 1
-        return 0
+    # Each source alternative may choose a different destination member.
     if src.k == 'union':
-        for m2 in src.elems:
-            if assignable(dst, m2) == 1:
+        for m in src.elems:
+            if tc_assignable(classes, dst, m) == 0:
+                return 0
+        return 1
+    if dst.k == 'union':
+        for m2 in dst.elems:
+            if tc_assignable(classes, m2, src) == 1:
                 return 1
         return 0
     if src.k == 'int' and src.lit_s != '':
@@ -192,7 +215,7 @@ def assignable(dst: Ty, src: Ty) -> int:
         if src.k == 'bool':
             return 1
     if dst.k == 'class' and src.k == 'class':
-        return 1
+        return tc_subclass(classes, src.clsname, dst.clsname)
     if dst.k == 'struct' and src.k == 'struct':
         if dst.clsname == src.clsname or dst.clsname == '' or src.clsname == '':
             return 1
@@ -202,17 +225,17 @@ def assignable(dst: Ty, src: Ty) -> int:
     if dst.k == 'list':
         if src.k != 'list':
             return 0
-        return assignable(dst.elems[0], src.elems[0])
+        return tc_assignable(classes, dst.elems[0], src.elems[0])
     if dst.k == 'set':
         if src.k != 'set':
             return 0
-        return assignable(dst.elems[0], src.elems[0])
+        return tc_assignable(classes, dst.elems[0], src.elems[0])
     if dst.k == 'dict':
         if src.k != 'dict':
             return 0
-        if assignable(dst.elems[0], src.elems[0]) == 0:
+        if tc_assignable(classes, dst.elems[0], src.elems[0]) == 0:
             return 0
-        return assignable(dst.elems[1], src.elems[1])
+        return tc_assignable(classes, dst.elems[1], src.elems[1])
     if dst.k == 'big':
         if src.k == 'big' or src.k == 'int' or src.k == 'bool' or is_ext_kind(src.k):
             return 1
@@ -256,7 +279,7 @@ def assignable(dst: Ty, src: Ty) -> int:
             return 0
         i: int = 0
         while i < len(dst.elems):
-            if assignable(dst.elems[i], src.elems[i]) == 0:
+            if tc_assignable(classes, dst.elems[i], src.elems[i]) == 0:
                 return 0
             i += 1
         return 1
@@ -820,6 +843,7 @@ class PatParser:
             self.skip_lit_tail()
             p3: Pat = Pat()
             p3.kind = 'lit'
+            p3.name = k
             return p3
         if k == 'NAME':
             nm: str = self.adv().text
@@ -1030,7 +1054,7 @@ def infer_lit_ty(n: Node) -> Ty:
                 return Ty('str')
             if inner.startswith('big ') or inner.endswith('u64'):
                 return Ty('int')
-            if inner.endswith('j'):
+            if len(n.labels) > 0 and n.labels[0] == 'complex':
                 return t_unknown()
             if inner.find('.') >= 0 or inner.find('e') >= 0 or inner.find('E') >= 0:
                 return Ty('float')

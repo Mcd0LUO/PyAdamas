@@ -11,6 +11,10 @@ class Desugarer:
     allow_filter: bool
     allow_range: bool
     allow_slice: bool
+    lex_map: bool
+    lex_filter: bool
+    lex_range: bool
+    lex_slice: bool
     known: dict[str, int]
     lower_wrappers: bool
 
@@ -26,6 +30,10 @@ class Desugarer:
         self.allow_filter = True
         self.allow_range = True
         self.allow_slice = True
+        self.lex_map = True
+        self.lex_filter = True
+        self.lex_range = True
+        self.lex_slice = True
         self.known = {}
         self.lower_wrappers = False
         self.srcpath = ""
@@ -50,12 +58,52 @@ class Desugarer:
                 return False
         return True
 
+    def save_flags(self) -> list[bool]:
+        return [self.allow_map, self.allow_filter, self.allow_range, self.allow_slice,
+                self.lex_map, self.lex_filter, self.lex_range, self.lex_slice]
+
+    def restore_flags(self, saved: list[bool]) -> None:
+        self.allow_map = saved[0]
+        self.allow_filter = saved[1]
+        self.allow_range = saved[2]
+        self.allow_slice = saved[3]
+        self.lex_map = saved[4]
+        self.lex_filter = saved[5]
+        self.lex_range = saved[6]
+        self.lex_slice = saved[7]
+
+    def enter_lex_binds(self, binds: dict[str, int]) -> list[bool]:
+        saved: list[bool] = self.save_flags()
+        self.lex_map = self.lex_map and not ('map' in binds)
+        self.lex_filter = self.lex_filter and not ('filter' in binds)
+        self.lex_range = self.lex_range and not ('range' in binds)
+        self.lex_slice = self.lex_slice and not ('slice' in binds)
+        self.allow_map = self.lex_map
+        self.allow_filter = self.lex_filter
+        self.allow_range = self.lex_range
+        self.allow_slice = self.lex_slice
+        return saved
+
+    def enter_class_binds(self, binds: dict[str, int]) -> list[bool]:
+        saved: list[bool] = self.save_flags()
+        self.allow_map = self.lex_map and not ('map' in binds)
+        self.allow_filter = self.lex_filter and not ('filter' in binds)
+        self.allow_range = self.lex_range and not ('range' in binds)
+        self.allow_slice = self.lex_slice and not ('slice' in binds)
+        return saved
+
     def run(self, m: Node) -> None:
         self.collect_defs(m.kids)
-        self.allow_map = not body_binds(m.kids, 'map')
-        self.allow_filter = not body_binds(m.kids, 'filter')
-        self.allow_range = not body_binds(m.kids, 'range')
-        self.allow_slice = not body_binds(m.kids, 'slice')
+        binds: dict[str, int] = {}
+        collect_stmts_binds(m.kids, binds)
+        self.allow_map = not ('map' in binds)
+        self.allow_filter = not ('filter' in binds)
+        self.allow_range = not ('range' in binds)
+        self.allow_slice = not ('slice' in binds)
+        self.lex_map = self.allow_map
+        self.lex_filter = self.allow_filter
+        self.lex_range = self.allow_range
+        self.lex_slice = self.allow_slice
         m.kids = self.desugar_body(m.kids, False)
 
     def collect_defs(self, body: list[Node]) -> None:
@@ -158,7 +206,7 @@ class Desugarer:
             return s
         fd: Node = Node()
         fd.kind = 'FUNCDEF'
-        fd.head = 'FunctionDef(' + name_of(tgt) + ')'
+        fd.head = 'FunctionDef(' + desugar_name_of(tgt) + ')'
         fd.args_info = lam.args_info
         fd.defaults = lam.defaults
         fd.kw_defaults = lam.kw_defaults
@@ -177,7 +225,7 @@ class Desugarer:
             return 0
         f: Node = fs[0]
         if node_class(f) == 'Name':
-            return 1 if name_of(f) == 'wraps' else 0
+            return 1 if desugar_name_of(f) == 'wraps' else 0
         if node_class(f) == 'Attribute':
             return 1 if attr_of(f) == 'wraps' else 0
         return 0
@@ -192,7 +240,7 @@ class Desugarer:
                 return 0
             t = fs[0]
         if node_class(t) == 'Name':
-            return 1 if name_of(t) in ['lru_cache', 'contextmanager'] else 0
+            return 1 if desugar_name_of(t) in ['lru_cache', 'contextmanager'] else 0
         if node_class(t) == 'Attribute':
             return 1 if attr_of(t) in ['lru_cache', 'contextmanager'] else 0
         return 0
@@ -240,7 +288,7 @@ class Desugarer:
         for d in c.dec_exprs:
             dc: str = node_class(d)
             if dc == 'Name':
-                if name_of(d) == 'global_enum':
+                if desugar_name_of(d) == 'global_enum':
                     ge = True
             elif dc == 'Attribute':
                 if attr_of(d) == 'global_enum':
@@ -257,7 +305,7 @@ class Desugarer:
             tgt: Node = targets[0]
             if node_class(tgt) != 'Name':
                 continue
-            nm: str = name_of(tgt)
+            nm: str = desugar_name_of(tgt)
             if nm.startswith('__'):
                 continue
             rhs: Node = mk_bin('Attribute(.' + nm + ')', [mk_name(cname)])
@@ -289,87 +337,142 @@ class Desugarer:
                 idx += 1
         return empty_node()
 
-    def desugar_arguments(self, n: Node, pre: list[Node]) -> None:
-        for d in n.defaults:
-            self.desugar_expr(d, pre)
-        for d in n.kw_defaults:
-            self.desugar_expr(d, pre)
+    def role_exprs(self, n: Node, f: FieldRole, pre: list[Node]) -> None:
+        # Rewrite in place: branch and lazy values stay on their original edges.
+        for k in role_nodes(n, f):
+            self.desugar_expr(k, pre)
+
+    def role_bodies(self, n: Node, f: FieldRole, class_body: bool) -> None:
+        if f.kind == 'group':
+            for g in n.groups:
+                if role_matches(f, g.label):
+                    g.kids = self.desugar_body(g.kids, class_body)
+        elif f.kind == 'groups':
+            for g in n.groups:
+                g.kids = self.desugar_body(g.kids, class_body)
+        elif f.kind == 'elsebody' and len(n.elsebody) > 0:
+            n.elsebody = self.desugar_body(n.elsebody, class_body)
+
+    def desugar_assign(self, s: Node, pre: list[Node], class_body: bool) -> None:
+        if class_body:
+            return
+        targets: list[Node] = role_group_kids(s, 'Assign', 'target')
+        for t in targets:
+            self.desugar_expr(t, pre)
+        vals: list[Node] = role_group_kids(s, 'Assign', 'expr')
+        ann: Node = empty_node()
+        if len(targets) == 1 and len(vals) == 1:
+            t0: Node = targets[0]
+            if node_class(t0) == 'Attribute':
+                rn: Node = t0.kids[0]
+                if node_class(rn) == 'Name' and desugar_name_of(rn) == self.current_self_name():
+                    ann = self.current_class_field_ann(attr_of(t0))
+        if len(vals) == 1 and not is_empty(ann) and node_class(vals[0]) == 'Lambda':
+            self.pending = callable_param_clones(ann)
+            self.desugar_expr(vals[0], pre)
+            self.pending = []
+        elif len(vals) == 1 and not is_empty(ann) and (node_class(vals[0]) == 'List' or node_class(vals[0]) == 'Tuple'):
+            inner: Node = container_elem_annotation(ann)
+            for el in vals[0].kids:
+                if not is_empty(inner) and node_class(el) == 'Lambda':
+                    self.pending = callable_param_clones(inner)
+                self.desugar_expr(el, pre)
+                self.pending = []
+        else:
+            if len(vals) == 1:
+                self.desugar_expr(vals[0], pre)
+            self.pending = []
+
+    def desugar_ann_assign(self, s: Node, pre: list[Node], class_body: bool) -> None:
+        if class_body:
+            return
+        targets: list[Node] = role_group_kids(s, 'AnnAssign', 'target')
+        for t in targets:
+            self.desugar_expr(t, pre)
+        vals: list[Node] = role_group_kids(s, 'AnnAssign', 'expr')
+        if len(vals) == 1:
+            anns: list[Node] = role_group_kids(s, 'AnnAssign', 'type')
+            ann: Node = empty_node()
+            if len(anns) > 0:
+                ann = anns[0]
+            self.fold_big_ann(s, ann, vals[0])
+            vals = role_group_kids(s, 'AnnAssign', 'expr')
+            v: Node = vals[0]
+            if node_class(v) == 'Lambda':
+                self.pending = callable_param_clones(ann)
+                self.desugar_expr(v, pre)
+                self.pending = []
+            elif node_class(v) == 'List' or node_class(v) == 'Tuple':
+                inner: Node = container_elem_annotation(ann)
+                for el in v.kids:
+                    if not is_empty(inner) and node_class(el) == 'Lambda':
+                        self.pending = callable_param_clones(inner)
+                    self.desugar_expr(el, pre)
+                    self.pending = []
+            else:
+                self.desugar_expr(v, pre)
+
+    def desugar_funcdef(self, s: Node, pre: list[Node], class_body: bool) -> None:
+        for f in node_roles('FunctionDef'):
+            if f.role == 'decorator' or f.role == 'default' or f.role == 'expr':
+                if not class_body:
+                    self.role_exprs(s, f, pre)
+            elif f.role == 'nested':
+                binds: dict[str, int] = {}
+                collect_scope_binds(body_kids(s), s.args_info, binds)
+                saved: list[bool] = self.enter_lex_binds(binds)
+                self.fn_stack.append(s)
+                set_body(s, self.desugar_body(body_kids(s), False))
+                self.fn_stack.pop()
+                self.restore_flags(saved)
+
+    def desugar_classdef(self, s: Node, pre: list[Node], class_body: bool) -> None:
+        fields: dict[str, Node] = {}
+        for bs in body_kids(s):
+            if node_class(bs) != 'AnnAssign':
+                continue
+            tgt: Node = first_kid(bs, 'target:')
+            if node_class(tgt) == 'Name':
+                fields[desugar_name_of(tgt)] = first_kid(bs, 'annotation:')
+        for f in node_roles('ClassDef'):
+            if f.role == 'base' or f.role == 'decorator':
+                self.role_exprs(s, f, pre)
+            elif f.role == 'class_body':
+                binds: dict[str, int] = {}
+                collect_stmts_binds(body_kids(s), binds)
+                saved_c: list[bool] = self.enter_class_binds(binds)
+                self.class_fields.append(fields)
+                set_body(s, self.desugar_body(body_kids(s), True))
+                self.class_fields.pop()
+                self.restore_flags(saved_c)
+
+    def desugar_stmt_fields(self, s: Node, c: str, pre: list[Node], class_body: bool) -> None:
+        for f in node_roles(c):
+            if class_body and f.in_class == 0:
+                continue
+            if f.role == 'body' or f.role == 'except':
+                self.role_bodies(s, f, class_body)
+            elif f.role == 'nested' or f.role == 'class_body':
+                continue
+            elif f.role == 'name' or f.role == 'type' or f.role == 'import' or f.role == 'pattern':
+                continue
+            else:
+                self.role_exprs(s, f, pre)
 
     def desugar_stmt(self, s: Node, pre: list[Node], class_body: bool) -> None:
         c: str = node_class(s)
-        if c == 'ExprStmt':
-            if not class_body and len(s.kids) > 0:
-                self.desugar_expr(s.kids[0], pre)
-            return
         if c == 'Assign':
-            if not class_body:
-                for g in s.groups:
-                    if g.label == 'target:':
-                        for t in g.kids:
-                            self.desugar_expr(t, pre)
-                ann: Node = empty_node()
-                targets: list[Node] = group_kids(s, 'target:')
-                vals: list[Node] = group_kids(s, 'value:')
-                if len(targets) == 1 and len(vals) == 1:
-                    t0: Node = targets[0]
-                    if node_class(t0) == 'Attribute':
-                        rn: Node = t0.kids[0]
-                        if node_class(rn) == 'Name' and name_of(rn) == self.current_self_name():
-                            ann = self.current_class_field_ann(attr_of(t0))
-                if len(vals) == 1 and not is_empty(ann) and node_class(vals[0]) == 'Lambda':
-                    self.pending = callable_param_clones(ann)
-                    self.desugar_expr(vals[0], pre)
-                    self.pending = []
-                elif len(vals) == 1 and not is_empty(ann) and (node_class(vals[0]) == 'List' or node_class(vals[0]) == 'Tuple'):
-                    inner: Node = container_elem_annotation(ann)
-                    for el in vals[0].kids:
-                        if not is_empty(inner) and node_class(el) == 'Lambda':
-                            self.pending = callable_param_clones(inner)
-                        self.desugar_expr(el, pre)
-                        self.pending = []
-                    self.desugar_expr(vals[0], pre)
-                else:
-                    if len(vals) == 1:
-                        self.desugar_expr(vals[0], pre)
-                    self.pending = []
-            return
-        if c == 'AugAssign':
-            if not class_body:
-                tg: list[Node] = group_kids(s, 'target:')
-                vv: list[Node] = group_kids(s, 'value:')
-                if len(tg) > 0:
-                    self.desugar_expr(tg[0], pre)
-                if len(vv) > 0:
-                    self.desugar_expr(vv[0], pre)
+            self.desugar_assign(s, pre, class_body)
             return
         if c == 'AnnAssign':
-            if not class_body:
-                vals: list[Node] = group_kids(s, 'value:')
-                if len(vals) == 1:
-                    ann: Node = first_kid(s, 'annotation:')
-                    self.fold_big_ann(s, ann, vals[0])
-                    vals = group_kids(s, 'value:')
-                    v: Node = vals[0]
-                    if node_class(v) == 'Lambda':
-                        self.pending = callable_param_clones(ann)
-                        self.desugar_expr(v, pre)
-                        self.pending = []
-                    elif node_class(v) == 'List' or node_class(v) == 'Tuple':
-                        inner: Node = container_elem_annotation(ann)
-                        for el in v.kids:
-                            if not is_empty(inner) and node_class(el) == 'Lambda':
-                                self.pending = callable_param_clones(inner)
-                            self.desugar_expr(el, pre)
-                            self.pending = []
-                    else:
-                        self.desugar_expr(v, pre)
+            self.desugar_ann_assign(s, pre, class_body)
             return
         if c == 'Return':
             if len(s.kids) > 0:
                 v: Node = s.kids[0]
                 if node_class(v) == 'Lambda' and len(self.fn_stack) > 0:
                     cur: Node = self.fn_stack[len(self.fn_stack) - 1]
-                    rets: list[Node] = group_kids(cur, 'returns:')
+                    rets: list[Node] = role_group_kids(cur, 'FunctionDef', 'expr')
                     if len(rets) > 0:
                         self.pending = callable_param_clones(rets[0])
                 self.desugar_expr(v, pre)
@@ -377,96 +480,36 @@ class Desugarer:
             return
         if c == 'If':
             for g in s.groups:
-                if g.label == 'branch(test):':
+                role: str = group_role('If', g.label)
+                if role == 'branch':
                     if not class_body and len(g.kids) > 0:
                         self.desugar_expr(g.kids[0], pre)
-                elif g.label == 'body:' or g.label == 'orelse:':
-                    g.kids = self.desugar_body(g.kids, class_body)
-            return
-        if c == 'While':
-            for g in s.groups:
-                if g.label == 'cond:':
-                    if not class_body and len(g.kids) > 0:
-                        self.desugar_expr(g.kids[0], pre)
-                elif g.label == 'body:' or g.label == 'orelse:':
-                    g.kids = self.desugar_body(g.kids, class_body)
-            return
-        if c == 'For':
-            if not class_body:
-                tg: list[Node] = group_kids(s, 'target:')
-                it: list[Node] = group_kids(s, 'iter:')
-                if len(tg) > 0:
-                    self.desugar_expr(tg[0], pre)
-                if len(it) > 0:
-                    self.desugar_expr(it[0], pre)
-            for g in s.groups:
-                if g.label == 'body:' or g.label == 'orelse:':
+                elif role == 'body':
                     g.kids = self.desugar_body(g.kids, class_body)
             return
         if c == 'FunctionDef':
-            if not class_body:
-                for g in s.groups:
-                    if g.label == 'decorator:':
-                        for d in g.kids:
-                            self.desugar_expr(d, pre)
-                self.desugar_arguments(s, pre)
-                rets: list[Node] = group_kids(s, 'returns:')
-                if len(rets) > 0:
-                    self.desugar_expr(rets[0], pre)
-            saved: bool = self.allow_range
-            self.allow_range = self.allow_range and not body_binds(body_kids(s), 'range')
-            self.fn_stack.append(s)
-            set_body(s, self.desugar_body(body_kids(s), False))
-            self.fn_stack.pop()
-            self.allow_range = saved
+            self.desugar_funcdef(s, pre, class_body)
             return
         if c == 'ClassDef':
-            for b in s.kids:
-                self.desugar_expr(b, pre)
-            for d in s.dec_exprs:
-                self.desugar_expr(d, pre)
-            fields: dict[str, Node] = {}
-            for bs in body_kids(s):
-                if node_class(bs) != 'AnnAssign':
-                    continue
-                tgt: Node = first_kid(bs, 'target:')
-                if node_class(tgt) == 'Name':
-                    fields[name_of(tgt)] = first_kid(bs, 'annotation:')
-            self.class_fields.append(fields)
-            set_body(s, self.desugar_body(body_kids(s), True))
-            self.class_fields.pop()
+            self.desugar_classdef(s, pre, class_body)
             return
-        if c == 'Try':
-            for g in s.groups:
-                if g.label == 'body:' or g.label == 'finally:':
-                    g.kids = self.desugar_body(g.kids, class_body)
-                elif g.label.startswith('except '):
-                    g.kids = self.desugar_body(g.kids, class_body)
-            return
-        if c == 'With':
-            for k in s.kids:
-                self.desugar_expr(k, pre)
-            set_group_kids(s, '', self.desugar_body(group_kids(s, ''), class_body))
-            return
-        if c == 'Raise':
-            for k in s.kids:
-                self.desugar_expr(k, pre)
-            return
-        if c == 'Assert':
-            if len(s.kids) > 0:
-                self.desugar_expr(s.kids[0], pre)
-            return
-        if c == 'Delete':
-            for k in s.kids:
-                self.desugar_expr(k, pre)
-            return
-        if c == 'Match':
-            if len(s.kids) > 0:
-                self.desugar_expr(s.kids[0], pre)
-            for g in s.groups:
-                g.kids = self.desugar_body(g.kids, class_body)
-            return
-        return
+        self.desugar_stmt_fields(s, c, pre, class_body)
+
+    def desugar_expr_fields(self, e: Node, c: str, pre: list[Node]) -> None:
+        for f in node_roles(c):
+            if f.role == 'nested' or f.role == 'name' or f.role == 'type' or f.role == 'import' or f.role == 'pattern' or f.role == 'body' or f.role == 'class_body' or f.role == 'except':
+                continue
+            self.role_exprs(e, f, pre)
+
+    def desugar_slice(self, e: Node, pre: list[Node]) -> None:
+        for f in node_roles('Slice'):
+            self.role_exprs(e, f, pre)
+        new_groups: list[Group] = []
+        for g in e.groups:
+            if len(g.kids) > 0 and is_none_const(g.kids[0]):
+                continue
+            new_groups.append(g)
+        e.groups = new_groups
 
     def desugar_expr(self, e: Node, pre: list[Node]) -> None:
         c: str = node_class(e)
@@ -475,63 +518,14 @@ class Desugarer:
             return
         if c == 'Constant' or c == 'Name':
             return
-        if c == 'Go':
-            self.desugar_expr(e.kids[0], pre)
-            return
-        if c == 'FormattedValue':
-            for g in e.groups:
-                for k in g.kids:
-                    self.desugar_expr(k, pre)
-            return
-        if c == 'JoinedStr' or c == 'List' or c == 'Tuple' or c == 'Set':
-            for k in e.kids:
-                self.desugar_expr(k, pre)
-            return
-        if c == 'Dict':
-            for g in e.groups:
-                if g.label == 'key:':
-                    for k in g.kids:
-                        self.desugar_expr(k, pre)
-            for g in e.groups:
-                if g.label == 'value:':
-                    for k in g.kids:
-                        self.desugar_expr(k, pre)
-            return
-        if c == 'BinOp':
-            self.desugar_expr(e.kids[0], pre)
-            self.desugar_expr(e.kids[1], pre)
-            return
-        if c == 'UnaryOp':
-            self.desugar_expr(e.kids[0], pre)
-            return
-        if c == 'BoolOp' or c == 'Compare':
-            for k in e.kids:
-                self.desugar_expr(k, pre)
-            return
         if c == 'Call':
             self.desugar_call(e, pre)
             return
         if c == 'Slice':
-            for g in e.groups:
-                if len(g.kids) > 0:
-                    self.desugar_expr(g.kids[0], pre)
-            new_groups: list[Group] = []
-            for g in e.groups:
-                if len(g.kids) > 0 and is_none_const(g.kids[0]):
-                    continue
-                new_groups.append(g)
-            e.groups = new_groups
+            self.desugar_slice(e, pre)
             return
         if c == 'Subscript':
             self.desugar_subscript(e, pre)
-            return
-        if c == 'Attribute':
-            self.desugar_expr(e.kids[0], pre)
-            return
-        if c == 'Comprehension':
-            for g in e.groups:
-                for k in g.kids:
-                    self.desugar_expr(k, pre)
             return
         if c == 'ListComp':
             if has_lambda(e) and not any_async_gen(e):
@@ -545,11 +539,7 @@ class Desugarer:
                 copy_node(e, call)
                 self.desugar_expr(e, pre)
                 return
-            els2: list[Node] = group_kids(e, 'elt:')
-            if len(els2) > 0:
-                self.desugar_expr(els2[0], pre)
-            for g in e.kids:
-                self.desugar_expr(g, pre)
+            self.desugar_expr_fields(e, c, pre)
             return
         if c == 'SetComp':
             if has_lambda(e) and not any_async_gen(e):
@@ -560,12 +550,7 @@ class Desugarer:
                 copy_node(e, call)
                 self.desugar_expr(e, pre)
                 return
-            if len(e.kids) > 0:
-                self.desugar_expr(e.kids[0], pre)
-            i2: int = 1
-            while i2 < len(e.kids):
-                self.desugar_expr(e.kids[i2], pre)
-                i2 += 1
+            self.desugar_expr_fields(e, c, pre)
             return
         if c == 'GeneratorExp':
             self.desugar_genexpr(e, e, pre)
@@ -583,33 +568,9 @@ class Desugarer:
                 copy_node(e, call)
                 self.desugar_expr(e, pre)
                 return
-            key2: Node = first_kid(e, 'key:')
-            val2: Node = first_kid(e, 'value:')
-            if not is_empty(key2):
-                self.desugar_expr(key2, pre)
-            if not is_empty(val2):
-                self.desugar_expr(val2, pre)
-            for g in e.kids:
-                self.desugar_expr(g, pre)
+            self.desugar_expr_fields(e, c, pre)
             return
-        if c == 'IfExp':
-            for g in e.groups:
-                for k in g.kids:
-                    self.desugar_expr(k, pre)
-            return
-        if c == 'Starred' or c == 'Await' or c == 'YieldFrom':
-            if len(e.kids) > 0:
-                self.desugar_expr(e.kids[0], pre)
-            return
-        if c == 'NamedExpr':
-            self.desugar_expr(e.kids[0], pre)
-            self.desugar_expr(e.kids[1], pre)
-            return
-        if c == 'Yield':
-            if len(e.kids) > 0:
-                self.desugar_expr(e.kids[0], pre)
-            return
-        return
+        self.desugar_expr_fields(e, c, pre)
 
     def desugar_lambda(self, l: Node, slot: Node, pre: list[Node]) -> None:
         args_info: list[ArgRec] = l.args_info
@@ -621,10 +582,9 @@ class Desugarer:
                         a.ann = self.pending[k]
                         k += 1
             self.pending = []
-        for d in l.defaults:
-            self.desugar_expr(d, pre)
-        for d in l.kw_defaults:
-            self.desugar_expr(d, pre)
+        for f in node_roles('Lambda'):
+            if f.role == 'default':
+                self.role_exprs(l, f, pre)
         ret: Node = mk_bin('Return', [l.kids[0]])
         # Synthetic return line matches the lambda line for mark/cleanup metadata.
         ret.line = l.line
@@ -643,21 +603,30 @@ class Desugarer:
         fn.defaults = l.defaults
         fn.kw_defaults = l.kw_defaults
         fn.groups = [mk_group('body:', [ret])]
+        lbinds: dict[str, int] = {}
+        for a in args_info:
+            lbinds[a.name] = 1
+        if len(l.kids) > 0:
+            collect_expr_binds(l.kids[0], lbinds)
+        lsaved: list[bool] = self.enter_lex_binds(lbinds)
         set_body(fn, self.desugar_body(body_kids(fn), False))
+        self.restore_flags(lsaved)
+        fn.lambda_mode = 1
         pre.append(fn)
         copy_node(slot, mk_name(fname))
+        slot.lambda_mode = 2
 
     def desugar_call(self, e: Node, pre: list[Node]) -> None:
-        funcs: list[Node] = group_kids(e, 'func:')
+        funcs: list[Node] = role_group_kids(e, 'Call', 'func')
         if len(funcs) != 1:
             return
         func: Node = funcs[0]
         self.desugar_expr(func, pre)
-        args: list[Node] = group_kids(e, 'args:')
+        args: list[Node] = role_group_kids(e, 'Call', 'args')
         # An annotation lookup is only observable for a lambda argument.
         fun_name: str = ""
         if node_class(func) == 'Name':
-            fun_name = name_of(func)
+            fun_name = desugar_name_of(func)
         i: int = 0
         while i < len(args):
             arg: Node = args[i]
@@ -670,7 +639,7 @@ class Desugarer:
             i += 1
         has_kw: bool = False
         for g in e.groups:
-            if g.label.startswith('keyword'):
+            if group_role('Call', g.label) == 'keyword':
                 has_kw = True
                 for k in g.kids:
                     self.desugar_expr(k, pre)
@@ -721,7 +690,7 @@ class Desugarer:
         if len(funcs) != 1:
             return
         fn: Node = funcs[0]
-        if node_class(fn) != 'Name' or name_of(fn) != 'slice':
+        if node_class(fn) != 'Name' or desugar_name_of(fn) != 'slice':
             return
         for g in sl.groups:
             if g.label.startswith('keyword'):
@@ -747,17 +716,19 @@ class Desugarer:
         e.kids[1] = ns
 
     def fold_big_ann(self, s: Node, ann: Node, val: Node) -> None:
-        if node_class(ann) != 'Name' or name_of(ann) != 'big':
+        if node_class(ann) != 'Name' or desugar_name_of(ann) != 'big':
             return
-        state: FoldState = FoldState()
-        fv: FoldVal = fold_int_const(val, state)
+        fv: FoldVal = fold_int_const(val)
         if fv.st == 2:
-            if state.dec != '':
-                set_one(s, 'value:', leaf('Constant(big ' + state.dec + ')'))
+            set_one(s, 'value:', leaf('Constant(big ' + fv.dec + ')'))
             return
         if fv.st == 1:
             v: big = fv.val
             if v < 0:
+                # A negative big literal is already a canonical leaf; keep it so
+                # canonical asm matches the pinned seed instead of adding a call.
+                if node_class(val) == 'Constant' and val.head.startswith('Constant(big -'):
+                    return
                 pos: big = 0 - v
                 cst: Node = leaf('Constant(big ' + str(pos) + ')')
                 set_one(s, 'value:', mk_bin('UnaryOp(-)', [cst]))
@@ -865,7 +836,14 @@ class Desugarer:
             fn.args_info = [a4]
         fn.params = format_params(fn.args_info)
         fn.groups = [mk_group('body:', body)]
+        gbinds: dict[str, int] = {}
+        for a in fn.args_info:
+            gbinds[a.name] = 1
+        for gp in gens:
+            target_names(first_kid(gp, 'target:'), gbinds)
+        gsaved: list[bool] = self.enter_lex_binds(gbinds)
         set_body(fn, self.desugar_body(body_kids(fn), False))
+        self.restore_flags(gsaved)
         call_args: list[Node] = []
         if is_range:
             call_args.append(ri.start)
@@ -886,7 +864,7 @@ class Desugarer:
         if len(funcs) != 1:
             return ri
         fn: Node = funcs[0]
-        if node_class(fn) != 'Name' or name_of(fn) != 'range':
+        if node_class(fn) != 'Name' or desugar_name_of(fn) != 'range':
             return ri
         for g in e.groups:
             if g.label.startswith('keyword'):

@@ -125,7 +125,7 @@ def gen_append_tagged_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), st.abi.arg_int[1])
     o2_heap_from_tag(st, f, ins.uses[1], st.abi.arg_int[2])
-    emit1(st, "call", "pa_list_append")
+    emit_machine_call(st, "pa_list_append")
 
 def gen_append_o2(st: EmitState, f: Func, ins: Inst) -> None:
     if vreg_tagged(f, ins.uses[1]) == 1:
@@ -190,7 +190,7 @@ def gen_append_o2(st: EmitState, f: Func, ins: Inst) -> None:
     if v_imm:
         emit2(st, "movq", "$" + str(vval), vr)
     emit2(st, "movq", hs, st.abi.arg_int[2])
-    emit1(st, "call", "pa_list_append")
+    emit_machine_call(st, "pa_list_append")
     emit(st, done + ":")
 
 
@@ -248,7 +248,7 @@ def emit_str_bump(st: EmitState) -> None:
     emit2(st, "addq", a3, "16(%rax)")
     emit1(st, "jmp", done)
     emit(st, miss + ":")
-    emit1(st, "call", "pa_dict_bump_str")
+    emit_machine_call(st, "pa_dict_bump_str")
     emit(st, done + ":")
 
 
@@ -276,12 +276,14 @@ def try_digit_period(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> bo
     app: Inst = a[4]
     if app.op != "call.rt" or app.rt != "pa_list_append" or len(app.uses) != 3 or app.dst >= 0:
         return False
-    if app.uses[0] != a[0].dst or app.uses[1] != a[3].dst or app.uses[2] < 0 or f.cdef_val[app.uses[2]] != 1:
+    if (app.uses[0] != a[0].dst or app.uses[1] != a[3].dst or app.uses[2] < 0 or
+            f.def_count[app.uses[2]] != 1 or f.cdef_val[app.uses[2]] != 1):
         return False
     if a[2].uses[1] < 0 or not count_increment(f, a, j, cond) or not vec_c_func_gate_ok(m, f):
         return False
     width: int = f.cdef_val[a[2].uses[1]]
-    if width < 2 or width > 10 or not word_loop_local(f, a) or not word_loop_local(f, f.blocks[cond].insts):
+    if (f.def_count[a[2].uses[1]] != 1 or width < 2 or width > 10 or
+            not word_loop_local(f, a) or not word_loop_local(f, f.blocks[cond].insts)):
         return False
     limit: int = h[1]
     if limit < 0 or f.def_count[limit] != 1 or f.vtypes[limit] != "int" or f.def_block[limit] in [bi, cond]:
@@ -348,7 +350,7 @@ def text_reserve_hint(f: Func, st: EmitState, ins: Inst) -> int:
             for q in range(at):
                 if word_load(items[q], body[i].sidx, "list[str]") and items[q].dst == call.uses[0]:
                     size: int = f.cdef_val[head[1]]
-                    if 8 < size and size <= 1024:
+                    if f.def_count[head[1]] == 1 and 8 < size and size <= 1024:
                         return size
     if len(items) == 7 and items[2].op == "index.get" and items[2].typ == "str" and items[6].op == "branch":
         arm: int = items[6].tgt
@@ -464,7 +466,7 @@ def try_ascii_append(st: EmitState, m: Module, f: Func, b: Block) -> bool:
     for call in [hit[1], other[2]]:
         if call.op != "call.rt" or call.rt != "pa_list_append" or len(call.uses) != 3:
             return False
-        if call.uses[2] < 0 or f.cdef_val[call.uses[2]] != 1 or call.dst >= 0:
+        if call.uses[2] < 0 or f.def_count[call.uses[2]] != 1 or f.cdef_val[call.uses[2]] != 1 or call.dst >= 0:
             return False
     if hit[1].uses[0] != hit[0].dst or other[2].uses[0] != other[0].dst or other[2].uses[1] != other[1].dst:
         return False
@@ -474,7 +476,7 @@ def try_ascii_append(st: EmitState, m: Module, f: Func, b: Block) -> bool:
                 return False
     repl: int = hit[1].uses[1]
     for v in [key, repl]:
-        if v < 0 or f.def_count[v] != 1 or f.vtypes[v] != "str" or f.cstr_len[v] != 1:
+        if not machine_unique_def(f, v) or f.vtypes[v] != "str" or f.cstr_len[v] != 1:
             return False
     for s in [a[0].sidx, a[1].sidx, a[3].sidx, hit[0].sidx]:
         if s < 0 or s >= f.n_named or f.pin_entry[s] != "" or vec_scratch_unsafe(slot_mop(f, s)) != 0:

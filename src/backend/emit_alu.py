@@ -32,7 +32,7 @@ def emit_dec(st: EmitState, f: Func, v: int) -> None:
         emit(st, ".Ldecle1_" + asm_number(st, decle1, 0) + ":")
         emit(st, "jo .Ldecdone_" + asm_number(st, done, 0))
     emit(st, ".Ldecslow_" + asm_number(st, slow, 0) + ":")
-    emit(st, "\tcall pa_rc_dec_slow")
+    emit_machine_call(st, "pa_rc_dec_slow")
     emit(st, ".Ldecdone_" + asm_number(st, done, 0) + ":")
 
 def gen_const_float(st: EmitState, f: Func, ins: Inst) -> None:
@@ -84,7 +84,7 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
             emit1(st, "jp", ".Lf2inan_" + asm_number(st, nanp, 0))
             emit1(st, "je", ".Lf2iok_" + asm_number(st, ok, 0))
             emit(st, ".Lf2inan_" + asm_number(st, nanp, 0) + ":")
-            emit1(st, "call", "pa_int_from_f64_check")
+            emit_machine_call(st, "pa_int_from_f64_check")
             emit(st, ".Lf2iok_" + asm_number(st, ok, 0) + ":")
             emit2(st, "movq", "%rax", d)
             return
@@ -95,13 +95,13 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
     if ins.typ == "str":
         if is_fp_ty(from_ty) == 1:
             move_fp(st, "%xmm0", src_mop(f, st, ins.uses[0]))
-            emit1(st, "call", "pa_str_from_f64")
+            emit_machine_call(st, "pa_str_from_f64")
             if d != "%rax":
                 emit2(st, "movq", "%rax", d)
             return
         if from_ty == "None":
             # None -> str via pa_str_from_none.
-            emit1(st, "call", "pa_str_from_none")
+            emit_machine_call(st, "pa_str_from_none")
             if d != "%rax":
                 emit2(st, "movq", "%rax", d)
             return
@@ -109,7 +109,7 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
         # preserve fresh_label allocation order.
         if from_ty == "bool":
             emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
-            emit1(st, "call", "pa_str_from_bool")
+            emit_machine_call(st, "pa_str_from_bool")
             if d != "%rax":
                 emit2(st, "movq", "%rax", d)
             return
@@ -134,9 +134,9 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
             emit1(st, "jmp", ".Li2sdone_" + asm_number(st, done, 0))
             emit(st, ".Li2sslow_" + asm_number(st, slow, 0) + ":")
             if from_ty == "u64":
-                emit1(st, "call", "pa_str_from_u64")
+                emit_machine_call(st, "pa_str_from_u64")
             else:
-                emit1(st, "call", "pa_str_from_i64")
+                emit_machine_call(st, "pa_str_from_i64")
             emit(st, ".Li2sdone_" + asm_number(st, done, 0) + ":")
             if d != "%rax":
                 emit2(st, "movq", "%rax", d)
@@ -146,7 +146,7 @@ def gen_convert_f(st: EmitState, f: Func, ins: Inst) -> None:
 
 def gen_convert_bool(st: EmitState, f: Func, ins: Inst) -> None:
     # Bool conversion: emit_truth dispatches by source static type.
-    #   emit_truth(in.a, "%al") → movzbq %al,%rax → movq %rax,dst。
+    #   emit_truth(in.a, "%al") -> movzbq %al,%rax -> movq %rax,dst.
     from_ty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
     d: str = dst_mop(f, st, ins.dst)
     sa: str = src_mop(f, st, ins.uses[0])
@@ -160,7 +160,7 @@ def gen_convert_bool(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movzbq", "%al", "%rax")
         emit2(st, "movq", "%rax", d)
         return
-    if is_heap_truth_ty(from_ty):
+    if is_heap_truth_ty(f, from_ty):
         emit2(st, "movq", sa, "%rax")
         emit2(st, "cmpq", "$0", "(%rax)")
         emit1(st, "setne", "%al")
@@ -608,7 +608,7 @@ def gen_div_const(st: EmitState, f: Func, ins: Inst, mode: int, sa: str, sb: str
         if len(ins.uses) < 2:
             return 0
         bv: int = ins.uses[1]
-        if bv < 0 or bv >= len(f.cdef_val) or f.cdef_val[bv] == -1:
+        if bv < 0 or bv >= len(f.cdef_val) or bv >= len(f.cdef_known) or f.cdef_known[bv] == 0:
             return 0
         d: int = f.cdef_val[bv]
     else:
@@ -662,7 +662,7 @@ def gen_div(st: EmitState, f: Func, ins: Inst, mode: int) -> None:
     ok2: str = fresh_label(st, "divok2")
     emit2(st, "testq", "%rcx", "%rcx")
     emit1(st, "jne", ok)
-    emit1(st, "call", "pa_panic_div0")
+    emit_machine_call(st, "pa_panic_div0")
     emit(st, ok + ":")
     emit2(st, "cmpq", "$-1", "%rcx")
     emit1(st, "jne", ok2)
@@ -674,7 +674,7 @@ def gen_div(st: EmitState, f: Func, ins: Inst, mode: int) -> None:
         emit2(st, "xorq", "%rdx", "%rdx")
         emit1(st, "jmp", done)
     else:
-        emit1(st, "call", "pa_panic_overflow")
+        emit_machine_call(st, "pa_panic_overflow")
     emit(st, ok2 + ":")
     emit(st, "\tcqto")
     emit1(st, "idivq", "%rcx")
@@ -714,7 +714,7 @@ def gen_udiv64(st: EmitState, f: Func, ins: Inst) -> None:
     fresh_label(st, "divok2")
     emit2(st, "testq", "%rcx", "%rcx")
     emit1(st, "jne", ok)
-    emit1(st, "call", "pa_panic_div0")
+    emit_machine_call(st, "pa_panic_div0")
     emit(st, ok + ":")
     emit1(st, "xorq", "%rdx, %rdx")
     emit1(st, "divq", "%rcx")
@@ -770,7 +770,7 @@ def gen_bin_u64(st: EmitState, f: Func, ins: Inst, bop: int) -> None:
     elif bop == BIN_POW:
         emit2(st, "movq", sa, st.abi.arg_int[0])
         emit2(st, "movq", sb, st.abi.arg_int[1])
-        emit1(st, "call", "pa_pow_i64")
+        emit_machine_call(st, "pa_pow_i64")
     else:
         fail("unsupported u64 binop: " + ins.text)
     move_to(st, d, "%rax")
@@ -795,13 +795,13 @@ def gen_bin(st: EmitState, f: Func, ins: Inst, selected: str) -> None:
         if bop == BIN_FLOORDIV:
             move_fp(st, "%xmm0", sa)
             emit2(st, "divsd", sb, "%xmm0")
-            emit1(st, "call", "floor")
+            emit_machine_call(st, "floor")
             move_fp(st, d, "%xmm0")
             return
         if bop == BIN_MOD:
             move_fp(st, "%xmm0", sa)
             emit2(st, "movsd", sb, "%xmm1")
-            emit1(st, "call", "fmod")
+            emit_machine_call(st, "fmod")
             emit2(st, "movsd", sb, "%xmm1")
             emit1(st, "xorpd", "%xmm2, %xmm2")
             emit2(st, "ucomisd", "%xmm2", "%xmm0")
@@ -828,7 +828,7 @@ def gen_bin(st: EmitState, f: Func, ins: Inst, selected: str) -> None:
         if bop == BIN_POW:
             move_fp(st, "%xmm0", sa)
             emit2(st, "movsd", sb, "%xmm1")
-            emit1(st, "call", "pow")
+            emit_machine_call(st, "pow")
             move_fp(st, d, "%xmm0")
             return
         fail("unsupported float binop: " + ins.text)
@@ -839,7 +839,7 @@ def gen_bin(st: EmitState, f: Func, ins: Inst, selected: str) -> None:
             fail("unsupported string operator: " + ins.text)
         emit2(st, "movq", sa, st.abi.arg_int[0])
         emit2(st, "movq", sb, st.abi.arg_int[1])
-        emit1(st, "call", "pa_str_concat")
+        emit_machine_call(st, "pa_str_concat")
         move_to(st, d, "%rax")
         return
     if ins.typ == "u64":
@@ -876,7 +876,7 @@ def gen_bin(st: EmitState, f: Func, ins: Inst, selected: str) -> None:
             emit2(st, "movq", sa, "%rax")
         emit2(st, "movq", sa, st.abi.arg_int[0])
         emit2(st, "movq", sb, st.abi.arg_int[1])
-        emit1(st, "call", "pa_pow_i64")
+        emit_machine_call(st, "pa_pow_i64")
         move_to(st, d, "%rax")
         return
     mn: str = selected
@@ -899,7 +899,7 @@ def gen_un(st: EmitState, f: Func, ins: Inst) -> None:
         gen_un_fp(st, f, ins, sa, d)
         return
     if uop == UN_NOT:
-        if is_heap_truth_ty(oty):
+        if is_heap_truth_ty(f, oty):
             gen_un_not_heap(st, f, ins)
             return
         # Bool/int truthiness: cmpq $0, src; setne %al.
@@ -943,9 +943,9 @@ def cmp_strconst_operand(f: Func, ins: Inst) -> list[int]:
         return []
     ib: int = -1
     ia: int = -1
-    if ins.uses[1] < len(f.cstr_len):
+    if ins.uses[1] < len(f.cstr_len) and machine_unique_def(f, ins.uses[1]):
         ib = f.cstr_len[ins.uses[1]]
-    if ins.uses[0] < len(f.cstr_len):
+    if ins.uses[0] < len(f.cstr_len) and machine_unique_def(f, ins.uses[0]):
         ia = f.cstr_len[ins.uses[0]]
     x: int = -1
     c: int = -1
@@ -971,7 +971,7 @@ def cmp_strconst_operand(f: Func, ins: Inst) -> list[int]:
 def emit_str_order(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), st.abi.arg_int[1])
-    emit1(st, "call", "pa_str_cmp")
+    emit_machine_call(st, "pa_str_cmp")
     emit2(st, "cmpq", "$0", "%rax")
     emit1(st, CMP_SETCC[ins.ival], "%al")
     emit2(st, "movzbq", "%al", "%rax")
@@ -993,11 +993,51 @@ def gen_cmp_str(st: EmitState, f: Func, ins: Inst) -> None:
             n: int = sc[2]
             data: list[int] = u_utf8(f.cstr_txt[sc[1]])
             sc_done: str = fresh_label(st, "scdone")
-            sc_slow: str = fresh_label(st, "scslow")
+            if st.canonical_serialization:
+                # Legacy canonical serializer keeps the pa_str_eq fallback.
+                sc_slow: str = fresh_label(st, "scslow")
+                sc_ne0: str = fresh_label(st, "scne")
+                emit2(st, "movq", src_mop(f, st, sc[0]), a0)
+                emit2(st, "cmpq", "$" + str(n), "8(" + a0 + ")")
+                emit1(st, "jne", sc_slow)
+                if n > 0:
+                    emit2(st, "movq", "24(" + a0 + ")", "%r10")
+                    k0: int = 0
+                    while k0 + 1 < n:
+                        emit2(st, "cmpb", "$" + str(data[k0]), str(k0) + "(%r10)")
+                        emit1(st, "jne", sc_ne0)
+                        k0 += 1
+                    emit2(st, "cmpb", "$" + str(data[n - 1]), str(n - 1) + "(%r10)")
+                    if eq:
+                        emit1(st, "sete", "%al")
+                    else:
+                        emit1(st, "setne", "%al")
+                    emit2(st, "movzbq", "%al", "%rax")
+                    emit1(st, "jmp", sc_done)
+                    emit(st, sc_ne0 + ":")
+                    if eq:
+                        emit2(st, "movq", "$0", "%rax")
+                    else:
+                        emit2(st, "movq", "$1", "%rax")
+                    emit1(st, "jmp", sc_done)
+                else:
+                    if eq:
+                        emit2(st, "movq", "$1", "%rax")
+                    else:
+                        emit2(st, "movq", "$0", "%rax")
+                    emit1(st, "jmp", sc_done)
+                emit(st, sc_slow + ":")
+                emit2(st, "movq", src_mop(f, st, sc[1]), a1)
+                emit_machine_call(st, "pa_str_eq")
+                if not eq:
+                    emit2(st, "xorq", "$1", "%rax")
+                emit(st, sc_done + ":")
+                emit2(st, "movq", "%rax", d)
+                return
             sc_ne: str = fresh_label(st, "scne")
             emit2(st, "movq", src_mop(f, st, sc[0]), a0)
             emit2(st, "cmpq", "$" + str(n), "8(" + a0 + ")")
-            emit1(st, "jne", sc_slow)
+            emit1(st, "jne", sc_ne)
             if n > 0:
                 emit2(st, "movq", "24(" + a0 + ")", "%r10")
                 k: int = 0
@@ -1012,23 +1052,18 @@ def gen_cmp_str(st: EmitState, f: Func, ins: Inst) -> None:
                     emit1(st, "setne", "%al")
                 emit2(st, "movzbq", "%al", "%rax")
                 emit1(st, "jmp", sc_done)
-                emit(st, sc_ne + ":")
-                if eq:
-                    emit2(st, "movq", "$0", "%rax")
-                else:
-                    emit2(st, "movq", "$1", "%rax")
-                emit1(st, "jmp", sc_done)
             else:
                 if eq:
                     emit2(st, "movq", "$1", "%rax")
                 else:
                     emit2(st, "movq", "$0", "%rax")
                 emit1(st, "jmp", sc_done)
-            emit(st, sc_slow + ":")
-            emit2(st, "movq", src_mop(f, st, sc[1]), a1)
-            emit1(st, "call", "pa_str_eq")
-            if not eq:
-                emit2(st, "xorq", "$1", "%rax")
+            emit(st, sc_ne + ":")
+            if eq:
+                emit2(st, "movq", "$0", "%rax")
+            else:
+                emit2(st, "movq", "$1", "%rax")
+            emit1(st, "jmp", sc_done)
             emit(st, sc_done + ":")
             emit2(st, "movq", "%rax", d)
             return
@@ -1052,7 +1087,7 @@ def gen_cmp_str(st: EmitState, f: Func, ins: Inst) -> None:
             emit2(st, "movq", "$1", "%rax")
         emit1(st, "jmp", done)
         emit(st, slow + ":")
-        emit1(st, "call", "pa_str_eq")
+        emit_machine_call(st, "pa_str_eq")
         if not eq:
             emit2(st, "xorq", "$1", "%rax")
         emit1(st, "jmp", done)
@@ -1077,7 +1112,7 @@ def can_fuse_branch_f(f: Func, ins: Inst) -> bool:
     return True
 
 def gen_cmp_branch_str(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
-    # Compare length and literal bytes inline; fall back to pa_str_eq on length mismatch.
+    # Compare length and literal bytes inline; unequal lengths go straight to the unequal edge.
     eq: int = 0
     if ins.ival == 4:
         eq = 1
@@ -1090,14 +1125,13 @@ def gen_cmp_branch_str(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
         # Unreachable fallback when can_fuse_branch guards properly; emit full pa_str_eq.
         emit2(st, "movq", src_mop(f, st, ins.uses[0]), a0)
         emit2(st, "movq", src_mop(f, st, ins.uses[1]), a1)
-        emit1(st, "call", "pa_str_eq")
+        emit_machine_call(st, "pa_str_eq")
         emit2(st, "testq", "%rax", "%rax")
         emit1(st, "jne" if eq == 1 else "je", tgt_t)
         emit1(st, "jmp", tgt_f)
         return
     n: int = sc[2]
     data: list[int] = u_utf8(f.cstr_txt[sc[1]])
-    slow: str = fresh_label(st, "scbslow")
     ne_tgt: str = tgt_f
     if eq == 0:
         ne_tgt = tgt_t
@@ -1111,8 +1145,29 @@ def gen_cmp_branch_str(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
         xb = xm
     else:
         emit2(st, "movq", xm, a0)
+    if st.canonical_serialization:
+        # Legacy canonical serializer keeps the pa_str_eq fallback on length mismatch.
+        slow: str = fresh_label(st, "scbslow")
+        emit2(st, "cmpq", "$" + str(n), "8(" + xb + ")")
+        emit1(st, "jne", slow)
+        if n > 0:
+            emit2(st, "movq", "24(" + xb + ")", "%r10")
+            k0: int = 0
+            while k0 < n:
+                emit2(st, "cmpb", "$" + str(data[k0]), str(k0) + "(%r10)")
+                emit1(st, "jne", ne_tgt)
+                k0 += 1
+        emit1(st, "jmp", eq_tgt)
+        emit(st, slow + ":")
+        if xb != a0:
+            emit2(st, "movq", xb, a0)
+        emit2(st, "movq", src_mop(f, st, sc[1]), a1)
+        emit_machine_call(st, "pa_str_eq")
+        emit2(st, "testq", "%rax", "%rax")
+        o2_emit_str_slow_branch(st, f, br, eq)
+        return
     emit2(st, "cmpq", "$" + str(n), "8(" + xb + ")")
-    emit1(st, "jne", slow)
+    emit1(st, "jne", ne_tgt)
     if n > 0:
         emit2(st, "movq", "24(" + xb + ")", "%r10")
         k: int = 0
@@ -1121,14 +1176,6 @@ def gen_cmp_branch_str(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
             emit1(st, "jne", ne_tgt)
             k += 1
     emit1(st, "jmp", eq_tgt)
-    emit(st, slow + ":")
-    if xb != a0:
-        emit2(st, "movq", xb, a0)
-    emit2(st, "movq", src_mop(f, st, sc[1]), a1)
-    emit1(st, "call", "pa_str_eq")
-    emit2(st, "testq", "%rax", "%rax")
-    # -O2 slow-path fallthrough elision.
-    o2_emit_str_slow_branch(st, f, br, eq)
 
 def gen_cmp_branch_strorder(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     # Ordering fallback: pa_str_cmp + setcc.

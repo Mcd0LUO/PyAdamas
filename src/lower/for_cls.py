@@ -579,7 +579,7 @@ def sorted_kind_ty(imports_ctx: PyImportContext, ty: str) -> int:
     if (et == "big" or ty_is_tuple_ty(et) == 1 or ty_is_list_ty(et) == 1 or
             is_fixed_wide_ty(et)):
         return 4
-    if ty_is_cls(imports_ctx, et) or pymodcls_is_ty(imports_ctx, et) or et == "bytes" or ty_is_dict_ty(et) or et == "unknown":
+    if ty_is_cls(imports_ctx, et) or pymodcls_is_ty(imports_ctx, et) or et in ("bytes", "pathlib.Path", "unknown") or ty_is_dict_ty(et):
         return 3
     return -1
 
@@ -614,28 +614,6 @@ def ty_sort_desc(scope_ctx: PyImportContext, t: str) -> str:
     # fixed tuple, x = machine word (unknown/class/other). "" = budget exceeded.
     return ty_sort_desc_d(scope_ctx, t, 0)
 
-
-def builtin_pow_ret_ty(m: IrMod, env: Env, n: Node) -> str:
-    # Static result type of builtin pow: any big arg -> big; 2 args with float ->
-    # float; else int.
-    pw0: list[Node] = maybe_grp(n, "args:")
-    if len(pw0) != 2 and len(pw0) != 3:
-        unsup("pow argument count")
-    anyb: bool = False
-    anyf: bool = False
-    i: int = 0
-    while i < len(pw0):
-        pt0: str = expr_type(m, env, pw0[i])
-        if pt0 == "big":
-            anyb = True
-        if pt0 == IR_FLOAT:
-            anyf = True
-        i += 1
-    if anyb:
-        return "big"
-    if len(pw0) == 2 and anyf:
-        return IR_FLOAT
-    return IR_INT
 
 # Remaining for-iterable source dispatch (enumerate/zip fast paths, range object, tuple targets).
 def is_countable_ty(ty: str) -> int:

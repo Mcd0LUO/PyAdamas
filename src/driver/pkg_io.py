@@ -849,6 +849,8 @@ def pkg_prepare_auto(src: str, build: BuildContext) -> int:
 
 
 def pkg_cli_filter(args: list[str]) -> list[str]:
+    PKG_CLI_LOCKED[0] = 0
+    PKG_CLI_OFFLINE[0] = 0
     if len(args) < 2:
         return args
     cmd: str = args[1]

@@ -700,14 +700,14 @@ def range_call_ty(m: IrMod, env: Env, n: Node) -> str:
     # typecheck: range(start,stop,step) args must be numeric domain, result range[int].
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1 or len(args) > 3:
-        unsup("range() 参数个数")
+        unsup("range() argument count")
     i: int = 0
     while i < len(args):
         at: str = expr_type(m, env, args[i])
         # Module chain: unknown args pass through as the int domain (typecheck allows
         # unknown; coerce(unknown->int) is a machine-word pass-through; stdlib/calendar.py comprehension loop).
         if at != IR_INT and at != IR_BOOL and at != "unknown":
-            unsup("range() 实参类型 " + at + " @line " + str(m.cur_line))
+            unsup("range() argument type " + at + " @line " + str(m.cur_line))
         i += 1
     return "range[int]"
 
@@ -986,36 +986,18 @@ def gen_dunder_binop(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
     return gen_dunder_binop_side(m, f, env, n, rt, lt, nm[1], 1)
 
 
-def gen_dunder_unary_named(m: IrMod, f: IrFn, env: Env, arg: Node,
-                           oty: str, name: str) -> int:
-    # Unary dunder (__neg__/__pos__/__invert__/__abs__): evaluate the operand then
-    # vcall; return type = declared method return type (heap values use def_heap).
-    ci: int = cls_find(m.imports, oty)
-    if ci >= 0 and m.imports.registry.items[ci].is_exc == 0:
-        mi: int = cls_lk_find(m.imports.registry.items[ci], name)
-        if mi < 0 or not dunder_lk_sig_ok(m.imports, m.imports.registry.items[ci], mi, 0):
-            return -1
-        ret: str = m.imports.registry.items[ci].lk_rets[mi]
-        if ret == "":
-            ret = "unknown"
-        v: int = gen_expr(m, f, env, arg)
-        res: int = e_vcall(m, f, m.imports.registry.items[ci].lk_slots[mi], ret, [v])
-        rc_method_result(m, f, res, ret)
-        return res
-    pci: int = pymodcls_by_ty(m.imports, oty)
-    if pci >= 0:
-        row: int = pymodcls_method_row(m.imports, pci, name)
-        if row < 0 or m.imports.methods[row].kind != 0 or len(m.imports.methods[row].signature.params) != 0:
-            return -1
-        ret2: str = m.imports.methods[row].signature.ret
-        if ret2 == "":
-            unsup("module class " + m.imports.layouts[pci].name + "." + name +
-                  " return type not annotated")
-        v2: int = gen_expr(m, f, env, arg)
-        res2: int = e_vcall(m, f, m.imports.methods[row].slot, ret2, [v2])
-        rc_method_result(m, f, res2, ret2)
-        return res2
-    return -1
+def emit_unary_target(m: IrMod, f: IrFn, env: Env, arg: Node, target: UnaryTarget) -> int:
+    if target.error != "":
+        unsup(target.error)
+    if target.result == "":
+        return -1
+    return emit_unary_value(m, f, gen_expr(m, f, env, arg), target)
+
+
+def emit_unary_value(m: IrMod, f: IrFn, v: int, target: UnaryTarget) -> int:
+    res: int = e_vcall(m, f, target.slot, target.result, [v])
+    rc_method_result(m, f, res, target.result)
+    return res
 
 
 def gen_dunder_unary(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
@@ -1033,7 +1015,7 @@ def gen_dunder_unary(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
                             [vu, e_const_int(m, f, any_desc_of(m.imports, "unknown"))])
         rc_temp_push_unknown(m, f, uv)
         return uv
-    return gen_dunder_unary_named(m, f, env, n.kids[0], oty, name)
+    return emit_unary_target(m, f, env, n.kids[0], unary_target(m.imports, name, oty))
 
 
 def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -1066,7 +1048,7 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     elif op == ">>":
         kind = "shr"
     else:
-        unsup("binary op " + op + " (IR 形态超出 asm.py 子集)")
+        unsup("binary op " + op + " (IR shape outside the asm.py subset)")
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
     # Optional operand value dispatch uses the inner type (narrowed expr static type);
@@ -1127,7 +1109,7 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         if dbv >= 0:
             return dbv
     if op == "@":
-        unsup("binary op @ (IR 形态超出 asm.py 子集)")
+        unsup("binary op @ (IR shape outside the asm.py subset)")
     if complex_pair(lts, rts):
         cop: str = "add" if op == "+" else ("sub" if op == "-" else "mul")
         if op == "/":

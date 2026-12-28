@@ -62,27 +62,13 @@ def resource_step(inst: IRInst, state: dict[str, str], effects: dict[str, str]) 
     return ""
 
 
-def verify_exception_edges(blocks: list[list[IRInst]]) -> list[list[list[int]]]:
-    # Return [target, eh.begin offset] pairs using the same reverse-layout
-    # landing-pad pairing as verify_definitions. Exception edges must carry the
-    # state at eh.begin, not the state after the protected block has released.
-    out: list[list[list[int]]] = []
-    for _ in blocks:
-        out.append([])
-    landings: list[int] = []
-    bi: int = len(blocks) - 1
-    while bi >= 0:
-        insts: list[IRInst] = blocks[bi]
-        pos: int = len(insts) - 1
-        while pos >= 0:
-            op: str = insts[pos].op
-            if op == "eh.landing.pad":
-                landings.append(bi)
-            elif op == "eh.begin" and landings:
-                out[bi].append([landings.pop(), pos])
-            pos -= 1
-        bi -= 1
-    return out
+class VerifyEdge:
+    # Only instructions strictly before exit_offset execute on this edge.
+    def __init__(self, source: int, target: int, exceptional: bool, exit_offset: int) -> None:
+        self.source: int = source
+        self.target: int = target
+        self.exceptional: bool = exceptional
+        self.exit_offset: int = exit_offset
 
 
 def verify_flow_push(target: int, state: dict[str, str],
@@ -105,7 +91,7 @@ def verify_flow_push(target: int, state: dict[str, str],
         pending.append(target)
 
 
-def resource_flow(blocks: list[list[IRInst]], edges: list[list[int]], effects: dict[str, str]) -> list[str]:
+def resource_flow(blocks: list[list[IRInst]], edges: list[list[VerifyEdge]], effects: dict[str, str]) -> list[str]:
     # Intersect facts at joins. Diagnose only after convergence, never on first arrival.
     incoming: list[dict[str, str]] = []
     for block in blocks:
@@ -114,7 +100,6 @@ def resource_flow(blocks: list[list[IRInst]], edges: list[list[int]], effects: d
     errors: list[str] = []
     if not blocks:
         return errors
-    exception_edges: list[list[list[int]]] = verify_exception_edges(blocks)
     pending: list[int] = [0]
     seen: set[int] = set()
     seen.add(0)
@@ -129,37 +114,11 @@ def resource_flow(blocks: list[list[IRInst]], edges: list[list[int]], effects: d
                 at_eh[offset] = state.copy()
             resource_step(line, state, effects)
             offset += 1
-        normal_edges: list[int] = []
-        target_i: int = 0
-        while target_i < len(edges[index]):
-            normal_edges.append(edges[index][target_i])
-            target_i += 1
-        exception_targets: list[list[int]] = []
-        edge_i: int = 0
-        while edge_i < len(exception_edges[index]):
-            edge: list[int] = exception_edges[index][edge_i]
-            target: int = edge[0]
-            found: bool = False
-            k: int = 0
-            while k < len(normal_edges):
-                if normal_edges[k] == target:
-                    normal_edges.pop(k)
-                    found = True
-                    break
-                k += 1
-            if found:
-                exception_targets.append(edge)
-            edge_i += 1
-        target_i = 0
-        while target_i < len(normal_edges):
-            verify_flow_push(normal_edges[target_i], state, incoming, seen, pending)
-            target_i += 1
-        edge_i = 0
-        while edge_i < len(exception_targets):
-            edge = exception_targets[edge_i]
-            exception_state: dict[str, str] = at_eh.get(edge[1], {})
-            verify_flow_push(edge[0], exception_state, incoming, seen, pending)
-            edge_i += 1
+        for edge in edges[index]:
+            if edge.exceptional:
+                verify_flow_push(edge.target, at_eh[edge.exit_offset], incoming, seen, pending)
+            else:
+                verify_flow_push(edge.target, state, incoming, seen, pending)
     for bi, instructions in enumerate(blocks):
         if bi in seen:
             final: dict[str, str] = incoming[bi]
@@ -176,7 +135,7 @@ def verify_terminator(inst: IRInst) -> bool:
     return inst.op == "call.rt" and runtime_entry(inst.operands.symbol).noreturn
 
 
-def verify_resources(func: IRFunc, phase: str, effects: dict[str, str], edges: list[list[int]]) -> None:
+def verify_resources(func: IRFunc, phase: str, effects: dict[str, str], edges: list[list[VerifyEdge]]) -> None:
     blocks: list[list[IRInst]] = []
     acquired: bool = False
     for block in func.blocks:
@@ -291,15 +250,15 @@ def resource_summaries(m: IRModule) -> dict[str, str]:
     return effects
 
 
-def verify_definitions(func: IRFunc, phase: str) -> list[list[int]]:
+def verify_definitions(func: IRFunc, phase: str) -> list[list[VerifyEdge]]:
     # A definition must reach each use on every path. Reloads may redefine a vreg.
-    preds: list[list[int]] = []
-    successors: list[list[int]] = []
+    preds: list[list[VerifyEdge]] = []
+    successors: list[list[VerifyEdge]] = []
     defs: list[dict[int, int]] = []
     for block in func.blocks:
-        parents: list[int] = []
+        parents: list[VerifyEdge] = []
         preds.append(parents)
-        targets: list[int] = []
+        targets: list[VerifyEdge] = []
         successors.append(targets)
         local: dict[int, int] = {}
         defs.append(local)
@@ -308,25 +267,31 @@ def verify_definitions(func: IRFunc, phase: str) -> list[list[int]]:
         bi: int = len(func.blocks) - reverse_index - 1
         block_insts: list[IRInst] = func.blocks[bi].insts
         terminal: bool = False
-        for ins in block_insts:
-            if ins.dst >= 0:
-                block_defs: dict[int, int] = defs[bi]
-                block_defs[ins.dst] = 1
+        block_defs: dict[int, int] = defs[bi]
+        end: int = len(block_insts)
+        for index_in_block, ins in enumerate(block_insts):
+            # A later reload must not hide an earlier available definition.
+            if ins.dst >= 0 and ins.dst not in block_defs:
+                block_defs[ins.dst] = index_in_block
             if verify_terminator(ins):
+                end = index_in_block + 1
                 for target in ir_inst_bb_targets(ins):
-                    successors[bi].append(target)
+                    successors[bi].append(VerifyEdge(bi, target, False, end))
                 terminal = True
                 break
         if not terminal and bi + 1 < len(func.blocks):
-            successors[bi].append(bi + 1)
+            successors[bi].append(VerifyEdge(bi, bi + 1, False, end))
+        # Pair by layout, but a dead tail cannot transfer control.
         for reverse_pos in range(len(block_insts)):
             pos: int = len(block_insts) - reverse_pos - 1
             if block_insts[pos].op == "eh.landing.pad":
                 landings.append(bi)
             elif block_insts[pos].op == "eh.begin" and landings:
-                successors[bi].append(landings.pop())
+                landing: int = landings.pop()
+                if pos < end:
+                    successors[bi].append(VerifyEdge(bi, landing, True, pos))
         for edge in successors[bi]:
-            preds[edge].append(bi)
+            preds[edge.target].append(edge)
     live: set[int] = set()
     pending: list[int] = [0]
     while pending:
@@ -335,7 +300,7 @@ def verify_definitions(func: IRFunc, phase: str) -> list[list[int]]:
             continue
         live.add(index)
         for dest in successors[index]:
-            pending.append(dest)
+            pending.append(dest.target)
     for number, current in enumerate(func.blocks):
         if number not in live:
             continue
@@ -346,17 +311,18 @@ def verify_definitions(func: IRFunc, phase: str) -> list[list[int]]:
                     continue
                 # Walk backward until a definition cuts each path to entry.
                 seen: set[int] = set()
-                work: list[int] = []
+                work: list[VerifyEdge] = []
                 for pred in preds[number]:
                     work.append(pred)
                 if number == 0:
                     ir_pass_failure(phase, func, number, offset, inst, "use before definition %" + str(value))
                 while work:
-                    source: int = work.pop()
+                    incoming_edge: VerifyEdge = work.pop()
+                    source: int = incoming_edge.source
                     if source in seen or source not in live:
                         continue
                     prior_defs: dict[int, int] = defs[source]
-                    if prior_defs.get(value, 0) == 1:
+                    if prior_defs.get(value, incoming_edge.exit_offset) < incoming_edge.exit_offset:
                         continue
                     if source == 0:
                         ir_pass_failure(phase, func, number, offset, inst, "non-dominating definition %" + str(value))
@@ -451,8 +417,14 @@ def verify_pass_ir(m: IRModule, phase: str) -> None:
     effects: dict[str, str] = resource_summaries(m)
     for func in m.funcs:
         if func.blocks:
-            edges: list[list[int]] = verify_definitions(func, phase)
-            verify_resources(func, phase, effects, edges)
+            outgoing: list[list[VerifyEdge]] = verify_definitions(func, phase)
+            verify_resources(func, phase, effects, outgoing)
+            edges: list[list[int]] = []
+            for group in outgoing:
+                targets: list[int] = []
+                for edge in group:
+                    targets.append(edge.target)
+                edges.append(targets)
             ir_verify_reference_transfers(func, edges, phase)
 
 

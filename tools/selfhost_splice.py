@@ -372,9 +372,10 @@ def iso_now():
 
 
 MODULES = collections.OrderedDict([
-    ("lexer", dict(file="lexer.py", tag="tok",
+    ("lexer", dict(files=selfhost_manifest.group_files("number") + selfhost_manifest.group_files("lexer"),
+                   trim_entry_file="lexer.py", tag="tok",
                    desc="独立词法模块（read_source / utf8_char / Lexer）")),
-    ("parser", dict(files=selfhost_manifest.group_files("shared") +
+    ("parser", dict(files=selfhost_manifest.group_files("number") + selfhost_manifest.group_files("shared") +
                           selfhost_manifest.group_files("parser"), tag="psr",
                     cut_main=["parser_main.py"],
                     desc="语法模块（内置 Tok/Lexer + parser + ast dump；R43 三段拼接）")),
@@ -2019,7 +2020,11 @@ def module_source(meta, mains, snap=None, parsed=None):
                 break
             t = note(f, read_text(source_path(f)))
             total += len(t.split(NL))
-            if f in meta.get("cut_main", []):
+            if f == meta.get("trim_entry_file"):
+                t, info = (trim_keep_mains if mains == "keep" else trim_entry)(t, f)
+                if info:
+                    cuts.append(dict(file=f, trim=info))
+            elif f in meta.get("cut_main", []):
                 if mains == "keep":
                     # keep mode retains def main and strips only the trailing entry call/guard.
                     t2 = trim_keep_entry_text(t)

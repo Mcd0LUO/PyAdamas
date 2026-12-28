@@ -358,47 +358,19 @@ def star_tail(m: IrMod, f: IrFn, pending: list[int], lty: str) -> int:
 
 # Statically invalid shapes still evaluate the arguments before a caught
 # TypeError. Do not try to execute a call with a malformed ABI vector.
-def invalid_static_call(m: IrMod, f: IrFn, env: Env, n: Node, names: list[str],
-                        meta: list[int], skip: int) -> bool:
+def invalid_static_call(m: IrMod, f: IrFn, env: Env, plan: BindingPlan, names: list[str],
+                        meta: list[int]) -> bool:
     # Win64 uses legacy setjmp try (zc_depth==0), which still catches pa_raise;
     # do not skip on zc_depth or invalid calls hit the malformed ABI path.
     if not m.policy.call_binding:
         return False
-    args: list[Node] = maybe_grp(n, "args:")
-    for arg in args:
-        if arg.head == "Starred":
-            return False
-    npos: int = meta[0]
-    nb: int = npos + meta[1]
-    seen: list[int] = []
-    for i in range(nb):
-        seen.append(1 if i < npos and i < len(args) else 0)
-    bad: str = ""
-    if len(args) > npos and meta[2] == 0:
-        bad = "too many positional arguments"
-    for group in n.groups:
-        if group.label == "keyword **:":
-            return False
-        if group.label[0:8] == "keyword ":
-            key: str = group.label[8:len(group.label) - 1]
-            pos: int = idx_in_list(key, names)
-            if pos < skip or pos >= nb:
-                if meta[3] == 0:
-                    bad = "unexpected keyword argument: " + key
-            elif seen[pos] == 1:
-                bad = "multiple values for argument: " + key
-            else:
-                seen[pos] = 1
-    for j in range(nb):
-        if seen[j] == 0 and meta[4 + j] == 0 and bad == "":
-            bad = "missing required argument: " + names[j]
+    bad: str = static_binding_error(plan, names, meta)
     if bad == "":
         return False
-    for a in args:
+    for a in plan.positional:
         pin_borrow(m, f, gen_expr(m, f, env, a))
-    for g in n.groups:
-        if g.label[0:8] == "keyword ":
-            pin_borrow(m, f, gen_expr(m, f, env, g.kids[0]))
+    for segment in plan.keywords:
+        pin_borrow(m, f, gen_expr(m, f, env, segment.value))
     mod_raise_type_msg(m, f, "TypeError", bad)
     e_end_unreachable(m, f)
     return True
@@ -442,12 +414,21 @@ def expanded_value(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> int:
 def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str, updating: bool = False) -> int:
     if not m.policy.call_binding:
         return -1
+    names: list[str] = []
+    args: list[Node] = []
+    plan: BindingPlan = plan_binding(n, args, names, 0, 0, 0, names)
+    return emit_keyword_pack(m, f, env, plan, expected, updating)
+
+
+def emit_keyword_pack(m: IrMod, f: IrFn, env: Env, plan: BindingPlan, expected: str, updating: bool) -> int:
+    if not m.policy.call_binding:
+        return -1
     ty: str = ""
-    for g in n.groups:
-        if g.label == "keyword **:":
-            if updating and g.kids[0].head == "Dict" and not g.kids[0].groups:
+    for segment in plan.keywords:
+        if segment.mapping:
+            if updating and segment.value.head == "Dict" and not segment.value.groups:
                 continue
-            src_ty: str = expr_type(m, env, g.kids[0])
+            src_ty: str = expr_type(m, env, segment.value)
             if not ty_is_dict_ty(src_ty) or m.semantic.types.dict_key(src_ty) != IR_STR:
                 unsup("keyword expansion requires a string-keyed dictionary")
             if ty == "":
@@ -463,11 +444,9 @@ def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str, updating: 
     vt: str = m.semantic.types.dict_value(ty)
     dst: int = coll_dict_new(m, f, ty)
     part: int = -1
-    for group in n.groups:
-        if group.label[0:8] != "keyword ":
-            continue
-        expr: Node = group.kids[0]
-        if group.label == "keyword **:":
+    for step in plan.keywords:
+        expr: Node = step.value
+        if step.mapping:
             if updating and expr.head == "Dict" and not expr.groups:
                 continue
             if part >= 0:
@@ -478,7 +457,7 @@ def keyword_pack(m: IrMod, f: IrFn, env: Env, n: Node, expected: str, updating: 
         else:
             if part < 0:
                 part = coll_dict_new(m, f, ty)
-            name: str = group.label[8:len(group.label) - 1]
+            name: str = step.name
             key: int = e_const_str(m, f, intern_str(m, name))
             val: int = gen_expr(m, f, env, expr)
             actual: str = expr_type(m, env, expr)

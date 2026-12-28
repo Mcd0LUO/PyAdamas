@@ -75,6 +75,18 @@ class CodegenTests(unittest.TestCase):
         self.env = dict(build.environment(COMPILER.parent), PYADAMAS_CODEGEN_TRACE="1",
                         CANON_IR_TEXT="1")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires GNU ld --wrap")
+    def test_sort_workspace_failure(self):
+        exe = self.root / "sort_oom"
+        src = build.ROOT / "tests/runtime/sort_allocation_failure.c"
+        subprocess.run(["cc", "-I", build.ROOT / "runtime", src, COMPILER.parent / "rt.o",
+                        "-Wl,--wrap=malloc", "-lm", "-ldl", "-lpthread", "-o", exe], check=True)
+        for args in ([], ["copy"]):
+            with self.subTest(args=args):
+                run = subprocess.run([exe, *args], env=self.env, capture_output=True, timeout=10)
+                self.assertEqual(run.returncode, 1, run.stderr)
+                self.assertIn(b"out of memory", run.stderr)
+
     def test_source_diagnostics(self):
         src = self.root / '错误"输入.py'
         cmd = [COMPILER, "check", "--diagnostics=json", src]
@@ -105,6 +117,16 @@ class CodegenTests(unittest.TestCase):
         self.assertIsNone(failure("E4001", PYADAMAS_DUMP_DIR=str(self.root / "absent"))["range"])
         ok = subprocess.run(cmd, env=self.env, capture_output=True, timeout=20)
         self.assertEqual((ok.returncode, ok.stdout, ok.stderr), (0, b"", b""))
+
+    def test_fstring_diagnostic_range(self):
+        self.src.write_text('a = 1\nb = 2\nprint(f"{a+}")\n')
+        p = subprocess.run([COMPILER, "check", "--diagnostics=json", self.src],
+                           env=self.env, capture_output=True, timeout=20)
+        self.assertEqual((p.returncode, p.stdout), (2, b""), p.stderr)
+        data = json.loads(p.stderr)
+        self.assertEqual(data["code"], "E1002")
+        self.assertEqual(data["range"],
+                         dict(line=3, column=12, endLine=3, endColumn=13))
 
     def test_pass_snapshots_and_limits(self):
         self.src.write_text("def add(x: int) -> int:\n    return x + 3\nprint(add(5))\n")
@@ -1188,6 +1210,43 @@ print(loop(100))
                 subprocess.run(["cc", "-o", exe, self.out, COMPILER.parent / "rt.o",
                                 "-lm", "-ldl", "-lpthread"], check=True, cwd=self.root)
                 self.assertEqual(subprocess.check_output([exe], timeout=10), expected)
+
+    def test_arm64_emission_without_toolchain(self):
+        tools = str(build.ROOT / "tools")
+        if tools not in sys.path:
+            sys.path.insert(0, tools)
+        import check_arm64_target
+        for index, text in enumerate(check_arm64_target.CASES):
+            self.src.write_text(text, encoding="utf8")
+            for level in ("-O0", "-O2"):
+                with self.subTest(case=index, level=level):
+                    out = self.root / ("arm" + str(index) + level + ".s")
+                    p = subprocess.run(
+                        [COMPILER, "asm", "--target=aarch64-linux", level, "-o", out, self.src],
+                        cwd=self.root, env=self.env, capture_output=True, timeout=30)
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    asm = out.read_text(encoding="utf8")
+                    self.assertIn(".arch armv8-a", asm)
+                    self.assertNotIn("__package__", asm)
+        self.src.write_text(
+            "def pick(x: float) -> str:\n"
+            "    if x:\n"
+            "        return \"big\"\n"
+            "    return \"zero\"\n"
+            "def s(x: str) -> str:\n"
+            "    return x if x else \"empty\"\n"
+            "print(pick(0.0), pick(2.5), s(\"\"), s(\"a\"))\n",
+            encoding="utf8")
+        for level in ("-O0", "-O2"):
+            with self.subTest(truth=level):
+                out = self.root / ("armtruth" + level + ".s")
+                p = subprocess.run(
+                    [COMPILER, "asm", "--target=aarch64-linux", level, "-o", out, self.src],
+                    cwd=self.root, env=self.env, capture_output=True, timeout=30)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                asm = out.read_text(encoding="utf8")
+                self.assertIn("fcmp d0, #0.0", asm)
+                self.assertIn("ldr x9, [x9]", asm)
 
 
 COMPILER = Path(os.environ.get("PYADAMAS_BUILD_DIR", "build/native")).resolve() / "pyadamas"

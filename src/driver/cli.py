@@ -6,7 +6,7 @@
 #   asm   [-O0|-O2|-O3] [-o out.s] <src.py>           write .s (default stdout)
 #   check <src.py>                                    fail-closed compilability check
 #   deps  [--json] [-o out] [<src.py>]                deterministic version/target JSON
-#   --help / -h、--version / -V
+#   --help / -h, --version / -V
 # Returns -1 for `<src.py> <out.s> [--mode=...]` and batch mode to defer to the driver entry.
 #
 # Constraints (compiled into the self-hosted compiler subset):
@@ -224,20 +224,6 @@ def cli_find_rt(asan: bool) -> str:
     return cli_find_obj(["PYADAMAS_RT_O", "BOOTSTRAP_RT_O"], ["rt.o"])
 
 
-def cli_as_cmd() -> str:
-    v: str = cli_env("PYADAMAS_AS")
-    if v != "":
-        return v
-    return "as"
-
-
-def cli_cc_cmd() -> str:
-    v: str = cli_env("PYADAMAS_CC")
-    if v != "":
-        return v
-    return "cc"
-
-
 def cli_cc_flags() -> str:
     v: str = cli_env("PYADAMAS_CC_FLAGS")
     if v != "":
@@ -245,15 +231,8 @@ def cli_cc_flags() -> str:
     return ""
 
 
-def cli_assemble(sp: str, op: str) -> int:
-    # Call `as --64 -c` when no extra flags are set; fall back to `cc -c` with PYADAMAS_CC_FLAGS.
-    flags: str = cli_cc_flags()
-    if flags != "":
-        cmd: str = cli_cc_cmd() + " -c -o " + cli_shq(op) + " " + cli_shq(sp) + flags
-    else:
-        cmd = cli_as_cmd() + " --64 -c -o " + cli_shq(op) + " " + cli_shq(sp)
-        if cli_env("PYADAMAS_AS") == "":
-            cmd = "exec " + cmd
+def cli_assemble(sp: str, op: str, build: BuildContext) -> int:
+    cmd: str = build.tools.assembler() + " -o " + cli_shq(op) + " " + cli_shq(sp) + build.tools.flags()
     w: int = os.system(cmd)
     if w != 0:
         cli_err("assembler failed" + CLI_NL + "       command: " + cmd)
@@ -282,17 +261,17 @@ def cli_link(objs: list[str], out: str, rt: str, asan: bool, td: str, build: Bui
             ob += " " + cli_shq(lib)
     # Keep compiler driver startup files, ABI flags and runtime libraries.
     # Do not send linker-only options to assembly or the module cache.
-    linker: str = cli_env("PYADAMAS_LINKER")
+    linker: str = build.tools.linker()
     link_flags: str = ""
     if linker != "":
-        if linker != "lld" or cli_cc_flags().find("-fuse-ld=") >= 0:
+        if linker != "lld" or build.tools.flags().find("-fuse-ld=") >= 0:
             cli_err("PYADAMAS_LINKER expects lld and no conflicting -fuse-ld flag")
             return 2
         # An isolated corpus package can preflight the plain GCC/LLD link
         # once. Runtime, user objects and output always belong to this build.
-        plan: str = cli_env("PYADAMAS_LINK_PLAN")
+        plan: str = build.tools.link_plan()
         if (plan != "" and not asan and len(build.links) == 0 and
-                cli_env("PYADAMAS_CC") == "" and cli_cc_flags() == ""):
+                build.tools.default_cc() and build.tools.flags() == ""):
             direct: str = ("exec ld.lld -o " + cli_shq(out) + " " + cli_shq("@" + plan + "/pre") +
                            ob + " " + cli_shq(rt) + " " + cli_shq("@" + plan + "/post"))
             if os.system(direct) != 0:
@@ -308,8 +287,8 @@ def cli_link(objs: list[str], out: str, rt: str, asan: bool, td: str, build: Bui
         script.write("INSERT AFTER .text;" + CLI_NL)
         script.close()
         link_flags = " -fuse-ld=lld -Wl,--threads=1 -Xlinker -T -Xlinker " + cli_shq(layout)
-    cmd: str = (cli_cc_cmd() + " -o " + cli_shq(out) + " -Wl,--eh-frame-hdr" + san +
-                cli_cc_flags() + link_flags + ob + " " + cli_shq(rt) + " -ldl -lm -lpthread")
+    cmd: str = (build.tools.compiler() + " -o " + cli_shq(out) + " -Wl,--eh-frame-hdr" + san +
+                build.tools.flags() + link_flags + ob + " " + cli_shq(rt) + " -ldl -lm -lpthread")
     w: int = os.system(cmd)
     if linker == "lld":
         cli_rm(layout)
@@ -351,7 +330,6 @@ def cli_compile_chain(src: str, sp: str, build: BuildContext) -> tuple[list[str]
 
 
 def cli_do_build(src: str, out: str, asan: bool, compile_only: bool, td: str, target: str, build: BuildContext) -> int:
-    build.target = target
     lto_activate(build, target, asan, compile_only)
     if build.default_exit:
         build.lower.exit_elide = True
@@ -371,19 +349,14 @@ def cli_do_build(src: str, out: str, asan: bool, compile_only: bool, td: str, ta
     if mo[1] != 0:
         return mo[1]
     objs: list[str] = mo[0]
-    rt: str = ""
-    if spec.name == TARGET_SYSV.name:
-        rt = cli_find_rt(asan)
-        if rt == "":
-            cli_err("cannot locate runtime object (rt.o" + ("/rt_asan.o" if asan else "") + ")" + CLI_NL +
-                    "       searched $PYADAMAS_RT_O/$BOOTSTRAP_RT_O and the compiler directory" + CLI_NL +
-                    "       set PYADAMAS_RT_O (or place rt.o next to the compiler)")
-            return 1
-    else:
-        wrt: tuple[str, int] = cli_target_find_rt(spec)
-        if wrt[1] != 0:
-            return wrt[1]
-        rt = wrt[0]
+    (rt, rt_rc) = build.tools.runtime(asan)
+    if rt_rc != 0:
+        return rt_rc
+    if rt == "":
+        cli_err("cannot locate runtime object (rt.o" + ("/rt_asan.o" if asan else "") + ")" + CLI_NL +
+                "       searched $PYADAMAS_RT_O/$BOOTSTRAP_RT_O and the compiler directory" + CLI_NL +
+                "       set PYADAMAS_RT_O (or place rt.o next to the compiler)")
+        return 1
     rc = cli_assemble_for(td + "/prog.s", td + "/prog.o", build)
     if rc == 0:
         all_objs: list[str] = [td + "/prog.o"]
@@ -400,7 +373,7 @@ def cli_cmd_build(args: list[str], start: int) -> int:
     src: str = ""
     asan: bool = False
     compile_only: bool = False
-    tgt: list[str] = [pc_default_target()]
+    tgt: list[str] = [request.target]
     while i < len(args):
         a: str = args[i]
         if a in ("-o", "--out"):
@@ -439,6 +412,8 @@ def cli_cmd_build(args: list[str], start: int) -> int:
         cli_err("build: missing input file" + CLI_NL +
                 "usage: pyadamas build [-O0|-O2|-O3] [-c] [--target=<t>] [-o out] [--asan] <src.py>")
         return 2
+    if not cli_finish_target(request, tgt[0]):
+        return 2
     if out == "":
         out = cli_default_out_for(src, tgt[0], compile_only)
     td: str = cli_tmp_dir("build")
@@ -464,7 +439,7 @@ def cli_cmd_run(args: list[str], start: int) -> int:
     i: int = start
     src: str = ""
     asan: bool = False
-    tgt: list[str] = [pc_default_target()]
+    tgt: list[str] = [request.target]
     pargs: list[str] = []
     tail: bool = False
     while i < len(args):
@@ -505,11 +480,13 @@ def cli_cmd_run(args: list[str], start: int) -> int:
         cli_err("run: missing input file" + CLI_NL +
                 "usage: pyadamas run [-O0|-O2|-O3] [--target=<t>] [--asan] <src.py> [args...]")
         return 2
+    if not cli_finish_target(request, tgt[0]):
+        return 2
     td: str = cli_tmp_dir("run")
     bin_out: str = td + "/" + target_spec(tgt[0]).run_name
     rc: int = cli_do_build(src, bin_out, asan, False, td, tgt[0], request)
     if rc == 0:
-        rc = cli_run_target(bin_out, pargs, tgt[0])
+        rc = cli_run_target(bin_out, pargs, request)
     if request.lto_active != 0:
         lto_cleanup_tmp()
     cli_tmp_clean(td)
@@ -530,7 +507,7 @@ def cli_cmd_asm(args: list[str], start: int) -> int:
     i: int = start
     out: str = ""
     src: str = ""
-    tgt: list[str] = [pc_default_target()]
+    tgt: list[str] = [b_asm.target]
     while i < len(args):
         a: str = args[i]
         if a in ("-o", "--out"):
@@ -565,7 +542,8 @@ def cli_cmd_asm(args: list[str], start: int) -> int:
         cli_err("asm: missing input file" + CLI_NL +
                 "usage: pyadamas asm [-O0|-O2|-O3] [--target=<t>] [-o out.s] <src.py>")
         return 2
-    b_asm.target = tgt[0]
+    if not cli_finish_target(b_asm, tgt[0]):
+        return 2
     if out != "":
         return cli_compile_one(src, out, b_asm)
     td: str = cli_tmp_dir("asm")
@@ -583,7 +561,7 @@ def cli_cmd_check(args: list[str], start: int) -> int:
     i: int = start
     src: str = ""
     emit_entry: bool = False
-    tgt: list[str] = [pc_default_target()]
+    tgt: list[str] = [b_chk.target]
     while i < len(args):
         a: str = args[i]
         if a == "--diagnostics=json":
@@ -615,8 +593,9 @@ def cli_cmd_check(args: list[str], start: int) -> int:
     if src == "":
         cli_err("check: missing input file" + CLI_NL + "usage: pyadamas check [-O0|-O2|-O3] <src.py>")
         return 2
+    if not cli_finish_target(b_chk, tgt[0]):
+        return 2
     td: str = cli_tmp_dir("check")
-    b_chk.target = tgt[0]
     mo: tuple[list[str], int] = cli_compile_chain(src, td + "/prog.s", b_chk)
     # Return the entry unit after resolving dependencies and label-ABI retries.
     rc: int = mo[1]
@@ -650,7 +629,7 @@ def cli_hex2(v: int) -> str:
     return hx[(v >> 4) & 15] + hx[v & 15]
 
 
-def cli_deps_json(path: str) -> str:
+def cli_deps_json(path: str, target: str) -> str:
     # Deterministic JSON matching the module_graph_json schema.
     ver: str = cli_compiler_version()
     entry_path: str = path
@@ -662,7 +641,7 @@ def cli_deps_json(path: str) -> str:
     out = out + "  \"kind\": \"pyadamas-deps\"," + CLI_NL
     part: str = "  \"compiler\": {\"version\": \"" + cli_json_esc(ver) + "\", "
     part = part + "\"module_format\": 21, \"module_abi\": 2, \"module_version\": \"0\", "
-    part = part + "\"target\": \"" + pc_default_target() + "\"},"
+    part = part + "\"target\": \"" + target + "\"},"
     out = out + part + CLI_NL
     out = out + "  \"root\": \".\"," + CLI_NL
     out = out + "  \"entry\": \"__main__\"," + CLI_NL
@@ -703,8 +682,11 @@ def cli_cmd_deps(args: list[str], start: int) -> int:
     if path != "" and not os.path.exists(path):
         sys.stderr.write(path + ": error: cannot open file" + CLI_NL)
         return 1
-    if pkg_prepare_auto(path, cli_request()) != 0: return 1
-    txt: str = cli_deps_json(path)
+    request: BuildContext = cli_request()
+    if not cli_finish_target(request, request.target):
+        return 2
+    if pkg_prepare_auto(path, request) != 0: return 1
+    txt: str = cli_deps_json(path, request.target)
     if out == "":
         sys.stdout.write(txt)
         return 0
@@ -1028,69 +1010,26 @@ def pc_generate_module(m: Module, jobs: int, lowered: IrMod) -> str:
         analyze_func(m, fn)
     return CLI_NL.join(emit_module(m)) + CLI_NL
 
-def pc_lower_worker(m: IrMod, env: Env, f0: IrFn, body: list[Node], batch: list[int], fd: int) -> int:
-    m.packets = [""] * m.fn_scan_count
-    for idx in batch:
-        m.lower_lanes[idx] = 2
-    gen_stmts(m, f0, env, body)
-    for fi in batch:
-        if m.packets[m.fn_expected[fi-1]] == "":
-            return 2
-    i: int = 1
-    while i < len(m.packets):
-        if m.packets[i] != "":
-            pc_span_save(fd, str(i) + chr(2) + m.packets[i] + chr(1))
-        i += 1
-    return 0
-
 def pc_lower_dispatch(m: IrMod, env: Env, f0: IrFn, body: list[Node], jobs: int) -> None:
-    if jobs < 2 or len(m.fn_names) < 64 or len(m.fn_names) != len(m.fn_info):
+    lanes: list[list[int]] = lower_body_lanes(m, body, jobs)
+    if len(lanes) == 0:
         return
-    lanes: list[list[int]] = []
-    weights: list[int] = [0] * jobs
-    while len(lanes) < jobs:
-        lanes.append([])
-    for n in body:
-        if n.kind == "FUNCDEF":
-            fi: int = fn_find(m, head_args(n.head))
-            if fi < 1 or m.fn_info[fi-1].line != n.line or m.fn_async[fi-1] != 0:
-                return
-            if fi < len(m.fn_info) and m.fn_info[fi].parent == fi:
-                continue
-            if ft_has_lru_decorator(m.imports, n) != 0 or cm_func_has(m, fi) != 0:
-                return
-            target: int = 0
-            j: int = 1
-            while j < jobs:
-                if weights[j] < weights[target]:
-                    target = j
-                j += 1
-            size: int = 8 + len(grp(n, "body:"))
-            if fi < len(m.fn_info) and m.fn_info[fi].line > n.line:
-                size += m.fn_info[fi].line - n.line
-            weights[target] += size
-            lanes[target].append(fi)
-    for lane in lanes:
-        if len(lane) == 0:
-            return
     children: list[int] = []
     files: list[int] = []
-    m.lower_lanes = [0] * (len(m.fn_names) + 1)
-    for group in lanes:
-        for idx in group:
-            m.lower_lanes[idx] = 1
-    for batch in lanes:
+    for rank in range(jobs):
         fd: int = pa_jobs.scratch("pyadamas-lower", 1)
         if fd < 0:
             break
         files.append(fd)
         pid: int = pa_jobs.spawn()
         if pid == 0:
-            m.lower_rank = len(children)
-            m.lower_count = jobs
             rc: int = 2
             try:
-                rc = pc_lower_worker(m, env, f0, body, batch, fd)
+                records: list[str] = emit_selected_bodies(m, env, f0, body, lanes, rank)
+                if len(records) > 0:
+                    for record in records:
+                        pc_span_save(fd, record)
+                    rc = 0
             except ValueError:
                 rc = 2
             pa_jobs.finish(rc)
@@ -1107,38 +1046,25 @@ def pc_lower_dispatch(m: IrMod, env: Env, f0: IrFn, body: list[Node], jobs: int)
             ok = False
             if cli_env("PYADAMAS_CODEGEN_TRACE") == "1":
                 sys.stderr.write(f"lower fallback status={status[0]}" + CLI_NL)
-    if ok:
-        # Reject incomplete, duplicated or out-of-range results before
-        # publishing any body. Failed speculation reruns in source order.
-        m.packets = [""] * m.fn_scan_count
-        for handle in files:
-            payload: str = read_ir_text(pc_span_path(handle))
-            if len(payload) == 0 or payload[len(payload)-1] != chr(1):
-                ok = False
-                break
-            for packet in payload.split(chr(1)):
-                if packet != "":
-                    split: int = packet.find(chr(2))
-                    if split < 1 or split + 1 >= len(packet):
-                        ok = False
-                        break
-                    key: int = int(packet[:split])
-                    if key <= 0 or key >= len(m.packets) or m.packets[key] != "":
-                        ok = False
-                        break
-                    m.packets[key] = packet[split+1:]
-        for batch2 in lanes:
-            for fn_i in batch2:
-                if m.packets[m.fn_expected[fn_i-1]] == "":
-                    ok = False
-        if not ok:
-            m.packets.clear()
-    m.lower_lanes.clear()
-    for handle2 in files:
-        pa_jobs.release(handle2)
+    try:
+        if ok:
+            payloads: list[str] = []
+            for handle in files:
+                payloads.append(read_ir_text(pc_span_path(handle)))
+            lower_publish_bodies(m, lanes, payloads)
+    except OSError:
+        # A failed scratch read invalidates speculation, not the module.
+        pass
+    finally:
+        for handle2 in files:
+            pa_jobs.release(handle2)
 
 def pc_lower_module(mod: Node, srcpath: str, src: str, ctx: ModuleContext) -> IrMod:
+    # Library callers can set the target without passing through the CLI.
+    pc_bind_target(ctx.build, ctx.build.target)
     ctx.policy.fail_line = 0
+    ctx.policy.scalar_profile = (not ctx.policy.canonical_serialization and
+                                 ctx.build.lower.target.runtime_profile == "scalar")
     try:
         (m, env, f0) = lower_prepare_module(mod, srcpath, ctx.build.tags, ctx.build.links,
                                            ctx.identity, ctx.build.lower, ctx.policy)
@@ -1150,7 +1076,7 @@ def pc_lower_module(mod: Node, srcpath: str, src: str, ctx: ModuleContext) -> Ir
     pc_select_transfer(ctx, m.facts)
     verify: bool = ctx.build.verify_ir
     if ctx.transfer == PC_LOWERED and ctx.build.emit_ir == 0 and not verify and not ctx.dump_dir:
-        m.lazy_bodies = 1
+        m.transport.lazy = 1
     jobs: int = 1
     if ctx.build.parallel_lower and ctx.transfer == PC_LOWERED and m.options.level == 0:
         jobs = pc_requested_workers(ctx, m.facts.has_callback)
@@ -1167,6 +1093,6 @@ def pc_lower_module(mod: Node, srcpath: str, src: str, ctx: ModuleContext) -> Ir
         snapshot: IRModule = irf_opt_input(m)
         ir_apply_opt_meta(snapshot, m.facts, m.str_bytes)
         verify_stage_ir(snapshot, "after lowering", cli_env("PYADAMAS_VERIFY_IR") == "2")
-    if m.lowered > 0 and cli_env("PYADAMAS_CODEGEN_TRACE") == "1":
-        sys.stderr.write(f"parallel lower: {jobs} workers, {m.lowered} functions" + CLI_NL)
+    if m.transport.restored > 0 and cli_env("PYADAMAS_CODEGEN_TRACE") == "1":
+        sys.stderr.write(f"parallel lower: {jobs} workers, {m.transport.restored} functions" + CLI_NL)
     return m

@@ -1,8 +1,7 @@
 # Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def gen_big_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
                     lt: str, rt: str) -> int:
-    # big/big and big/int use pa_big_cmp; big/float uses the exact mixed compare
-    # pa_big_cmp_f64 (NaN=-2; ordering comparisons and with "!= -2").
+    # Preserve the operand domains until the exact comparison is selected.
     exp: str = m.expect
     m.expect = ""
     ct_a: str = lt
@@ -23,37 +22,47 @@ def gen_big_compare(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
     return big_compare_values(m, f, kind, a, b, ct_a, ct_b)
 
 
+def mixed_int_float(m: IrMod, left: str, right: str) -> bool:
+    # The frozen seed format predates exact mixed comparisons.
+    if not m.policy.numeric_protocol:
+        return False
+    return ((left == IR_FLOAT and right in (IR_INT, "i64", "u64")) or
+            (right == IR_FLOAT and left in (IR_INT, "i64", "u64")))
+
+
+def integer_float_compare(m: IrMod, f: IrFn, kind: str, a: int, b: int,
+                          lt: str, rt: str) -> int:
+    # Reflect the comparison, not the evaluation order or the unordered code.
+    left_int: bool = lt != IR_FLOAT
+    iv: int = a if left_int else b
+    fv: int = b if left_int else a
+    it: str = lt if left_int else rt
+    if it == "u64":
+        iv = big_from_u64(m, f, iv)
+    sym: str = "pa_big_cmp_f64" if it in ("big", "u64") else "pa_num_cmp_i64_f64"
+    cv: int = e_call_rt(m, f, sym, IR_INT, [iv, fv])
+    zero: int = e_const_int(m, f, 0)
+    if kind in ("eq", "ne"):
+        return e_cmp(m, f, kind, cv, zero)
+    ordk: str = kind if left_int else reflected_kind(kind)
+    hit: int = e_cmp(m, f, ordk, cv, zero)
+    ordered: int = e_cmp(m, f, "ne", cv, e_const_int(m, f, -2))
+    return e_bin_ty(m, f, "and", IR_BOOL, hit, ordered)
+
+
 def big_compare_values(m: IrMod, f: IrFn, kind: str, a: int, b: int,
                        lt: str, rt: str) -> int:
+    if m.policy.numeric_protocol and (is_dyn_ty(lt) or is_dyn_ty(rt)):
+        op: int = e_const_int(m, f, any_cmp_code(kind))
+        da: int = e_const_int(m, f, any_cmp_desc(m.imports, lt))
+        db: int = e_const_int(m, f, any_cmp_desc(m.imports, rt))
+        return e_call_rt(m, f, "pa_any_cmp", IR_BOOL, [op, a, b, da, db])
     if lt == IR_FLOAT or rt == IR_FLOAT:
-        lb: bool = False
-        if lt == "big":
-            lb = True
-        bv: int = -1
-        fv: int = -1
-        if lb:
-            bv = a
-            fv = b
-        else:
-            bv = b
-            fv = a
-        cv: int = e_call_rt(m, f, "pa_big_cmp_f64", IR_INT, [bv, fv])
-        zero: int = e_const_int(m, f, 0)
-        if kind in ("eq", "ne"):
-            return e_cmp(m, f, kind, cv, zero)
-        ordk: str = kind
-        if not lb:
-            ordk = reflected_kind(kind)
-        c1: int = e_cmp(m, f, ordk, cv, zero)
-        neg2: int = e_const_int(m, f, -2)
-        c2: int = e_cmp(m, f, "ne", cv, neg2)
-        return e_bin_ty(m, f, "and", IR_BOOL, c1, c2)
+        return integer_float_compare(m, f, kind, a, b, lt, rt)
     a = coerce(m, f, a, lt, "big")
     b = coerce(m, f, b, rt, "big")
     cv2: int = e_call_rt(m, f, "pa_big_cmp", IR_INT, [a, b])
     return e_cmp(m, f, kind, cv2, e_const_int(m, f, 0))
-
-
 
 
 def any_arith_code(op: str) -> int:
@@ -276,30 +285,46 @@ def dunder_unary_name(op: str) -> str:
     return ""
 
 
-def dunder_unary_ret(imports_ctx: PyImportContext, name: str, t: str) -> str:
-    # dunder_unary_ret: return type of a unary dunder with no positional param besides self.
+class UnaryTarget:
+    def __init__(self, slot: int, result: str, error: str) -> None:
+        self.slot: int = slot
+        self.result: str = result
+        self.error: str = error
+
+
+NO_UNARY_TARGET: UnaryTarget = UnaryTarget(-1, "", "")
+
+
+def unary_target(imports_ctx: PyImportContext, name: str, t: str) -> UnaryTarget:
     if name == "":
-        return ""
+        return NO_UNARY_TARGET
     ci: int = cls_find(imports_ctx, t)
     if ci >= 0:
         if imports_ctx.registry.items[ci].is_exc == 1:
-            return ""
+            return NO_UNARY_TARGET
         mi: int = cls_lk_find(imports_ctx.registry.items[ci], name)
         if mi < 0 or not dunder_lk_sig_ok(imports_ctx, imports_ctx.registry.items[ci], mi, 0):
-            return ""
+            return NO_UNARY_TARGET
         r: str = imports_ctx.registry.items[ci].lk_rets[mi]
         if r == "":
-            return "unknown"
-        return r
+            r = "unknown"
+        return UnaryTarget(imports_ctx.registry.items[ci].lk_slots[mi], r, "")
     pci: int = pymodcls_by_ty(imports_ctx, t)
     if pci >= 0:
         row: int = pymodcls_method_row(imports_ctx, pci, name)
         if row < 0 or imports_ctx.methods[row].kind != 0 or len(imports_ctx.methods[row].signature.params) != 0:
-            return ""
+            return NO_UNARY_TARGET
         if imports_ctx.methods[row].signature.ret == "":
-            return ""
-        return imports_ctx.methods[row].signature.ret
-    return ""
+            return UnaryTarget(-1, "", "module class " + imports_ctx.layouts[pci].name + "." + name +
+                               " return type not annotated")
+        return UnaryTarget(imports_ctx.methods[row].slot, imports_ctx.methods[row].signature.ret, "")
+    return NO_UNARY_TARGET
+
+
+def dunder_unary_ret(imports_ctx: PyImportContext, name: str, t: str) -> str:
+    # An unresolved annotation is diagnosed only at emission.
+    target: UnaryTarget = unary_target(imports_ctx, name, t)
+    return target.result
 
 
 def compare_chain(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
@@ -330,6 +355,8 @@ def compare_chain(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             cdr: int = e_const_int(m, f, any_cmp_desc(m.imports, rt))
             hit = e_call_rt(m, f, "pa_any_cmp", IR_BOOL,
                             [e_const_int(m, f, cop), ca0, cb0, cdl, cdr])
+        elif mixed_int_float(m, lt, rt):
+            hit = integer_float_compare(m, f, scalar, a, b, lt, rt)
         elif is_num_ty(lt) == 1 and is_num_ty(rt) == 1:
             ty: str = int_promote_ty(lt, rt)
             if is_fp_ty_l(lt) or is_fp_ty_l(rt):
@@ -468,6 +495,8 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         cty = int_promote_ty(lt, rt)
     a: int = gen_expr(m, f, env, n.kids[0])
     b: int = gen_expr(m, f, env, n.kids[1])
+    if mixed_int_float(m, lt, rt):
+        return integer_float_compare(m, f, kind, a, b, lt, rt)
     a = coerce(m, f, a, lt, cty)
     b = coerce(m, f, b, rt, cty)
     return e_cmp(m, f, kind, a, b)
@@ -486,6 +515,28 @@ def gen_contains(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
     return contains_emit(m, f, lt, rt, v, r, op)
 
 
+def numeric_key_probe(m: IrMod, key: str, needle: str) -> bool:
+    # Matching is not assignment: 1.5 must not probe 1, nor 2**53 + 1 probe 2**53.
+    if not m.policy.numeric_protocol:
+        return False
+    if key == "big":
+        return needle in (IR_FLOAT, "unknown")
+    if key not in (IR_FLOAT, IR_INT, IR_BOOL, "i64"):
+        return False
+    if needle == "unknown" or needle == "big":
+        return True
+    return ((key == IR_FLOAT and needle in (IR_INT, IR_BOOL, "i64")) or
+            (key != IR_FLOAT and needle == IR_FLOAT))
+
+
+def dict_contains_value(m: IrMod, f: IrFn, r: int, v: int, key: str, needle: str) -> int:
+    if numeric_key_probe(m, key, needle):
+        v = coerce(m, f, v, needle, "unknown")
+        return e_call_rt(m, f, "pa_dict_contains_numeric", IR_BOOL, [r, v])
+    v = coerce_receiver(m, f, v, needle, key)
+    return e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
+
+
 def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) -> int:
     # Lower already-evaluated v-in-r (shared by gen_contains and
     # operator.contains; callers guarantee arg evaluation order).
@@ -493,16 +544,15 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
     kty: str = m.semantic.types.dict_key(rt)
     ety: str = m.semantic.types.list_element(rt)
     if kty != "":
-        v = coerce_receiver(m, f, v, lt, kty)
-        flag = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
+        flag = dict_contains_value(m, f, r, v, kty, lt)
     elif ty_is_set_ty(rt):
-        # `x in <set>` uses pa_dict_contains (key coerced to the element type).
-        setet: str = m.semantic.types.set_element(rt)
-        v = coerce_receiver(m, f, v, lt, setet)
-        flag = e_call_rt(m, f, "pa_dict_contains", IR_BOOL, [r, v])
+        flag = dict_contains_value(m, f, r, v, m.semantic.types.set_element(rt), lt)
     elif ety != "":
-        v = coerce_receiver(m, f, v, lt, ety)
-        if ety == IR_INT or ety == IR_BOOL:
+        probe: int = seq_probe_kind(m, ety, lt)
+        v = seq_probe_value(m, f, v, lt, ety, probe)
+        if probe >= 5:
+            flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL, [r, v, e_const_int(m, f, probe)])
+        elif ety == IR_INT or ety == IR_BOOL:
             flag = e_call_rt(m, f, "pa_list_contains_i64", IR_BOOL, [r, v])
         elif ety == IR_FLOAT:
             flag = e_call_rt(m, f, "pa_list_contains_f64", IR_BOOL, [r, v])
@@ -510,7 +560,7 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
             flag = e_call_rt(m, f, "pa_list_contains_str", IR_BOOL, [r, v])
         elif ety == "big":
             flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
-                             [r, v, e_const_int(m, f, 4)])
+                             [r, v, e_const_int(m, f, probe)])
         elif ety == "unknown" or ty_is_cls(m.imports, ety):
             # list[unknown] containment uses the generic ListContains(recv,
             # value, key_kind=3); runtime compares by actual element kind (unknown
@@ -535,7 +585,9 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
                 ck0 = 3
                 break
             ei0 += 1
-        v = coerce_receiver(m, f, v, lt, tes[0])
+        if ck0 == 0 or ck0 == 2:
+            ck0 = seq_probe_kind(m, tes[0], lt)
+        v = seq_probe_value(m, f, v, lt, tes[0], ck0)
         flag = e_call_rt(m, f, "pa_list_contains", IR_BOOL,
                          [r, v, e_const_int(m, f, ck0)])
     elif ty_is_range_ty(rt) and (lt == IR_INT or lt == IR_BOOL):
@@ -554,6 +606,8 @@ def contains_emit(m: IrMod, f: IrFn, lt: str, rt: str, v: int, r: int, op: str) 
     elif rt == "unknown":
         # Container static type unknown -> AnyContains runtime dispatch
         # (supports str/dict/set/list/tuple/range; non-containers raise TypeError).
+        if m.policy.numeric_protocol and lt == IR_FLOAT:
+            v = coerce(m, f, v, lt, "unknown")
         flag = e_call_rt(m, f, "pa_any_contains", IR_BOOL, [r, v])
     else:
         unsup("in " + rt)
@@ -569,9 +623,8 @@ def truth_val(m: IrMod, f: IrFn, env: Env, v: int, ty: str) -> int:
     # float truth: pass the float vreg straight to branch (0.0 false / NaN true judged by backend).
     if ty == IR_FLOAT:
         return v
-    # str truth: branch takes the str vreg directly; the backend emits
-    # `cmpq $0, (%rax)` (tests len at +0), empty string is false.
-    if ty == IR_STR:
+    # The backend checks the length at +0 rather than the payload address.
+    if ty in (IR_STR, "bytes"):
         return v
     if (ty_is_list_ty(ty) == 1 or ty_is_dict_ty(ty) or
             ty_is_tuple_ty(ty) == 1 or ty_is_set_ty(ty)):
@@ -901,6 +954,10 @@ def ifexp_ty(m: IrMod, env: Env, n: Node) -> str:
 
 
 def ifexp_coerce_ty(m: IrMod, f: IrFn, v: int, t: str, want: str) -> int:
+    if m.policy.dynamic_values and t in (IR_BOOL, IR_FLOAT):
+        physical: str = fn_vty(f, v)
+        if boxed_optional(physical) and ty_opt_inner(physical) == t:
+            v = coerce(m, f, v, physical, t)
     if t == want:
         return v
     # bool is a subtype of int: coerce(bool -> int) is a no-op in -O0 IR.

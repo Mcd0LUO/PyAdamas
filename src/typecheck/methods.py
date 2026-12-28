@@ -13,7 +13,7 @@ def _Checker_check_return(self: Checker, st: Node) -> None:
         return
     sig: FuncSig = self.cur_sig
     if sig.has_ret == 1 and sig.ret.k != 'unknown' and sig.ret.k != 'none':
-        if assignable(sig.ret, vty) == 0:
+        if tc_assignable(self.classes, sig.ret, vty) == 0:
             self.fail(st.line, "function '" + sig.name + "' is declared to return '" + ty_name(sig.ret) + "', got '" + ty_name(vty) + "' (fixed-width needs an explicit cast)")
         # Float storage check: when a return annotation has bare container holes,
         # nested slots (depth > 0) cannot mix float and non-float values.
@@ -51,7 +51,7 @@ def _Checker_literal_ty(self: Checker, inner: str, marks: list[str]) -> Ty:
         it0.is_lit = 1
         it0.lit_s = digs
         return it0
-    if inner.endswith('j'):
+    if len(marks) > 0 and marks[0] == 'complex':
         return t_unknown()
     if inner.find('.') >= 0 or inner.find('e') >= 0 or inner.find('E') >= 0:
         return Ty('float')
@@ -385,7 +385,7 @@ def _Checker_struct_ctor_ty(self: Checker, sname: str, arg_tys: list[Ty], line: 
     i: int = 0
     while i < got:
         ft: Ty = si.fields[i].ty
-        if assignable(ft, arg_tys[i]) == 0:
+        if tc_assignable(self.classes, ft, arg_tys[i]) == 0:
             self.fail(line, "argument " + str(i + 1) + " of '" + sname + "' expects '" + ty_name(ft) + "', got '" + ty_name(arg_tys[i]) + "'")
         i += 1
     return t_struct(sname)
@@ -410,40 +410,19 @@ def _Checker_narrow_apply(self: Checker, name: str, pos: int) -> None:
         return
     if v.ty.k != 'union':
         return
-    inner: Ty = t_unknown()
-    has_none: int = 0
+    others: list[Ty] = []
     for m in v.ty.elems:
-        if m.k == 'none':
-            has_none = 1
-        elif inner.k == 'unknown':
-            inner = m
-    if has_none == 0:
+        if m.k != 'none':
+            others.append(m)
+    if len(others) == len(v.ty.elems):
         return
-    if pos == 1:
-        self.save_narrow(v)
-        if inner.k == 'unknown':
-            v.ty = t_unknown()
-        else:
-            v.ty = inner
-    else:
-        self.save_narrow(v)
+    self.save_narrow(v)
+    if pos == 0:
         v.ty = Ty('none')
-
-
-def _Checker_narrow_target(self: Checker, cond: Node) -> str:
-    if cond.kind == 'CMP' and len(cond.kids) >= 2:
-        left: Node = cond.kids[0]
-        right: Node = cond.kids[1]
-        is_none: int = 0
-        if right.kind == 'LEAF' and right.head == 'Constant(None)' and left.kind == 'LEAF' and left.head.startswith('Name('):
-            is_none = 1
-        if left.kind == 'LEAF' and left.head == 'Constant(None)' and right.kind == 'LEAF' and right.head.startswith('Name('):
-            is_none = 1
-        if is_none == 1:
-            if left.kind == 'LEAF' and left.head.startswith('Name('):
-                return harg(left.head)
-            return harg(right.head)
-    return ''
+    elif len(others) == 1:
+        v.ty = others[0]
+    else:
+        v.ty = t_union(others)
 
 
 def _Checker_narrow_cond(self: Checker, cond: Node, truth: int) -> None:
@@ -495,6 +474,9 @@ def _Checker_narrow_cond(self: Checker, cond: Node, truth: int) -> None:
         if nm != '':
             self.narrow_apply(nm, nonnone)
         return
+    # Falsy values can include zero and empty strings as well as None.
+    if truth == 0:
+        return
     if cond.kind == 'LEAF' and cond.head.startswith('Name('):
         self.narrow_apply(harg(cond.head), truth)
         return
@@ -505,20 +487,7 @@ def _Checker_narrow_cond(self: Checker, cond: Node, truth: int) -> None:
             self.narrow_apply(tnames2[0], truth)
 
 
-def _Checker_record_merge(self: Checker, names: list[str], tys: list[Ty], name: str, ty: Ty) -> None:
-    i: int = 0
-    while i < len(names):
-        if names[i] == name:
-            tys[i] = ty
-            return
-        i += 1
-    names.append(name)
-    tys.append(ty)
-
-
 def _Checker_exec_if(self: Checker, st: Node, conds: list[Node], bodies: list[list[Node]], orelse: list[Node]) -> None:
-    merge_names: list[str] = []
-    merge_tys: list[Ty] = []
     i: int = 0
     while i < len(conds):
         mark: int = len(self.narrow_stack)
@@ -527,13 +496,8 @@ def _Checker_exec_if(self: Checker, st: Node, conds: list[Node], bodies: list[li
             self.narrow_cond(conds[j], 0)
             j += 1
         self.narrow_cond(conds[i], 1)
-        nm: str = self.narrow_target(conds[i])
         self.cur_line = st.line
         self.check_block(bodies[i])
-        if nm != '':
-            vv: Var = self.find_var(nm)
-            if vv.name != '' and vv.ty.k != 'union' and vv.ty.k != 'none':
-                self.record_merge(merge_names, merge_tys, nm, vv.ty)
         self.restore_narrow(mark)
         i += 1
     if len(orelse) > 0:
@@ -544,16 +508,10 @@ def _Checker_exec_if(self: Checker, st: Node, conds: list[Node], bodies: list[li
             j2 += 1
         self.check_block(orelse)
         self.restore_narrow(mark2)
-    mi: int = 0
-    while mi < len(merge_names):
-        vm: Var = self.find_var(merge_names[mi])
-        if vm.name != '' and vm.ty.k == 'union':
-            vm.ty = merge_tys[mi]
-        mi += 1
     if len(orelse) == 0 and len(bodies) == len(conds) and len(bodies) > 0:
         allterm: int = 1
         for b in bodies:
-            if len(b) == 0 or self.terminates(b[len(b) - 1]) == 0:
+            if (tc_flow_block(self, b) & 1) != 0:
                 allterm = 0
         if allterm == 1:
             j3: int = 0
@@ -826,7 +784,7 @@ def _Checker_subscript_ty(self: Checker, n: Node) -> Ty:
         ity: Ty = self.expr_ty(n.kids[1])
         if bty.k == 'dict':
             if ity.k != 'unknown' and ity.k != 'union':
-                if assignable(bty.elems[0], ity) == 0:
+                if tc_assignable(self.classes, bty.elems[0], ity) == 0:
                     self.fail(self.cur_line, "dict key type is " + q(ty_name(bty.elems[0])) + ", got " + q(ty_name(ity)))
             return bty.elems[1]
         if bty.k == 'list':
@@ -1019,7 +977,7 @@ def _Checker_check_call_sig(self: Checker, sig: FuncSig, fname: str, arg_tys: li
     while i < npos and i < np:
         want: Ty = sig.pos_tys[i]
         got: Ty = arg_tys[i]
-        if want.k != 'unknown' and got.k != 'unknown' and assignable(want, got) == 0:
+        if want.k != 'unknown' and got.k != 'unknown' and tc_assignable(self.classes, want, got) == 0:
             self.fail(line, "argument " + q(sig.pos_names[i]) + " of " + q(fname) + " expects " + q(ty_name(want)) + ", got " + q(ty_name(got)))
         i += 1
     provided: list[str] = []
@@ -1035,13 +993,23 @@ def _Checker_check_call_sig(self: Checker, sig: FuncSig, fname: str, arg_tys: li
                     po = 1
                 break
             pi += 1
+        if po == 1 and sig.has_kwarg == 1:
+            # A keyword matching a positional-only parameter is captured by **kw,
+            # separate from any positionally bound slot of the same name.
+            if pi >= npos and sig.pos_defs[pi] == 0:
+                self.fail(line, "function " + q(fname) + " missing required argument: " + q(sig.pos_names[pi]))
+            if sig.kwarg_ty.k != 'unknown' and kty.k != 'unknown' and tc_assignable(self.classes, sig.kwarg_ty, kty) == 0:
+                self.fail(line, "argument " + q(kn) + " of " + q(fname) + " expects " + q(ty_name(sig.kwarg_ty)) + ", got " + q(ty_name(kty)))
+            provided.append(kn)
+            j += 1
+            continue
         if po == 1:
             if sig.pos_defs[pi] == 0:
                 self.fail(line, q(kn) + " is a positional-only argument of " + q(fname))
         if pi < np:
             if pi < npos:
                 self.fail(line, q(fname) + " got multiple values for argument " + q(kn))
-            if sig.pos_tys[pi].k != 'unknown' and kty.k != 'unknown' and assignable(sig.pos_tys[pi], kty) == 0:
+            if sig.pos_tys[pi].k != 'unknown' and kty.k != 'unknown' and tc_assignable(self.classes, sig.pos_tys[pi], kty) == 0:
                 self.fail(line, "argument " + q(kn) + " of " + q(fname) + " expects " + q(ty_name(sig.pos_tys[pi])) + ", got " + q(ty_name(kty)))
             provided.append(kn)
         else:
@@ -1050,7 +1018,7 @@ def _Checker_check_call_sig(self: Checker, sig: FuncSig, fname: str, arg_tys: li
             while ki < len(sig.kw_names):
                 if sig.kw_names[ki] == kn:
                     found = 1
-                    if sig.kw_tys[ki].k != 'unknown' and kty.k != 'unknown' and assignable(sig.kw_tys[ki], kty) == 0:
+                    if sig.kw_tys[ki].k != 'unknown' and kty.k != 'unknown' and tc_assignable(self.classes, sig.kw_tys[ki], kty) == 0:
                         self.fail(line, "argument " + q(kn) + " of " + q(fname) + " expects " + q(ty_name(sig.kw_tys[ki])) + ", got " + q(ty_name(kty)))
                     break
                 ki += 1
@@ -1070,4 +1038,3 @@ def _Checker_check_call_sig(self: Checker, sig: FuncSig, fname: str, arg_tys: li
         if sig.kw_defs[ki2] == 0 and not str_list_has(provided, sig.kw_names[ki2]) and not str_list_has(kw_names, sig.kw_names[ki2]):
             self.fail(line, "function " + q(fname) + " missing required argument: " + q(sig.kw_names[ki2]))
         ki2 += 1
-

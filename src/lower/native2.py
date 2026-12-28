@@ -17,6 +17,7 @@
 # Row format: mod.member|name1,name2,... . Members not in the table accept no keyword args.
 MOD_PARAM_N: list[str] = [
     "math.isclose|a,b,rel_tol,abs_tol",
+    "random.seed|a",
     # Python-level param names for os / os.path (count matches MOD_FUNCS one-to-one;
     # read/write/umask/commonprefix etc. are positional-only in CPython, so not listed).
     "os.listdir|path",
@@ -74,10 +75,14 @@ def mod_def_ty(enc: str) -> str:
     return ""
 
 
-def mod_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> list[int]:
-    # -O0 IR convention for bind_args (two-pass order + defaults + coerce in param order).
-    row: str = mod_fn_row(mod, member)
-    ps: list[str] = mod_row_parts(row)
+def mod_eval_arg(m: IrMod, f: IrFn, env: Env, arg: Node, atys: list[str], i: int) -> int:
+    aty: str = expr_type(m, env, arg)
+    atys[i] = aty
+    return gen_expr(m, f, env, arg)
+
+
+def mod_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str, ps: list[str]) -> list[int]:
+    # ps is the private row copy for this call; update its symbol on omission.
     params: list[str] = mod_csv(ps[3])
     defs: list[str] = mod_csv(ps[5])
     names: list[str] = mod_param_names(mod, member)
@@ -92,12 +97,13 @@ def mod_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -
         atys.append("")
         i += 1
     if len(args) > len(params):
-        unsup("import " + mod + " member " + member + " (实参过多)")
+        unsup("import " + mod + " member " + member + "  (too many arguments)")
+    if mod == "math" and member == "isclose" and len(args) > 2:
+        unsup("math.isclose() takes at most 2 positional arguments")
     # Pass A1: positional args evaluated in written order (coerce deferred until all args are evaluated).
     i = 0
     while i < len(args):
-        atys[i] = expr_type(m, env, args[i])
-        vals[i] = gen_expr(m, f, env, args[i])
+        vals[i] = mod_eval_arg(m, f, env, args[i], atys, i)
         hasv[i] = 1
         i += 1
     # Pass A2: keyword args evaluated in written order, placed by param name.
@@ -111,12 +117,11 @@ def mod_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -
                 if item == kname:
                     pi = k
             if pi < 0:
-                unsup("import " + mod + " member " + member + " (未知关键字实参 " + kname + ")")
+                unsup("import " + mod + " member " + member + "  (unknown keyword argument " + kname + ")")
             if hasv[pi] == 1:
-                unsup("import " + mod + " member " + member + " (重复实参 " + kname + ")")
+                unsup("import " + mod + " member " + member + "  (duplicate argument " + kname + ")")
             kn: Node = n.groups[j].kids[0]
-            atys[pi] = expr_type(m, env, kn)
-            vals[pi] = gen_expr(m, f, env, kn)
+            vals[pi] = mod_eval_arg(m, f, env, kn, atys, pi)
             hasv[pi] = 1
         j += 1
     # Pass B: emit defaults in param order.
@@ -127,14 +132,18 @@ def mod_bind_args(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -
             if i < len(defs):
                 denc = defs[i]
             if denc == "":
-                unsup("import " + mod + " member " + member + " (实参不足)")
+                unsup("import " + mod + " member " + member + "  (too few arguments)")
+            if denc.startswith("@") and i + 1 == len(params):
+                ps[2] = denc[1:len(denc)]
+                vals.pop()
+                break
             want0: str = mod_ty_of(params[i])
             vals[i] = mod_default_emit(m, f, want0, denc)
             atys[i] = mod_def_ty(denc)
         i += 1
     # Pass C: coerce in param order (final conversion pass).
     i = 0
-    while i < len(params):
+    while i < len(vals):
         want: str = mod_ty_of(params[i])
         if atys[i] != want and want != "unknown" and want != "":
             vals[i] = mod_coerce_raw(m, f, vals[i], atys[i], want)
@@ -316,7 +325,7 @@ def pymod_fn_value(m: IrMod, f: IrFn, receiver: Node, mod: str, member: str) -> 
     # (initialized in module init from the cross-module function address; load does no RC).
     fi: int = pymod_fn_row(m.imports, mod, member)
     if fi < 0:
-        unsup("import " + mod + " member " + member + " (模块成员表未建模)")
+        unsup("import " + mod + " member " + member + " (module member table not modeled)")
     fty: str = pymod_ftype(m.imports.functions[fi].params, m.imports.functions[fi].defaults, m.imports.functions[fi].ret)
     return pymod_access(m, f, receiver, mod, member, fty, -1)
 
@@ -402,7 +411,7 @@ def rnd_choice_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         unsup("random.choice() expects 1 positional argument")
     et: str = rnd_elem_ty(m, env, n)
     if et == "":
-        unsup("random.choice() 序列元素类型未建模")
+        unsup("random.choice() sequence element type not modeled")
     seq: int = rnd_seq(m, f, env, ar[0])
     v: int = e_call_rt(m, f, "pa_random_gchoice", et, [seq])
     # Runtime returns a borrowed element; heap elements get an extra ref pushed to the temp stack.
@@ -420,7 +429,7 @@ def rnd_sample_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     if member == "choices":
         want = 1
     if len(ar) != want:
-        unsup("random." + member + "() 位置实参数")
+        unsup("random." + member + "() positional argument count")
     kv: int = e_const_int(m, f, 1)
     if member == "sample":
         kty: str = expr_type(m, env, ar[1])
@@ -465,7 +474,7 @@ def rnd_float_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         lo = 2
         hi = 3
     if len(ar) < lo or len(ar) > hi:
-        unsup("random." + member + "() 实参数")
+        unsup("random." + member + "() argument count")
     vals: list[int] = []
     i: int = 0
     while i < len(ar):
@@ -552,13 +561,8 @@ def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> st
             args1: list[Node] = maybe_grp(n, "args:")
             if len(args1) != 1:
                 unsup("operator.abs() expects 1 argument")
-            aty1: str = expr_type(m, env, args1[0])
-            if aty1 == "complex":
-                return IR_FLOAT
-            dr1: str = dunder_unary_ret(m.imports, "__abs__", aty1)
-            if dr1 != "":
-                return dr1
-            return aty1
+            abs_plan: NumericCallPlan = abs_call_plan(m.imports, args1, expr_type(m, env, args1[0]), True)
+            return abs_plan.result
         if member in ("truth", "not_"):
             return IR_BOOL
         if operator_unary(member) != "":
@@ -594,7 +598,7 @@ def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> st
         et: str = rnd_elem_ty(m, env, n)
         if member == "choice":
             if et == "":
-                unsup("random.choice() 序列元素类型未建模")
+                unsup("random.choice() sequence element type not modeled")
             return et
         if et == "":
             et = "unknown"
@@ -607,12 +611,8 @@ def mod_special_ret_ty(m: IrMod, env: Env, n: Node, mod: str, member: str) -> st
 #     only module-level random.* uses pa_random_g* (global rng).
 #   * method table comes from `class Random` in stdlib/sigs/random.pysig; emit rt
 #     direct calls manually following that table.
-#   * seed() default is the INT64_MIN sentinel (reset from time/system entropy); when
-#     an arg is given the sentinel const is still emitted first (the const before the
-#     arg is a dead instruction -- must stay in the IR for byte-for-byte parity).
 #   * choice(seq) return type is arg-specialized (list element type / str / tuple join);
 #     str args convert via pa_str_to_list to list[str] first.
-RND_SENTINEL: int = INT64_MIN_V
 
 
 def rnd_recv(m: IrMod, f: IrFn, env: Env, fn0: Node) -> int:
@@ -644,7 +644,7 @@ def rnd_meth_ret_ty(m: IrMod, env: Env, n: Node, attr: str) -> str:
 
 def rnd_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
     # random.Random instance method lowering (rt direct call; receiver = instance).
-    if call_has_keywords(n) == 1:
+    if attr != "seed" and call_has_keywords(n) == 1:
         unsup("random.Random." + attr + "() does not take keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
     if attr == "random":
@@ -653,15 +653,14 @@ def rnd_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> 
         recv: int = rnd_recv(m, f, env, fn0)
         return e_call_rt(m, f, "pa_random_next", IR_FLOAT, [recv])
     if attr == "seed":
-        if len(args) > 1:
-            unsup("seed() takes at most one argument")
         recv2: int = rnd_recv(m, f, env, fn0)
-        # Emit the sentinel const first; a given arg value overwrites it (the sentinel becomes a dead instruction).
-        sv: int = e_const_int(m, f, RND_SENTINEL)
-        if len(args) == 1:
-            saty: str = expr_type(m, env, args[0])
-            sv = coerce(m, f, gen_expr(m, f, env, args[0]), saty, IR_INT)
-        e_call_rt_void(m, f, "pa_random_seed", [recv2, sv])
+        # Instance and module seeds have the same argument contract.
+        ps: list[str] = mod_row_parts(mod_fn_row("random", "seed"))
+        seed_args: list[int] = mod_bind_args(m, f, env, n, "random", "seed", ps)
+        if seed_args:
+            e_call_rt_void(m, f, "pa_random_seed_i64", [recv2, seed_args[0]])
+        else:
+            e_call_rt_void(m, f, "pa_random_seed_auto", [recv2])
         return e_const_none(m, f)
     if attr == "randint":
         if len(args) != 2:
@@ -801,7 +800,7 @@ def mod_call_special(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
             unsup("random.shuffle() takes exactly one argument")
         sty: str = expr_type(m, env, ar[0])
         if sty != "unknown" and not sty.startswith("list["):
-            unsup("native 调用实参类型 " + sty + " -> list[object]")
+            unsup("native call argument type " + sty + " -> list[object]")
         sv: int = gen_expr(m, f, env, ar[0])
         e_call_rt_void(m, f, "pa_random_gshuffle", [sv])
         return e_const_none(m, f)
@@ -994,22 +993,8 @@ def op_abs_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # abs branch (cannot rewrite as a call to the name abs: a from-import-bound abs
     # is this very function, which would recurse).
     args: list[Node] = op_args(n, "abs", 1)
-    aty: str = expr_type(m, env, args[0])
-    if aty == "complex":
-        return e_call_rt(m, f, "pa_complex_abs", IR_FLOAT, [gen_expr(m, f, env, args[0])])
-    dv: int = gen_dunder_unary_named(m, f, env, args[0], aty, "__abs__")
-    if dv >= 0:
-        return dv
-    av: int = gen_expr(m, f, env, args[0])
-    if aty == IR_FLOAT:
-        return e_call_rt(m, f, "pa_math_fabs", IR_FLOAT, [av])
-    if aty == "big":
-        rv: int = e_call_rt(m, f, "pa_big_abs", "big", [av])
-        rc_temp_push(m, f, rv)
-        return rv
-    if aty != IR_INT and aty != IR_BOOL:
-        unsup("operator.abs() on " + aty)
-    return e_call_rt(m, f, "pa_abs_i64", IR_INT, [av])
+    plan: NumericCallPlan = abs_call_plan(m.imports, args, expr_type(m, env, args[0]), True)
+    return emit_abs_plan(m, f, env, plan, "operator.abs()")
 
 
 def op_itemgetter_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:

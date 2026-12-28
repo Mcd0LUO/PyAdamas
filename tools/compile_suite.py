@@ -65,7 +65,7 @@ def base_env(runtime: Path | None, cache_dir: Path) -> dict[str, str]:
     return env
 
 
-def run_cmd(cmd, cwd: Path, env: dict[str, str], timeout: int) -> tuple[int, str, str, float]:
+def run_cmd(cmd, cwd: Path, env: dict[str, str], timeout: int) -> tuple[int | None, str, str, float]:
     t0 = time.perf_counter()
     try:
         p = subprocess.run(cmd, cwd=str(cwd), env=env, capture_output=True,
@@ -74,7 +74,22 @@ def run_cmd(cmd, cwd: Path, env: dict[str, str], timeout: int) -> tuple[int, str
     except subprocess.TimeoutExpired as exc:
         out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         err = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        return 124, out, err, time.perf_counter() - t0
+        return None, out, err, time.perf_counter() - t0
+
+
+def run_stage(cmd, env, timeout):
+    started = time.perf_counter()
+    try:
+        rc, out, err, seconds = run_cmd(cmd, ROOT, env, timeout)
+    except OSError as exc:
+        return {"state": "launch_error", "detail": str(exc), "rc": None,
+                "ms": round((time.perf_counter() - started) * 1000, 1)}, "", ""
+    state, detail = "ok", ""
+    if rc is None:
+        state, detail = "timeout", f"timed out after {timeout}s"
+    elif rc < 0:
+        state, detail = "signal", f"terminated by signal {-rc}"
+    return {"state": state, "detail": detail, "rc": rc, "ms": round(seconds * 1000, 1)}, out, err
 
 
 def check_diag(compiler: Path, src: Path, needle: str, mode: str, cenv: dict[str, str],
@@ -83,16 +98,23 @@ def check_diag(compiler: Path, src: Path, needle: str, mode: str, cenv: dict[str
         cmd = [str(compiler), "check", str(src)]
     else:
         cmd = [str(compiler), "build", "-o", str(work / "prog"), str(src)]
-    rc, out, err, ms = run_cmd(cmd, ROOT, cenv, timeout)
+    row, out, err = run_stage(cmd, cenv, timeout)
+    row["stage"] = mode
+    if row["state"] != "ok":
+        return row
+    rc = row["rc"]
     text = out + "\n" + err
-    state = "ok"
-    detail = ""
-    if rc == 0:
-        state, detail = "accepted", f"expected rejection containing {needle!r}"
+    if not needle.strip():
+        row.update(state="missing_expectation", detail="empty diagnostic expectation")
+    elif rc == 0:
+        row.update(state="accepted", detail=f"expected rejection containing {needle!r}")
+    elif rc != 2:
+        # cli_compile_one reports source diagnostics with 2, not a tool or I/O failure (1).
+        row.update(state="wrong_rc", detail=f"expected rejection rc=2, got {rc}")
     elif needle not in text:
         first = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
-        state, detail = "wrong_diagnostic", f"want {needle!r}, got {first!r}"
-    return {"state": state, "detail": detail, "rc": rc, "ms": round(ms * 1000.0, 1)}
+        row.update(state="wrong_diagnostic", detail=f"want {needle!r}, got {first!r}")
+    return row
 
 
 def case_env(src: Path) -> dict[str, str]:
@@ -122,12 +144,13 @@ def run_unsupported_case(compiler: Path, runtime: Path | None, src: Path, timeou
         work = Path(td)
         env = dict(base_env(runtime, work / "cache"), **case_env(src))
         res = check_diag(compiler, src, needle, "check", env, timeout, work)
-        if res["state"] != "ok":
-            return res
-        b = check_diag(compiler, src, needle, "build", env, timeout, work)
-        if b["state"] == "accepted":
-            return {"state": "accepted_build", "detail": "unsupported case still built", "rc": 0, "ms": b["ms"]}
-        return res
+        stages = [res]
+        if res["state"] == "ok":
+            stages.append(check_diag(compiler, src, needle, "build", env, timeout, work))
+        result = dict(stages[-1], stages=stages, ms=round(sum(s["ms"] for s in stages), 1))
+        if result["state"] == "accepted" and len(stages) == 2:
+            result.update(state="accepted_build", detail="unsupported case still built")
+        return result
 
 
 def run_module_case(compiler: Path, runtime: Path | None, mod_dir: Path, opts: list[str], timeout: int) -> list[dict]:
@@ -145,17 +168,15 @@ def run_module_case(compiler: Path, runtime: Path | None, mod_dir: Path, opts: l
         env["TZ"] = "CST-8"
         for opt in opts:
             cmd = [str(compiler), "run", f"-O{opt}", str(main)]
-            rc, out, err, ms = run_cmd(cmd, ROOT, env, timeout)
-            state = "ok"
-            detail = ""
-            if rc != 0:
-                first = next((ln.strip() for ln in (err or out).splitlines() if ln.strip()), "")
-                state, detail = "run_failed", f"rc={rc}: {first}"
-            elif out.replace("\r\n", "\n") != expected.replace("\r\n", "\n"):
-                state, detail = "output_mismatch", f"expected {expected[:80]!r}, got {out[:80]!r}"
-            rows.append({"id": f"module/{mod_dir.name}", "suite": "modules", "opt": opt,
-                         "state": state, "detail": detail, "rc": rc, "ms": round(ms * 1000.0, 1)})
-            if state != "ok":
+            row, out, err = run_stage(cmd, env, timeout)
+            if row["state"] == "ok":
+                if row["rc"] != 0:
+                    first = next((ln.strip() for ln in (err or out).splitlines() if ln.strip()), "")
+                    row.update(state="run_failed", detail=f"rc={row['rc']}: {first}")
+                elif out.replace("\r\n", "\n") != expected.replace("\r\n", "\n"):
+                    row.update(state="output_mismatch", detail=f"expected {expected[:80]!r}, got {out[:80]!r}")
+            rows.append(dict(row, id=f"module/{mod_dir.name}", suite="modules", opt=opt))
+            if row["state"] != "ok":
                 break
         if rows and rows[-1]["state"] == "ok" and local_modules:
             has_cache = any(p.is_file() for p in cache.rglob("*"))

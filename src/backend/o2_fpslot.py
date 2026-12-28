@@ -207,22 +207,37 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
         b += 1
     live_in: list[int] = zero_list(nb)
     live_out: list[int] = zero_list(nb)
-    chg: bool = True
-    rounds: int = 0
-    while chg and rounds < 4096:
-        chg = False
-        b = nb - 1
-        while b >= 0:
-            o: int = 0
-            for sb in succ[b]:
-                o = o | live_in[sb]
-            inn: int = use_b[b] | (o & (0 - 1 - def_b[b]))
-            if o != live_out[b] or inn != live_in[b]:
-                live_out[b] = o
-                live_in[b] = inn
-                chg = True
-            b -= 1
-        rounds += 1
+    pred: list[list[int]] = []
+    b = 0
+    while b < nb:
+        pred.append([])
+        b += 1
+    b = 0
+    while b < nb:
+        for sb in succ[b]:
+            pred[sb].append(b)
+        b += 1
+    work: list[int] = []
+    inq: list[int] = zero_list(nb)
+    b = 0
+    while b < nb:
+        work.append(b)
+        inq[b] = 1
+        b += 1
+    while len(work) > 0:
+        b = work.pop()
+        inq[b] = 0
+        o: int = 0
+        for sb in succ[b]:
+            o = o | live_in[sb]
+        inn: int = use_b[b] | (o & (0 - 1 - def_b[b]))
+        if o != live_out[b] or inn != live_in[b]:
+            live_out[b] = o
+            live_in[b] = inn
+            for pb in pred[b]:
+                if inq[pb] == 0:
+                    inq[pb] = 1
+                    work.append(pb)
     # 5. Per-instruction live-after masks (aliased single-use loads extend liveness to their use).
     f.fp_masks = []
     b = 0
@@ -278,73 +293,45 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
         b += 1
 
 
-def fpslot_call_line(s: str) -> bool:
-    # True if asm line is a real call instruction (col 0 or tab-indented, not a comment).
-    if not s:
-        return False
-    if s.startswith("\t"):
-        if len(s) > 6 and s[1:6] == "call ":
-            return True
-        if len(s) > 7 and s[1:7] == "callq ":
-            return True
-        return False
-    if len(s) > 5 and s.startswith("call "):
-        return True
-    return False
+def fpslot_call_mask(f: Func, bi: int, pos: int) -> int:
+    if bi < 0 or bi >= len(f.fp_masks) or pos < 0 or pos >= len(f.fp_masks[bi]):
+        return 0
+    mask: int = f.fp_masks[bi][pos]
+    if mask != 0 and fpslot_preserved_by_index(f, bi, pos):
+        return 0
+    return mask
 
 
-def fpslot_patch_calls(st: EmitState, f: Func, bi: int, i: int, start: int) -> None:
-    # Insert spill/reload around call lines emitted by instruction i (no-op when mask is 0).
-    if len(f.fp_slots) == 0:
-        return
-    if bi < 0 or bi >= len(f.fp_masks):
-        return
-    if i < 0 or i >= len(f.fp_masks[bi]):
-        return
-    mask: int = f.fp_masks[bi][i]
-    if mask == 0:
-        return
-    # Skip spill/reload for pa_list_get slow path (not an IR-level spill point on SysV).
-    if fpslot_patch_skip(f, bi, i):
-        return
-    calls: list[int] = []
-    p: int = start
-    while p < len(st.out):
-        if fpslot_call_line(st.out[p]):
-            calls.append(p)
-        p += 1
-    if not calls:
-        return
-    spill: list[str] = []
-    rel: list[str] = []
-    j: int = 0
-    while j < len(f.fp_slots):
-        if (mask & (1 << j)) != 0:
-            s: int = f.fp_slots[j]
-            mem: str = fpslot_smem(f, s)
-            spill.append("\tmovsd " + f.slot_reg[s] + ", " + mem)
-            rel.append("\tmovsd " + mem + ", " + f.slot_reg[s])
-        j += 1
-    # Insert from bottom to top so earlier call line indices remain valid.
-    q: int = len(calls) - 1
-    while q >= 0:
-        p = calls[q]
-        j = 0
-        p2: int = p
-        while j < len(spill):
-            st.out.insert(p2, spill[j])
-            p2 += 1
-            j += 1
-        j = 0
-        p2 = p + len(spill) + 1
-        while j < len(rel):
-            st.out.insert(p2, rel[j])
-            p2 += 1
-            j += 1
-        q -= 1
+def emit_fp_homes(st: EmitState, f: Func, mask: int, restore: bool) -> None:
+    for i in range(len(f.fp_slots)):
+        if mask & (1 << i):
+            slot: int = f.fp_slots[i]
+            reg: str = f.slot_reg[slot]
+            home: str = fpslot_smem(f, slot)
+            if restore:
+                emit2(st, "movsd", home, reg)
+            else:
+                emit2(st, "movsd", reg, home)
 
 
-def fpslot_patch_skip(f: Func, bi: int, i: int) -> bool:
+def emit_machine_call(st: EmitState, callee: str) -> None:
+    # Protect actual calls, including implicit helpers and indirect calls.
+    # A fast path jumping past the call also jumps past the spill pair.
+    mask: int = 0
+    if st.fp_owner:
+        mask = fpslot_call_mask(st.fp_owner[0], st.cur_block, st.cur_pos)
+    if st.in_step:
+        step: EmissionStep = st.steps[len(st.steps) - 1]
+        step.calls.append(callee)
+        step.spill_masks.append(mask)
+    if mask != 0:
+        emit_fp_homes(st, st.fp_owner[0], mask, False)
+    emit(st, "\tcall " + callee)
+    if mask != 0:
+        emit_fp_homes(st, st.fp_owner[0], mask, True)
+
+
+def fpslot_preserved_by_index(f: Func, bi: int, i: int) -> bool:
     if f.plan.abi.win64 == 1:
         # On Win64 promoted slots use volatile xmm4/5, so index.get slow path must also spill/reload.
         return False

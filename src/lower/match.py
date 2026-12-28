@@ -380,12 +380,15 @@ def mt_match_equal(m: IrMod, f: IrFn, env: Env, v: int, vty: str, p: MPat,
         if st != IR_NONE and st != "unknown" and st != "" and optional == 0:
             e_jump(m, f, fail)
             return
-        if m.policy.dynamic_values and ty_opt_inner(vty) == IR_INT:
+        if numeric_optional(m, vty):
             mt_test(m, f, e_call_rt(m, f, "pa_any_is_none", IR_BOOL, [v]), fail)
             return
         z0: int = e_const_int(m, f, 0)
         mt_test(m, f, e_cmp(m, f, "eq", v, z0), fail)
         return
+    if m.policy.dynamic_values and boxed_optional(vty):
+        mt_test(m, f, e_un_not(m, f, e_call_rt(m, f, "pa_any_is_none", IR_BOOL, [v])), fail)
+        v = coerce(m, f, v, vty, st)
     if ltn == "complex":
         lv: int = gen_expr(m, f, env, node)
         if st in ("unknown", ""):

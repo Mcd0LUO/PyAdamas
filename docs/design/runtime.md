@@ -1,6 +1,6 @@
 # Runtime
 
-The runtime is split by responsibility into `runtime/rt_*.c`: reference counting and GC in `rt_core.c`; exception objects and the handler stack in `rt_exc.c`, zero-cost exception glue in `rt_eh.c`, and the personality routine in `rt_personality.c`; generators in `rt_gen.c`, coroutines/event loop in `rt_async.c` / `rt_task.c` / `rt_fd.c`, async generators in `rt_agen.c`, and vthreads in `rt_vthread.c`; strings/lists/dicts/slices/big integers/buffers/complex numbers in `rt_str.c` / `rt_list.c` / `rt_dict.c` / `rt_slice.c` / `rt_big.c` / `rt_buffer.c` / `rt_complex.c`; classes and unknown dispatch in `rt_class.c` / `rt_any.c` / `rt_del.c`; file/time/random/os/subprocess; itertools/collections/json/re/format/functools/deque/datetime; C FFI in `rt_cffi.c`; P4 language gaps in `rt_lang.c`; hashing/Base64 in `rt_hash.c`; debugging/traceback in `rt_debug.c` / `rt_diag.c`; templates in `rt_templ.c`. Shared interfaces live in `runtime/rt_internal.h`. The parts are compiled as relocatable objects and merged with `ld -r` into `rt.o`, which `pyadamas build` links into every generated program; the result depends only on libc and libm. **The PyAdamas compiler itself does not link it** (`PYADAMAS_RT_OBJ` only compiles the path into the binary for `cc` to use).
+The runtime is split by responsibility into `runtime/rt_*.c`: allocation, pools and the live index in `rt_core.c`, reference counting in `rt_rc.c`, collection in `rt_gc.c`, temporary roots in `rt_tempstack.c`; exception objects and the handler stack in `rt_exc.c`, zero-cost exception glue in `rt_eh.c`, and the personality routine in `rt_personality.c`; generators in `rt_gen.c`, coroutines/event loop in `rt_async.c` / `rt_task.c` / `rt_fd.c`, async generators in `rt_agen.c`, and vthreads in `rt_vthread.c`; strings/lists/dicts/slices/big integers/buffers/complex numbers in `rt_str.c` / `rt_list.c` / `rt_dict.c` / `rt_slice.c` / `rt_big.c` / `rt_buffer.c` / `rt_complex.c`; classes and unknown dispatch in `rt_class.c` / `rt_any.c` / `rt_del.c`; file/time/random/os/subprocess; itertools/collections/json/re/format/functools/deque/datetime; C FFI in `rt_cffi.c`; P4 language gaps in `rt_lang.c`; hashing/Base64 in `rt_hash.c`; debugging/traceback in `rt_debug.c` / `rt_diag.c`; templates in `rt_templ.c`. Shared interfaces live in `runtime/rt_internal.h`. The parts are compiled as relocatable objects and merged with `ld -r` into `rt.o`, which `pyadamas build` links into every generated program; the result depends only on libc and libm. **The PyAdamas compiler itself does not link it** (`PYADAMAS_RT_OBJ` only compiles the path into the binary for `cc` to use).
 
 > The function tables below are a curated summary of common functions from the 0.287 era, not an exhaustive list; the compiler emits `call.rt pa_xxx` by name (see `e_call_rt` / `e_call_rt_void` in `src/lower/ir.py` and `src/backend/emit.py`). The authoritative list is the exported `pa_*` functions in `runtime/rt_*.c`; new or changed functions are recorded in the CHANGELOG.
 
@@ -9,7 +9,7 @@ The runtime is split by responsibility into `runtime/rt_*.c`: reference counting
 Runtime functions are not called by users; they are called by generated code. There are only three rules:
 
 1. All arguments and return values are passed as `int64_t` or `double`; pointers are passed as `int64_t`. No structs are passed by value.
-2. Argument counts are fixed and types are not checked -- types are already known at compile time, and the runtime does not tag values.
+2. Argument counts are fixed. Typed calls use their declared machine representation; dynamic calls can carry tags or require a heap-kind check.
 3. Errors do not return error codes: recoverable runtime errors raise Python exceptions (`pa_raise_c` -> `exc_longjmp`, catchable by `try`); internal invariant errors and OOM call `panic_c`, which exits with `exit(1)`.
 
 Because generated code keeps every value in an 8-byte stack slot, `int64_t` and pointers are naturally isomorphic; floats travel in xmm registers as `double` under the SysV calling convention.
@@ -90,6 +90,8 @@ Single-code-point strings (`s[i]`, `for c in s`, `chr()`) and the results of `"T
 
 Strings are immutable; sharing objects matches CPython behavior; `s[:]`, a no-op `strip()`, and `''.join([x])` return the original string (inc once), as in CPython.
 
+`pa_str_method` op 31 (`splitlines`) scans UTF-8 bytes directly. `str` recognizes the C0 breaks, NEL, LS and PS; `bytes` recognizes only `\r`, `\n` and `\r\n`. A nonzero `a0` keeps the terminator; a trailing break does not create a final empty line.
+
 **Small integer decimal strings are also interned** (`PYADAMAS_STR_INT_CACHE`, default on, `=0` disables): `str(i)` for `|i| < 1000` creates an immutable/immortal object on first use (same as `char_tab`: `rc = IMMORTAL`, registered in the RC index when enabled), after which calls allocate nothing and do no RC accounting; `chash` is precomputed when the table is built with `dict_hash_value(1, s)` (same algorithm as the lazy path, bit-identical values), so using such strings as dict keys hashes at zero cost. The table is a lazily filled `int_str_cache[1999]` pointer array (ranges 0..999 and -1..-999); unused values do not consume heap. With `PYADAMAS_STR_INT_CACHE=0`, the original "allocate each time" path is used. The returned value is always an immortal shared object: `str(42) is str(42)` becomes True (CPython only guarantees identity for single characters/short identifiers, and `is` is an implementation detail; equality/hash semantics are unchanged).
 
 `static_str_init` computes `chash` when initializing these interned objects (including the 256 single-byte strings in `char_tab` and the lazy entries of `cp_str_cache`); this also fixes uninitialized `chash` in malloc'ed static strings of `cp_str_cache` (BSS `char_tab` being zero hid it).
@@ -104,7 +106,7 @@ The index is a pure cache: strings are immutable; the only in-place mutation `pa
 
 ### Lists
 
-`cap` is allocated capacity, `len` is the valid element count, `data` is an array of 8-byte slots. Elements always occupy 8 bytes: integers directly, floats as bit patterns (`memcpy` conversion), pointers as addresses. **There are no runtime type tags** -- the type used when reading is determined at compile time.
+`cap` is allocated capacity, `len` is the valid element count, `data` is an array of 8-byte slots. Elements always occupy 8 bytes: integers directly, floats as bit patterns (`memcpy` conversion), pointers as addresses. There is no second tag word per slot. Static descriptors, `elem_kind` and dynamic decoding determine how the slot is read.
 
 The `PyAdamasList` struct (48 bytes, now with `heap_bits`/`bits_cap`) and its `data` buffer also use freelists: at most 64 structs are cached; `data` is bucketed in 64-byte steps covering <=8192 bytes (128 buckets), small buckets (<=512 bytes) cache 64 blocks each and large buckets 8 each (to avoid hoarding memory). On reuse, `cap` is aligned to the bucket capacity (only grows); on destroy, elements are dec'ed before the buffer is recycled.
 
@@ -139,13 +141,42 @@ Dynamic allocation checks: `pa_dyn_check(v, kind, cid)` (`runtime/rt_class.c`) i
 
 **All-non-heap tuples stay off the GC heap chain.** Tuples are immutable, and `elem_kind == 0` means all elements are non-heap values -- the object has no outgoing edges and cannot be in a reference cycle, so GC never needs to see it. codegen emits `tuple.new{a, b}` with <=4 all-integer machine-word elements as `pa_tuple_new_filled` (`n, elem_kind, a, b, c, d` in one call): when `elem_kind == 0` it allocates with `rc_alloc_untracked`, skipping `rc_link` / `rc_unlink`, young-generation registration, and GC allocation accounting; on RC zero `list_destroy` still frees the `data` buffer. Tuples whose elements are all heap references (`elem_kind == 1`) still use ordinary `rc_alloc` (the same shape as `pa_list_new_filled`) because GC must see their outgoing edges. Measurement: `bench/realistic/queue_sim.py` allocates about 66 `tuple[int, int]` per `simulate`, with `rc_link`/`rc_unlink` accounting for 7.9% of the profile; this change made `sort_struct` 11.9% faster.
 
+### Sorting and numeric comparisons
+
+`PaSortContext` belongs to one sort, not to a process, M or vthread. The
+stable Timsort helpers receive it explicitly. Flat tuple plans, descriptors
+and precomputed keys are borrowed for the call. A complemented kind encodes
+descending order: swap the operands, not the positions of equal elements.
+Path keys and direct Path elements use the same `pa_path_cmp` ordering.
+
+Keyed sorts and user comparisons sort indices before mutating the destination.
+The destination is pinned; a user comparator also gets a retained snapshot
+of the key slots. A scalar list owns both the indices and the scratch area,
+which doubles as the final permutation buffer. The temporary stack releases
+them on exceptions. A length change is rejected before write-back. This does
+not undo side effects of user code. Allocation failure follows `panic_c`;
+the runtime never drops the key or returns an unpermuted result as success.
+
+`pa_num_cmp_i64_f64` bounds-checks before converting the floating operand to
+an integer. It compares the whole part exactly, then the fractional remainder.
+The dynamic and tagged comparators share this operation with static lowering,
+mixed sequence probes and numeric sort keys. `-1`, `0`, `1` denote an ordered
+result. `PA_NUM_UNORDERED` means NaN and is not less-than; `PA_NUM_NONNUMERIC`
+requests nonnumeric dispatch. Raw double slots are never decoded as pointers.
+
+Numeric key probes convert to the stored domain only if the conversion is
+exact. The hit flag is separate from the word, so zero and `INT64_MIN` are
+ordinary keys. Equal integers, boxed floats and big integers use compatible
+hashes. Big integers outside int64 use the float hash only when exactly
+representable by a finite double; other big integers hash their limbs.
+
 ### Dicts and sets
 
 Dicts are an **open-addressing hash table + insertion-order doubly linked list**:
 
 - Live entries are threaded by `prev`/`next` into an insertion-order doubly linked list (`head`/`tail`); `index` is an int32 open-addressing table: low 24 bits = entry index + 1 (0 = empty slot), high 8 bits = hash tag (so probes can reject collisions without reading the 32-byte entry), `0xFFFFFFFF` is a tombstone; lookups go through the index first; iteration by index (`for k in d`) uses the `order` snapshot;
 - `order` is an index snapshot of the list, invalidated by deletion (`ord_len = -1`) and rebuilt from the list at the next `pa_dict_key_at`; ordered traversal is O(n) anyway, so rebuilding does not change the amortized cost while keeping ordered access O(1);
-- the key hash/equality class is stored in `key_kind`: int/bool machine words, str bytewise (FNV-1a), float IEEE value (`0.0` / `-0.0` same key), others by machine word (9 = raw or BigInt);
+- the key hash/equality class is stored in `key_kind`: int/bool machine words, str bytewise (FNV-1a), float IEEE value (`0.0` / `-0.0` same key), dynamic keys by value (9 = raw or BigInt domain);
 - `saw_heap` is a sticky heap flag: when `key_own == val_own == 2` and it is 0, all entries are scalars, and destroy / gc_release / clear skip walking the entire entry chain (set only, cleared on clear/new);
 - `key_own` / `val_own` decide RC: generated code retains one reference before writing; the runtime releases on update/destroy; kind 2 (unknown) release uses `pa_rc_dec_unknown`, a no-op for integers;
 - updating an existing key keeps the original key object and releases the caller's new key reference;
@@ -323,6 +354,45 @@ The ready queue, timer table, `loop_pending`, and `loop_fds` are `list` objects 
 - `e.args` elements are **all str** (measured: `raise ValueError(123)` gives `e.args[0] == "123"`): multi-argument raise `str()`s each argument and joins them into the message, whereas CPython keeps the original values;
 - `raise X from Y` sets `__cause__`; `raise X from None` only does "no cause set" and has no `__suppress_context__` effect;
 - raising inside `finally` "replaces the original exception with the new one" without attaching a context.
+
+## Regex matching and cache ownership
+
+String-pattern operations share an eight-entry LRU keyed by pattern bytes
+and flags. Slots and active searches hold separate references. A short lock
+protects lookup, publication, eviction and reference counts. Compilation and
+analysis finish before publication; matching, callbacks and freeing retired
+programs run outside the lock. `re.purge()` drops slot references, not active
+leases. An explicit `Pattern` owns its analyzed program independently.
+
+Each search uses a `ReMatchCursor`. After an empty result, the VM rejects
+only a second empty top-level result at that same position. It can still
+backtrack to a nonempty alternative before moving a UTF-8 character forward.
+The end of the previous match, not the next candidate, determines which
+unmatched text is copied. `finditer`, `findall`, `sub`, `subn` and `split`
+share these rules. A zero limit is unlimited; a negative limit does no work.
+
+Capture spans and the last closed group are restored together on backtracking,
+including rejected branches containing an assertion or atomic group. A Match
+copies its captures and names and retains its subject. Large capture tables
+and replacement buffers use scalar storage on the temporary stack so a
+raising `Pattern.sub` callback does not strand the partial replacement.
+
+## Naive dates and datetimes
+
+A 64-byte datetime payload stores the date-only flag and microsecond as two
+32-bit fields in the former final word. Year through second keep indices 0–5,
+weekday and ISO weekday keep 6 and 7, and microsecond uses 8. The original
+six-argument constructor remains available. Explicit microseconds use a
+seven-element scalar vector rather than a seventh generic register argument.
+Modern `replace` passes seven values and a presence mask. Six-slot legacy
+calls retain their original omission sentinel.
+
+Constructors validate year 1–9999 and microsecond 0–999999 before allocation.
+Arithmetic uses a wide signed microsecond sum, checks the calendar range
+before narrowing, then normalizes a negative remainder into the previous day.
+A `date` consumes only the normalized day part of a `timedelta`. Fractional
+seconds in `str` and `isoformat` are omitted when zero; `%f` always emits six
+digits. This representation does not model time zones.
 
 ## Function table
 
@@ -626,7 +696,7 @@ The runtime's own `.c` files also inline: the header macros `pa_rc_inc` / `pa_rc
 | `pa_rc_temp_take` | `(void*) -> void` | Takes the new value off the temp stack, transferring ownership to a slot/field/return value |
 | `pa_rc_mark` | `() -> i64` | Returns the current temp stack watermark (generated code inlines as one load) |
 | `pa_rc_cleanup` | `(i64 mark) -> void` | Releases down to the given watermark; unchanged watermark returns immediately, out-of-range panics |
-| `pa_rc_stats_init` | `() -> void` | Entry enables stats per `PYADAMAS_RC_STATS`, prints `[rc] ...` at exit |
+| `pa_rc_stats_init` | `() -> void` | `PYADAMAS_RC_STATS` reports `[rc]` and `[instances]` at exit: allocation requests, requested instance payload bytes and new instance slabs on the reporting thread |
 | `pa_rc_shutdown` | `() -> void` | Before the entry function exits, decs remaining temp values on the stack then frees stack storage (under exact-RC, leftover untracked leaves can only be freed by RC; direct free would leak permanently) |
 | `pa_register_literals` | `(void** objs, i64 n) -> void` | Registers the module's static string literals in the RC index (registers only, not on the GC chain) |
 | `pa_static_strs_init` | `() -> void` | Fills the 256-entry intern table `pa_char_tab`; the generated `main` calls it in its prologue, and single-byte literals index it directly |
@@ -743,6 +813,17 @@ Reference counting cannot handle two things: **cycles** and **references invisib
 - object self-cycles and cell cycles formed by mutually recursive closures: allocation exceeding the young threshold (initial 2MB) triggers minor (trial-deletion); exceeding the major threshold (initial 8MB, then adaptive to old-generation live bytes) triggers major (mark-sweep); process exit also clears the whole heap.
 - `unknown` container elements, unknown fields/globals: writes hold with `pa_rc_inc_unknown` (or `pa_rc_inc` for known heap types), overwrite/destroy release with `pa_rc_dec_unknown`. The registry first confirms the machine word points to a heap object, so integers and static literals are never wrongly decremented; container kind 2, `field_heap == 2`, and globals' `maybe_unknown` take this path. The remaining imprecision is unknown-typed **local slots**: they are borrowed references, not counted in rc, and conservatively scanned via frame-record addresses + temp-area bitmap; expression temporaries are held and released by `pa_rc_temp_unknown`, not a gap.
 - The registry maintains an open-addressing index (tombstone reuse, resize or in-place compaction based on live count); the index itself only grows with live object count. In exact-RC mode (the compiler proves the whole program has no unknown), the entry calls `pa_disable_unknown_index` to disable the index; `pa_set_index_readonly` is a read-only mode (index not maintained, queries always fail, but allows unknown to take container-bitmap/frame-record paths that do not rely on the index).
+- `PYADAMAS_RC_PAGE_HINT=1` enables eight thread-local slot hints for the page
+  bitmap index. A hint is a candidate table index, never a header address or a
+  cached liveness result. Mask it to the current capacity and compare the page
+  base before reading the live bit. Rehash, page reuse, partial deletion and
+  changes between per-worker and shared tables therefore need no invalidation.
+  `PYADAMAS_RC_INDEX_STATS=1` reports `hint_hits` (page matches, not necessarily
+  live slots). The legacy hash index does not consult these hints.
+- `PYADAMAS_RC_INDEX_SELFTEST=2` checks live, partially deleted and emptied pages
+  as well as real allocations. Synthetic addresses have no owner header and use
+  the local context directly. Allocation, RC and sweep all disable instance slabs
+  for ASan and allocator-debug builds.
 - **Destruction timing**: `__del__` exists -- when RC reaches zero, before calling dtor, it is called once via the metadata dunder table; if `__del__` triggers another object's destruction, that layer's `__del__` is skipped (re-entrancy guard). GC cycle sweep (`gc_free_body`) **does not run user code**, so `__del__` in cycles does not execute (difference from CPython). If an object is resurrected, existing weak references are kept; GC sweep invalidates weak references to garbage objects before freeing the object body. GC is single-threaded generational by default; `PYADAMAS_GC_INCR_MARK` / `PYADAMAS_GC_THREAD` enable incremental marking and a background marking thread (opt-in, off by default, see "Cycle collector"). Major **sweep** is sliced by set size (>= 20000 objects spreads over subsequent `rc_alloc`); the default path **still marks synchronously**.
 
 Static types make RC instrumentation positions deterministic: assignment, argument passing, return, and container writes are explicit refcount increment/decrement points. GC is only a fallback, not a replacement for RC.

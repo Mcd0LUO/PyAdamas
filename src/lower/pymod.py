@@ -5,7 +5,7 @@
 #
 # Native members take precedence over extended interfaces. Function signatures encode
 # defaults with '=?' and mark kwonly with '*'. Indirect call heap returns push to temp stack.
-from os.path import abspath, exists
+from os.path import abspath, exists, realpath
 
 def pymod_is_module(imports_ctx: PyImportContext, nm: str) -> bool:
     if imports_ctx.options.module_map.get(nm, "") != "":
@@ -15,6 +15,8 @@ def pymod_is_module(imports_ctx: PyImportContext, nm: str) -> bool:
     if imports_ctx.source.path != "":
         if pymod_local_source(imports_ctx.source.path, nm) != "":
             return True
+        # A newly introduced submodule can change a from-import binding.
+        imports_ctx.source_inputs.append([imports_ctx.source.path, nm, "", ""])
     return False
 
 
@@ -271,7 +273,22 @@ def pymod_dirname(p: str) -> str:
     return ""
 
 
+def pymod_read_input(imports_ctx: PyImportContext, importer: str, name: str, path: str) -> str:
+    # Preserve the interface actually parsed, not a later read at cache commit.
+    resolved: str = realpath(path)
+    text: str = read_source(resolved)
+    imports_ctx.source_inputs.append([importer, name, resolved, text])
+    return text
+
+
 def pymod_find_source(imports_ctx: PyImportContext, srcpath: str, nm: str) -> str:
+    path: str = pymod_lookup_source(imports_ctx, srcpath, nm)
+    if path == "":
+        imports_ctx.source_inputs.append([srcpath, nm, "", ""])
+    return path
+
+
+def pymod_lookup_source(imports_ctx: PyImportContext, srcpath: str, nm: str) -> str:
     mapped: str = imports_ctx.options.module_map.get(nm, "")
     if mapped != "":
         return mapped
@@ -505,6 +522,8 @@ def literal_default_enc(n: Node) -> str:
     if node_has_label(n, "float"):
         # Use raw source text for float defaults because parser dump formats floats with .6g.
         return "f" + n.ftext
+    if node_has_label(n, "complex"):
+        return "x"
     inner: str = const_inner(n.head)
     if inner == "None":
         return "n"
@@ -521,7 +540,7 @@ def literal_default_enc(n: Node) -> str:
             return "x"
         return "s" + decode_str_inner(inner[1:len(inner) - 1])
     if inner.find(".") >= 0 or inner.find("e") >= 0 or inner.find("E") >= 0:
-        return "f" + inner
+        return "x"
     if len(inner) > 3 and inner.endswith("u64"):
         return "u" + inner
     return "i" + inner

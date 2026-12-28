@@ -92,14 +92,7 @@ def class_val_ty(m: IrMod, env: Env, n: Node) -> str:
             return "type[" + nm + "]"
         if cls_find(m.imports, nm) >= 0 and (gfind(m, "__pyadamas$class$" + nm) >= 0 or m.imports.registry.items[cls_find(m.imports, nm)].is_exc == 1):
             return "type[" + nm + "]"
-        t: str = ""
-        vi: int = env.find(nm)
-        if vi >= 0:
-            t = env.tys[vi]
-        else:
-            gi: int = gfind(m, nm)
-            if gi >= 0:
-                t = m.globals_t[gi]
+        t: str = name_val_ty(m, env, nm)
         if t != "":
             t = ty_opt_strip(t)
             if t[0:5] == "type[":
@@ -149,6 +142,8 @@ def is_empty_list_lit(n: Node) -> bool:
 def is_int_const_leaf(n: Node) -> bool:
     if n.kind != "LEAF" or n.head[0:9] != "Constant(":
         return False
+    if node_has_label(n, "float") or node_has_label(n, "complex"):
+        return False
     inner: str = const_inner(n.head)
     if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
         return False
@@ -190,13 +185,15 @@ def gen_empty_list_want(m: IrMod, f: IrFn, want: str) -> int:
     return v
 
 def boxed_list_literal(n: Node, src: str, dst: str) -> bool:
-    # Only fresh literal rows may be constructed in the dynamic representation.
+    # Only fresh literal rows may be constructed directly in a boxed representation.
     # Existing list[bool] aliases must still fail the normal storage check.
     if n.head != "List" or src == dst:
         return False
     while src.startswith("list[") and dst.startswith("list["):
         src = src[5:len(src) - 1]
         dst = dst[5:len(dst) - 1]
+    if boxed_optional(dst):
+        return src in (IR_FLOAT, IR_BOOL, IR_INT, IR_NONE, "unknown")
     return src == IR_BOOL and dst == "unknown"
 
 
@@ -558,7 +555,7 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                             # Same literal/bare-hole exemptions as assignments; explicit
                             # dynamic containers reject only static concrete aliases.
                             check_list_actual(m, f, env, n.kids[0], rty2, f.ret)
-                        decl_cross_guard(rty2, f.ret, "return statement")
+                        declared_value_guard(m, rty2, f.ret, "return statement")
                     # Widen container element domain on return (e.g. -> list[float] returning [1, 2]):
                     # rebuild element by element; never pass an int bit pattern through as a double.
                     rty_src: str = fn_vty(f, rv2)
@@ -610,7 +607,10 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 f.fn_mark_used = 1
             record_early_site(m, f)
             release_heap_slots(m, f)
-            e_return(m, f, rv2)
+            if rv2 < 0 and numeric_optional(m, f.ret):
+                implicit_return(m, f)
+            else:
+                e_return(m, f, rv2)
             return
         unsup("statement " + n.head)
     if k == "LEAF":
@@ -675,13 +675,13 @@ def gen_stmt_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
                 elif mod0 == "os" and nm0 == "environ":
                     # environ is a dynamic snapshot rebuilt on each access; from-import would freeze it into a
                     # one-shot global dict (later writes change only the snapshot), so fail-closed explicitly.
-                    unsup("from-import os member environ（请 import os 后使用 os.environ）")
+                    unsup("from-import os member environ (import os and use os.environ)")
                 elif mod_fn_row(mod0, nm0) == "":
                     if mod_const_row(m.options, mod0, nm0) == "":
                         unsup("from-import " + mod0 + " member " + nm0)
                     if not mod_is_toplevel_label(m, f.label):
                         unsup("from-import " + mod0 + " member " + nm0 +
-                              " (函数内常量导入未建模)")
+                              " (constant import inside a function not modeled)")
                     gv: int = mod_const_emit(m, f, mod0, nm0)
                     gi0: int = gfind(m, n.imp_names[j0] if j0 < len(n.imp_names) else nm0)
                     if gi0 < 0:
@@ -741,8 +741,29 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if fi <= 0:
         unsup("function not precomputed: " + nm)
     fidx: int = m.fn_expected[fi - 1]
-    if len(m.funcs) != fidx:
-        unsup("function index order mismatch: " + nm)
+    if n.lambda_mode == 1:
+        # Synthetic lambda declaration: compile code/signature now; closure creation
+        # and default evaluation stay at the lambda expression site.
+        f.lambda_fis[nm] = fi
+        if f.idx == 0:
+            if len(m.transport.lanes) > fi and m.transport.lanes[fi] != 0:
+                if m.transport.lanes[fi] == 1:
+                    lower_skip_fn(m, IrFn(fidx, nm, m.fn_info[fi - 1].abi_return))
+                else:
+                    packet_state: list[int] = lower_start_packet(m)
+                    compile_fn(m, n, fi, 0, [], [])
+                    lower_end_packet(m, packet_state)
+            elif len(m.transport.packets) > fidx and m.transport.packets[fidx] != "":
+                restored: IrFn = IrFn(fidx, nm + "_" + str(fidx), m.fn_info[fi - 1].abi_return)
+                lower_restore_body(m, restored)
+            else:
+                compile_fn(m, n, fi, 0, [], [])
+            return
+        child: ChildCaps = next_child_caps(f)
+        f.lambda_caps[fi] = child.entries
+        compile_fn(m, n, fi, 1, child.entries, checked_captures(f, child.entries))
+        f.value_defs[nm] = fi
+        return
     if f.idx == 0:
         init_defaults(m, f, env, fi, n)
     # Generators and coroutines occupy two function slots; dispatch on the kind flag first.
@@ -757,18 +778,18 @@ def gen_funcdef(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
         # Module-level def: bind to the same-named global (func.addr static closure + store_global RC rules).
         if ft_has_lru_decorator(m.imports, n) == 1:
             decor_rebound_add(m, nm)
-        if len(m.lower_lanes) > fi and m.lower_lanes[fi] != 0:
+        if len(m.transport.lanes) > fi and m.transport.lanes[fi] != 0:
             # Walk declarations in source order in every child. A skipped
             # function still occupies its global index and consumes any
             # pending constructor-release sites. No class body is skipped.
-            if m.lower_lanes[fi] == 1:
+            if m.transport.lanes[fi] == 1:
                 lower_skip_fn(m, IrFn(fidx, nm, m.fn_info[fi-1].abi_return))
             else:
                 packet_state: list[int] = lower_start_packet(m)
                 compile_fn(m, n, fi, 0, [], [])
                 lower_end_packet(m, packet_state)
             return
-        if len(m.packets) > fidx and m.packets[fidx] != "":
+        if len(m.transport.packets) > fidx and m.transport.packets[fidx] != "":
             restored: IrFn = IrFn(fidx, nm + "_" + str(fidx), m.fn_info[fi - 1].abi_return)
             lower_restore_body(m, restored)
         else:
@@ -855,11 +876,7 @@ def compile_fn(m: IrMod, n: Node, fi: int, nested: int, caps: list[ClosureEntry]
             f.fn_mark_used = 1
         record_early_site(m, f)
         release_heap_slots(m, f)
-        if is_dyn_ty(f.ret) or ty_union_domain(f.ret) == 1:
-            rv_imp: int = e_call_rt(m, f, "pa_dyn_none", "unknown", [])
-            e_return(m, f, rv_imp)
-        else:
-            e_return(m, f, -1)
+        implicit_return(m, f)
     if f.fn_mark_used == 1 or (fn_term(f) == 1 and f.rc_pushes > 0):
         # Keep the entry mark when the function body produces temporary references.
         insert_fn_mark(f, n.line)
@@ -903,265 +920,3 @@ def for_fix_after_refine(m: IrMod, stmts: list[Node], env: Env) -> None:
                 for_fix_after_refine(m, st.groups[j2].kids, env)
                 j2 += 1
         i += 1
-
-#. Workers own a frozen declaration snapshot. Transfer the original
-# Rec fields, not a dump/reparse: hidden slot, ownership and vreg facts
-# never appear in textual IR. Control separators are checked before use.
-def lower_pack_ints(xs: list[int]) -> str:
-    values: list[str] = []
-    for x in xs:
-        values.append(str(x))
-    return ",".join(values)
-
-def lower_unpack_ints(text: str) -> list[int]:
-    out: list[int] = []
-    if text != "":
-        for field in text.split(","):
-            out.append(int(field))
-    return out
-
-# Fixed-width packet record: opcode, destination, prefix, type, source line,
-# ordered reads, primary payload, secondary payload. Never ship rendered IR.
-def lower_pack_record(fields: list[str], r: Rec) -> None:
-    op: str = r.op
-    data: IROperands = r.operands
-    first: str = ""
-    second: str = ""
-    if op in ("load.slot", "store.slot", "slot.addr", "gen.set"):
-        first = str(data.slot)
-    elif op in ("load.global", "store.global", "load.extern", "store.extern", "global.addr"):
-        first = str(data.global_id)
-    elif op in ("const.str", "const.big"):
-        first = str(data.literal)
-    elif op in ("jump", "branch"):
-        first = str(data.target)
-    elif op in ("call.direct", "func.addr", "func.code"):
-        first = str(data.function)
-    elif op in ("vcall", "vcall.static", "super.vcall"):
-        first = str(data.method)
-    elif op in ("class.addr", "obj.new"):
-        first = str(data.class_id)
-    elif op == "import.module":
-        first = str(data.module_id)
-    elif op == "gen.new":
-        first = str(data.frame)
-    elif op in ("gen.await", "gen.yield"):
-        first = str(data.state)
-    elif op in ("const.int", "const.float", "struct.new", "struct.copy"):
-        first = data.immediate
-    elif op in ("call.rt", "call.extern", "class.extaddr"):
-        first = data.symbol
-    elif op.startswith("field."):
-        first = str(data.offset)
-    if op == "branch":
-        second = str(data.target2)
-    elif op == "super.vcall":
-        second = str(data.class_id)
-    fields.append(op)
-    fields.append(str(r.dst))
-    fields.append(str(r.dash))
-    fields.append(r.typ)
-    fields.append(str(r.line))
-    fields.append(lower_pack_ints(r.uses))
-    fields.append(first)
-    fields.append(second)
-
-
-def lower_packet_record(fn: IrFn, fields: list[str], pos: int) -> Rec:
-    op: str = fields[pos]
-    r: Rec = rec_simple(op)
-    r.dst = int(fields[pos + 1])
-    r.dash = int(fields[pos + 2])
-    r.typ = fields[pos + 3]
-    r.line = int(fields[pos + 4])
-    r.uses = lower_unpack_ints(fields[pos + 5])
-    data: IROperands = r.operands
-    first: str = fields[pos + 6]
-    if op in ("load.slot", "store.slot", "slot.addr", "gen.set"):
-        data.slot = int(first)
-    elif op in ("load.global", "store.global", "load.extern", "store.extern", "global.addr"):
-        data.global_id = int(first)
-    elif op in ("const.str", "const.big"):
-        data.literal = int(first)
-    elif op in ("jump", "branch"):
-        data.target = int(first)
-    elif op in ("call.direct", "func.addr", "func.code"):
-        data.function = int(first)
-    elif op in ("vcall", "vcall.static", "super.vcall"):
-        data.method = int(first)
-    elif op in ("class.addr", "obj.new"):
-        data.class_id = int(first)
-    elif op == "import.module":
-        data.module_id = int(first)
-    elif op == "gen.new":
-        data.frame = int(first)
-    elif op in ("gen.await", "gen.yield"):
-        data.state = int(first)
-    elif op in ("const.int", "const.float", "struct.new", "struct.copy"):
-        data.immediate = first
-    elif op in ("call.rt", "call.extern", "class.extaddr"):
-        data.symbol = first
-    elif op.startswith("field."):
-        data.offset = int(first)
-    if op == "branch":
-        data.target2 = int(fields[pos + 7])
-    elif op == "super.vcall":
-        data.class_id = int(fields[pos + 7])
-    elif op == "const.str" or op == "const.big":
-        ids: list[int] = fn.literal_ids if op == "const.str" else fn.big_ids
-        if data.literal < 0 or data.literal >= len(ids):
-            unsup("invalid packet literal")
-        data.literal = ids[data.literal]
-    rec_seal(r)
-    return r
-
-
-def lower_pack_body(m: IrMod, fn: IrFn, dyn: int) -> str:
-    sep: str = chr(4)
-    fields: list[str] = [str(m.cur_line), str(m.expr_line), str(fn.has_handlers),
-        lower_pack_ints(fn.params), sep.join(fn.param_ty), sep.join(fn.slot_ty),
-        lower_pack_ints(fn.ownership.acquired), lower_pack_ints(fn.ownership.dynamic),
-        lower_pack_ints(fn.ownership.written_params), lower_pack_ints(fn.ownership.borrowed),
-        lower_pack_ints(fn.ownership.refined), sep.join(fn.vtypes), lower_pack_ints(fn.vnn),
-        str(fn.nv), str(len(m.strings)), str(len(m.bigs)), sep.join(m.facts.dyn_box_sites[dyn:])]
-    i: int = 0
-    while i < len(m.strings):
-        if m.strings[i].find(chr(3)) >= 0 or m.strings[i].find(chr(5)) >= 0:
-            return ""
-        fields.append(str(m.str_bytes[i]) + m.strings[i])
-        i += 1
-    for dec in m.bigs:
-        fields.append(dec)
-    header: str = chr(3).join(fields)
-    fields.clear()
-    weight: int = 0
-    eager: bool = False
-    for block in fn.blocks:
-        weight += len(block.insts)
-        if block.name.startswith("for.gen.body") or block.name.startswith("for.iter.fetch"):
-            eager = True
-        fields.append(block.name)
-        fields.append(str(len(block.insts)))
-        for r in block.insts:
-            if r.op in ("call", "store.global", "global.addr", "func.code"):
-                eager = True
-            if r.op == "call.rt" and r.operands.symbol.startswith("pa_any_"):
-                eager = True
-            lower_pack_record(fields, r)
-    mode: str = "E" if eager else "L"
-    wire: str = header + chr(5) + mode + str(weight) + chr(5) + chr(3).join(fields)
-    if wire.find(chr(1)) >= 0 or wire.find(chr(2)) >= 0:
-        return ""
-    return wire
-
-
-def lower_restore_body(m: IrMod, fn: IrFn) -> None:
-    parts: list[str] = m.packets[fn.idx].split(chr(5))
-    if len(parts) != 3 or len(parts[1]) < 2 or parts[1][0] not in ("E", "L"):
-        unsup("invalid parallel packet header")
-    m.packets[fn.idx] = ""
-    m.lowered += 1
-    fields: list[str] = parts[0].split(chr(3))
-    sep: str = chr(4)
-    m.cur_line = int(fields[0])
-    m.expr_line = int(fields[1])
-    fn.has_handlers = int(fields[2])
-    fn.params = lower_unpack_ints(fields[3])
-    if fields[4] != "":
-        fn.param_ty = fields[4].split(sep)
-    if fields[5] != "":
-        fn.slot_ty = fields[5].split(sep)
-    fn.ownership.acquired = lower_unpack_ints(fields[6])
-    fn.ownership.dynamic = lower_unpack_ints(fields[7])
-    fn.ownership.written_params = lower_unpack_ints(fields[8])
-    fn.ownership.borrowed = lower_unpack_ints(fields[9])
-    fn.ownership.refined = lower_unpack_ints(fields[10])
-    fn.ownership.check(len(fn.slot_ty), len(fn.params))
-    fn.vtypes = fields[11].split(sep)
-    fn.vnn = lower_unpack_ints(fields[12])
-    fn.nv = int(fields[13])
-    if len(fn.vtypes) != fn.nv or len(fn.vnn) != fn.nv or len(fn.params) != len(fn.param_ty):
-        unsup("invalid parallel function metadata")
-    m.funcs.append(fn)
-    m.releases.pending_blocks.clear()
-    m.releases.pending_owned.clear()
-    strings: list[int] = []
-    bigs: list[int] = []
-    pos: int = 17
-    while len(strings) < int(fields[14]):
-        item: str = fields[pos]
-        if item[0] == "0":
-            strings.append(intern_str(m, item[1:]))
-        else:
-            strings.append(intern_bytes(m, item[1:]))
-        pos += 1
-    while len(bigs) < int(fields[15]):
-        bigs.append(intern_big(m, fields[pos]))
-        pos += 1
-    if fields[16] != "":
-        for note in fields[16].split(sep):
-            m.facts.dyn_box_sites.append(note)
-    fn.literal_ids = strings
-    fn.big_ids = bigs
-    fn.wire_weight = int(parts[1][1:])
-    fn.wire = parts[2]
-    # Global facts, captures, loop metadata and dump output need eager IR.
-    if m.lazy_bodies == 0 or len(m.imports.registry.items) == 0 or parts[1][0] == "E":
-        lower_load_blocks(fn)
-
-
-def lower_load_blocks(fn: IrFn) -> None:
-    fn.blocks = lower_packet_blocks(fn)
-    fn.wire = ""
-    fn.wire_weight = 0
-
-
-def lower_packet_blocks(fn: IrFn) -> list[BBlk]:
-    # Both eager restoration and deferred workers decode into private blocks.
-    fields: list[str] = fn.wire.split(chr(3))
-    blocks: list[BBlk] = []
-    pos: int = 0
-    while pos < len(fields):
-        if pos + 2 > len(fields):
-            unsup("short parallel block header")
-        b: BBlk = BBlk(fields[pos])
-        count: int = int(fields[pos + 1])
-        pos += 2
-        if count < 0 or count > (len(fields) - pos) // 8:
-            unsup("invalid parallel block size")
-        for j in range(count):
-            b.insts.append(lower_packet_record(fn, fields, pos))
-            pos += 8
-        blocks.append(b)
-    return blocks
-
-
-def lower_skip_fn(m: IrMod, stub: IrFn) -> None:
-    m.funcs.append(stub)
-    m.releases.pending_blocks.clear()
-    m.releases.pending_owned.clear()
-
-def lower_start_packet(m: IrMod) -> list[int]:
-    m.strings = []
-    m.smap = {}
-    m.str_bytes = []
-    m.bigs = []
-    return [len(m.globals_n), len(m.imports.registry.slots), len(m.funcs), len(m.releases.functions), len(m.facts.dyn_box_sites),
-            len(m.wrappers), len(m.facts.imports), len(m.fn_names), len(m.fn_defaults),
-            len(m.facts.extern_vars), m.dynamic_sites]
-
-def lower_end_packet(m: IrMod, state: list[int]) -> None:
-    before: int = state[2]
-    if (len(m.funcs) != before + 1 or len(m.globals_n) != state[0] or len(m.imports.registry.slots) != state[1] or
-            len(m.wrappers) != state[5] or len(m.facts.imports) != state[6] or
-            len(m.fn_names) != state[7] or len(m.fn_defaults) != state[8] or
-            len(m.facts.extern_vars) != state[9] or m.dynamic_sites != state[10]):
-        unsup("parallel function changed declarations")
-    fn: IrFn = m.funcs[before]
-    if len(fn.cells) != 0 or fn.env_slot >= 0 or len(m.vt_wrappers) != 0:
-        unsup("parallel function requires module wrappers")
-    fixup_early_range(m, state[3])
-    data: str = lower_pack_body(m, fn, state[4])
-    if data == "":
-        unsup("invalid parallel IR")
-    m.packets[before] = data

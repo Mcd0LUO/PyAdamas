@@ -858,6 +858,9 @@ class IrFn:
         # sequential cursor).
         self.child_caps: list[ChildCaps] = []
         self.child_cap_cur: int = 0
+        # Synthetic lambda declaration maps (name -> function index, index -> captures).
+        self.lambda_fis: dict[str, int] = {}
+        self.lambda_caps: dict[int, list[ClosureEntry]] = {}
         # Coroutine resume state machine fields.
         self.is_coro: int = 0
         # Suspendable frame kind (0 = plain function; 1 = generator resume;
@@ -979,12 +982,7 @@ class IrMod:
         self.cb_attr_gis: list[int] = []
         self.cb_attr_tys: list[str] = []
         self.smap: dict[str, int] = {}
-        self.packets: list[str] = []
-        self.lowered: int = 0
-        self.lazy_bodies: int = 0  # allow deferred decode only for in-memory O0
-        self.lower_lanes: list[int] = []
-        self.lower_rank: int = -1
-        self.lower_count: int = 0
+        self.transport: BodyTransport = BodyTransport()
 
 def reset_globals(m: IrMod) -> None:
     m.globals_n = []
@@ -1098,7 +1096,8 @@ def gen_dict_unpack(m: IrMod, f: IrFn, env: Env, d: int, ty: str, uvn: Node) -> 
     sv: str = m.semantic.types.dict_value(src_ty)
     kt: str = m.semantic.types.dict_key(ty)
     vt: str = m.semantic.types.dict_value(ty)
-    if sv in ("unknown", "object", "") and vt not in ("unknown", "object", "") and \
+    if (sv in ("unknown", "object", "") or (sv != vt and sv.find("[unknown]") >= 0)) and \
+            vt not in ("unknown", "object", "") and \
             sk in (kt, "unknown", "object", ""):
         if not m.policy.canonical_serialization and (dyn_target_needs_desc(m, kt) or dyn_target_needs_desc(m, vt)):
             nd: str = dyn_desc_of(m, ty)
@@ -1154,6 +1153,9 @@ def check_int_list_words(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> None:
     # Runtime guard before binding a dynamic container to a static element container:
     # lists use kind 5/6/2/4, dicts use pa_dyn_check_dict per key/value.
     if not m.policy.dynamic_values or src == IR_NONE:
+        return
+    if src != dst and dst.startswith("set[") and numeric_optional(m, dst[4:len(dst) - 1]):
+        dyn_emit_nested_check(m, f, v, dst)
         return
     if dst.startswith("dict[") and len(dst) > 6:
         dp: list[str] = ty_split_top(dst[5:len(dst) - 1])

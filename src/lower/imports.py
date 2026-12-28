@@ -23,7 +23,7 @@ def imp_add_write(ci: Cls, names: list[str], tys: list[str], hint: list[int],
             if tys[i] == "unknown":
                 return
             if ty != "" and tys[i] != ty:
-                unsup("implicit field " + ctx + " 写点类型不一致: " + tys[i] +
+                unsup("implicit field " + ctx + " write-site type mismatch: " + tys[i] +
                       " / " + ty)
             return
         i += 1
@@ -173,7 +173,7 @@ def imp_scan_stmts(imports_ctx: PyImportContext, stmts: list[Node], ci: Cls, pn:
                             found3 = True
                     if not found3:
                         unsup("implicit field " + ci.name + "." + at3 +
-                              " 首写是 AugAssign (读点类型未建模)")
+                              " first write is AugAssign (read-site type not modeled)")
         if k == "FUNCDEF":
             i += 1
             continue
@@ -487,6 +487,8 @@ def imp_use_expr_ty(imports_ctx: PyImportContext, n: Node, pn: list[str],
                 return IR_NONE
             if node_has_label(n, "float"):
                 return IR_FLOAT
+            if node_has_label(n, "complex"):
+                return "complex"
             if len(inner) > 0:
                 c0 = inner[0]
                 if c0 == chr(34) or c0 == chr(39):
@@ -500,7 +502,7 @@ def imp_use_expr_ty(imports_ctx: PyImportContext, n: Node, pn: list[str],
             if len(inner) > 3 and inner[len(inner) - 3:] == "u64":
                 return "u64"
             if inner.find(".") >= 0:
-                return IR_FLOAT
+                return ""
             return IR_INT
         return ""
     if k == "SEQ" and n.head == "List":
@@ -822,11 +824,11 @@ def imp_infer_holes(m: IrMod, body: list[Node], ext: list[str]) -> None:
         nm = ci2.imp_names[j2]
         ctx = "implicit field " + ci2.name + "." + nm + " = []"
         if multi[h] == 1:
-            unsup(ctx + " 类型洞多态（使用点元素类型不一致，fail-closed）")
+            unsup(ctx + " type hole polymorphism (element types differ at use sites; fail-closed)")
         if cand[h] == "":
-            unsup(ctx + " 类型洞无使用点证据（append/元素使用未建模，fail-closed）")
+            unsup(ctx + " type hole has no use-site evidence (append/element use not modeled; fail-closed)")
         if cand[h] != "unknown" and imp_ty_ok(m.imports, cand[h]) == 0:
-            unsup(ctx + " 类型洞元素类型不支持: " + cand[h])
+            unsup(ctx + " type hole element type unsupported: " + cand[h])
         ci2.imp_tys[j2] = "list[" + cand[h] + "]"
         if imp_name_in(ext, nm):
             ci2.imp_hint[j2] = 0

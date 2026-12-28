@@ -28,6 +28,8 @@ def lower_fill_is_one(e: Node) -> bool:
     # Increment step is exactly the int constant 1 (is_one of fill_inc_name).
     if e.kind != "LEAF" or e.head[0:9] != "Constant(":
         return False
+    if node_has_label(e, "float") or node_has_label(e, "complex"):
+        return False
     inner: str = const_inner(e.head)
     if inner in ("True", "False", "None"):
         return False

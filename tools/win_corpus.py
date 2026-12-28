@@ -319,29 +319,54 @@ def run_bundle(task):
 
 def verify_report(report: dict, compiler_sha: str, rt_sha: str, opt: int,
                   expected_files: list[str] | None = None) -> None:
+    if not isinstance(report, dict) or report.get("host") != "windows":
+        raise ValueError("invalid Windows corpus report")
     if report.get("compiler_sha256") != compiler_sha or report.get("runtime_sha256") != rt_sha:
         raise ValueError("compiler or runtime sha256 mismatch")
-    if report.get("opt") != opt or report.get("target") != "x86_64-win64":
+    if type(report.get("opt")) is not int or report["opt"] != opt or report.get("target") != "x86_64-win64":
         raise ValueError("wrong opt or target in report")
-    totals = report.get("totals") or {}
-    bad_states = set(totals) - {"ok", "skipped"}
-    if bad_states:
-        raise ValueError(f"non-ok states present: {sorted(bad_states)}")
-    selected = report.get("selected")
-    cases = report.get("cases") or []
-    if not isinstance(selected, int) or selected != len(cases):
+    cases = report.get("cases")
+    if not isinstance(cases, list) or type(report.get("selected")) is not int or report["selected"] != len(cases):
         raise ValueError("selected count does not match cases list")
-    if totals.get("ok", 0) + totals.get("skipped", 0) != selected:
-        raise ValueError("totals do not add up to selected")
-    skipped = [r for r in cases if r.get("state") == "skipped"]
-    if len(skipped) != totals.get("skipped", 0):
-        raise ValueError("skipped total mismatch")
-    bad_reasons = {r.get("reason", "") for r in skipped} - ALLOWED_SKIP_REASONS
-    if bad_reasons:
-        raise ValueError(f"unexpected skip reasons: {sorted(bad_reasons)}")
-    if expected_files is not None:
-        if sorted(r.get("file", "") for r in cases) != sorted(expected_files):
-            raise ValueError("corpus membership does not match full selection")
+    names = set()
+    totals = Counter()
+    reasons = Counter()
+    for row in cases:
+        if not isinstance(row, dict):
+            raise ValueError("invalid case row")
+        name = row.get("file")
+        if not isinstance(name, str) or not name or name in names:
+            raise ValueError("missing or duplicate case file")
+        names.add(name)
+        if type(row.get("opt")) is not int or row["opt"] != opt:
+            raise ValueError(f"{name}: wrong opt")
+        state = row.get("state")
+        if state == "ok":
+            if type(row.get("rc")) is not int or row["rc"] != 0 or "reason" in row:
+                raise ValueError(f"{name}: invalid success evidence")
+        elif state == "skipped":
+            reason = row.get("reason")
+            if not isinstance(reason, str) or reason not in ALLOWED_SKIP_REASONS or "rc" in row:
+                raise ValueError(f"{name}: invalid skip evidence")
+            tags = row.get("tags")
+            required_tag = "requires-symlink" if reason == "symlink-privilege" else reason
+            if not isinstance(tags, list) or required_tag not in tags:
+                raise ValueError(f"{name}: skip reason not supported by tags")
+            if reason == "symlink-privilege" and report.get("symlink_ok") is not False:
+                raise ValueError(f"{name}: inconsistent symlink privilege")
+            reasons[reason] += 1
+        else:
+            raise ValueError(f"{name}: unexpected state {state!r}")
+        totals[state] += 1
+    for field, counts in (("totals", totals), ("skipped_by_reason", reasons)):
+        declared = report.get(field)
+        if (not isinstance(declared, dict) or any(type(n) is not int for n in declared.values())
+                or declared != dict(counts)):
+            raise ValueError(f"{field} does not match case rows")
+    if type(report.get("runnable")) is not int or report["runnable"] != totals["ok"]:
+        raise ValueError("runnable count mismatch")
+    if expected_files is not None and sorted(names) != sorted(expected_files):
+        raise ValueError("corpus membership does not match full selection")
 
 
 def main(argv=None) -> int:

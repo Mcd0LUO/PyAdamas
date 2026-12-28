@@ -58,6 +58,8 @@ typedef struct PaHeap {
     size_t rc_page_cap;
     size_t rc_page_fill;
     size_t rc_page_live;
+    /* Weak edges belong to the heap, including when M0 sweeps a parked worker. */
+    struct PaWeakRefObj* weakrefs;
 } PaHeap;
 
 typedef struct {
@@ -84,7 +86,7 @@ typedef struct {
 
 extern PaHeap g_heaps[16];
 static inline __attribute__((always_inline)) PaHeap* pa_heap(void) {
-    static int per_m = -1;
+    static PA_MT_TLS int per_m = -1;
     if (per_m < 0) {
         const char* pm = getenv("PYADAMAS_HEAP_PER_M");
         int vt_m = 1;

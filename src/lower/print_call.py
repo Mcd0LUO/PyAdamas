@@ -222,7 +222,7 @@ def print_file_slot(m: IrMod, f: IrFn, env: Env, kw_file: list[Node], file_v: in
         fty: str = expr_type(m, env, kw_file[0])
         if fty != IR_FILE:
             if not print_filelike_ok(m, fty):
-                unsup("print(file=...) 只支持 file 对象，得到 " + fty)
+                unsup("print(file=...) only supports a file object, got " + fty)
         fv: int = file_v if m.policy.single_evaluation else gen_expr(m, f, env, kw_file[0])
         fslot = fn_slot_new(f, IR_FILE)
         store_tmp_slot(m, f, fslot, fv, IR_FILE)
@@ -274,7 +274,7 @@ def print_stdout_value(m: IrMod, f: IrFn, v: int, aty: str) -> None:
         cs0: int = e_call_rt(m, f, "pa_class_repr", IR_STR, [v])
         rc_temp_push_borrowed(m, f, cs0)
         e_call_rt_void(m, f, "pa_print_str", [cs0])
-    elif aty == "unknown" or aty == "re.Match" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown" or (m.policy.dynamic_values and ty_opt_inner(aty) == IR_INT):
+    elif aty == "unknown" or aty == "re.Match" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown" or numeric_optional(m, aty):
         e_call_rt_void(m, f, "pa_print_any", [v])
     elif aty == IR_NONE:
         e_call_rt_void(m, f, "pa_print_none", [])
@@ -461,7 +461,7 @@ def gen_print_elem(m: IrMod, f: IrFn, ev: int, ety: str) -> None:
         return
     if len(ety) > 7 and ety[len(ety) - 7:len(ety)] == " | None":
         in_ty: str = ety[0:len(ety) - 7]
-        if in_ty == "unknown" or (in_ty == IR_INT and m.policy.dynamic_values):
+        if in_ty == "unknown" or numeric_optional(m, ety):
             e_call_rt_void(m, f, "pa_print_any", [ev])
             return
         some: int = fn_new_block(f, "print.opt.some")
@@ -571,7 +571,7 @@ def gen_print_val(m: IrMod, f: IrFn, v: int, aty: str) -> None:
     if aty == IR_FLOAT:
         e_call_rt_void(m, f, "pa_print_f64", [v])
         return
-    if aty == "unknown" or aty == "re.Match" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown" or (m.policy.dynamic_values and ty_opt_inner(aty) == IR_INT):
+    if aty == "unknown" or aty == "re.Match" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown" or numeric_optional(m, aty):
         e_call_rt_void(m, f, "pa_print_any", [v])
         return
     if aty == IR_NONE:
@@ -805,7 +805,7 @@ def gen_print_val_file(m: IrMod, f: IrFn, v: int, aty: str, fslot: int) -> None:
         rc_temp_push(m, f, es)
         print_write_f(m, f, es, fslot)
         return
-    if aty == "unknown" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown" or (m.policy.dynamic_values and ty_opt_inner(aty) == IR_INT):
+    if aty == "unknown" or ty_union_domain(aty) == 1 or ty_opt_inner(aty) == "unknown" or numeric_optional(m, aty):
         us: int = e_call_rt(m, f, "pa_str_any", IR_STR, [v])
         rc_temp_push(m, f, us)
         print_write_f(m, f, us, fslot)

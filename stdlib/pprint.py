@@ -54,32 +54,6 @@ def _is_space(c: str) -> bool:
             or c == "\x0c" or c == "\r")
 
 
-def _splitlines_keepends(text: str) -> list[str]:
-    """ASCII subset of str.splitlines(True), used to wrap long strings."""
-    lines: list[str] = []
-    n: int = len(text)
-    i: int = 0
-    start: int = 0
-    while i < n:
-        c: str = text[i]
-        if c == "\r":
-            if i + 1 < n and text[i + 1] == "\n":
-                i = i + 1
-            lines.append(text[start:i + 1])
-            i = i + 1
-            start = i
-        elif (c == "\n" or c == "\x0b" or c == "\x0c" or c == "\x1c"
-              or c == "\x1d" or c == "\x1e"):
-            lines.append(text[start:i + 1])
-            i = i + 1
-            start = i
-        else:
-            i = i + 1
-    if start < n:
-        lines.append(text[start:])
-    return lines
-
-
 def _type_rank(x: object) -> str:
     """Return str(type(obj)) the way CPython's _safe_key does.
 
@@ -424,7 +398,7 @@ def _str_text(s: str, indent: int, allowance: int, level: int) -> str:
     if not s:
         return repr(s)
     chunks: list[str] = []
-    lines: list[str] = _splitlines_keepends(s)
+    lines: list[str] = s.splitlines(keepends=True)
     if level == 1:
         indent = indent + 1
         allowance = allowance + 1

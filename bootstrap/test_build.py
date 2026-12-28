@@ -1446,8 +1446,10 @@ class ReentrantLowerTests(unittest.TestCase):
         path.write_text(source, encoding="utf-8")
         mod = ns["parse_source"](source)
         ns["desugar_module"](mod, 0)
-        options = ns["LowerOptions"]()
-        options.win64, options.level = win64, level
+        build = ns["BuildContext"](ns["OptOptions"]())
+        ns["pc_bind_target"](build, "win64" if win64 else "sysv")
+        options = build.lower
+        options.level = level
         prepared = ns["lower_prepare_module"](mod, str(path), 0, [], ns["ModuleIdentity"](""),
                                               options, ns["EmissionPolicy"](False))
         return (*prepared, mod.kids)
@@ -1455,6 +1457,258 @@ class ReentrantLowerTests(unittest.TestCase):
     def finish(self, state):
         self.ns["lower_finish_module"](*state)
         return self.ns["dump_ir"](state[0])
+
+    def test_lower_plans_do_not_reach_emission(self):
+        import ast
+        edges = {}
+        for shard in (build.ROOT / "src/lower").glob("*.py"):
+            for fn in ast.parse(shard.read_text(encoding="utf-8")).body:
+                if isinstance(fn, ast.FunctionDef):
+                    edges[fn.name] = {node.func.id for node in ast.walk(fn)
+                                      if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+        emit = {"gen_expr", "gen_stmts", "fn_slot_new", "fn_new_block", "fn_alloc",
+                "builder_record", "e_call_rt", "e_call_rt_void", "intern_str"}
+        queries = {"analyze_module", "expr_type", "numeric_call_plan", "receiver_list_layout"}
+        plans = {"resolve_call_name", "resolve_call_member", "codec_plan", "plan_binding",
+                 "constructor_target", "unary_target", "abs_call_plan",
+                 "imported_binding_plan", "static_binding_error", "dynamic_conversion_action",
+                 "actual_alias_action", "numeric_needs_convert"}
+        for name in queries | plans:
+            self.assertIn(name, edges)
+            seen, todo = set(), [name]
+            while todo:
+                callee = todo.pop()
+                if callee not in seen:
+                    seen.add(callee)
+                    todo.extend(edges.get(callee, ()))
+            self.assertFalse(seen & emit, (name, seen & emit))
+            if name in plans:
+                self.assertNotIn("expr_type", seen, name)
+                # Imported unary lookup checks for cyclic class hierarchies.
+                # No other diagnostic may escape the decision layer.
+                allowed = {"pymodcls_base_ci"} if name in {"unary_target", "abs_call_plan"} else set()
+                diagnostics = {fn for fn in seen if "unsup" in edges.get(fn, ())}
+                self.assertFalse(diagnostics - allowed, (name, diagnostics))
+        self.assertNotIn("fn_find", edges["gen_call_bound_name"])
+        self.assertNotIn("pymod_from_row", edges["pymod_from_ret"])
+
+    def test_receiver_layout_is_not_a_language_fact(self):
+        ns = self.ns
+        path = build.ROOT / "bench/realistic/obj_dispatch.py"
+        source = path.read_text(encoding="utf-8")
+        for level in (0, 2):
+            with self.subTest(level=level):
+                tree = ns["parse_source"](source)
+                ns["desugar_module"](tree, 0)
+                options = ns["LowerOptions"]()
+                options.level = level
+                m, env = ns["analyze_module"](tree, str(path), 0, [], ns["ModuleIdentity"](""),
+                                              options, ns["EmissionPolicy"](False))
+                names = ("shapes", "s")
+                slots = [ns["gfind"](m, name) for name in names]
+                baseline = ["list[unknown]", "unknown"]
+                original = m.globals_t
+                self.assertEqual([original[i] for i in slots], baseline)
+                if level == 2:
+                    view = ns["receiver_emission_env"](m, env, tree.kids)
+                    self.assertEqual([view.get(k) for k in names], ["list[Shape]", "Shape"])
+                    self.assertEqual([m.globals_t[i] for i in slots], ["list[Shape]", "Shape"])
+                    self.assertEqual([original[i] for i in slots], baseline)
+                self.assertEqual([env.get(k) for k in names], baseline)
+        with tempfile.TemporaryDirectory() as td:
+            # An observable alias invalidates the closed-family proof.
+            state = self.prepare(Path(td) / "escape.py", source + "\ncopy = shapes\n", 0, 2)
+            self.assertEqual(state[1].get("shapes"), "list[unknown]")
+
+    def test_constructor_and_unary_targets(self):
+        from unittest.mock import patch
+        ns = self.ns
+        source = "class Box:\n    def __abs__(self) -> int:\n        return 7\n"
+        with tempfile.TemporaryDirectory() as td:
+            m, env, f, _ = self.prepare(Path(td) / "targets.py", source, 0, 0)
+            resolve = ns["constructor_target"]
+            direct = resolve(m.imports, "Box", "")
+            alias = resolve(m.imports, "factory", "type[Box]")
+            self.assertEqual((direct.kind, direct.result), ("class", "Box"))
+            self.assertEqual(alias.index, direct.index)
+            self.assertEqual(resolve(m.imports, "factory", "type[ValueError]").kind, "exception")
+            self.assertEqual(resolve(m.imports, "factory", "int").kind, "")
+            env.set("x", "Box")
+            call = ns["parse_source"]("abs(x)\n").kids[0].kids[0]
+            plan = ns["numeric_call_plan"](m, env, call, "abs")
+            self.assertEqual((plan.action, plan.result), ("method", "int"))
+            hits = []
+            def lookup(*args):
+                self.fail("emitter repeated unary resolution")
+            with patch.dict(ns, unary_target=lookup, gen_expr=lambda *args: 42,
+                            e_vcall=lambda m, f, slot, ret, args: hits.append((slot, ret, args)) or 7,
+                            rc_method_result=lambda *args: None):
+                self.assertEqual(ns["emit_abs_plan"](m, f, env, plan, "abs"), 7)
+            self.assertEqual(hits, [(plan.unary.slot, "int", [42])])
+
+    def test_numeric_plan_separates_result_and_execution(self):
+        ns = self.ns
+        with tempfile.TemporaryDirectory() as td:
+            m, env, _, _ = self.prepare(Path(td) / "numbers.py", "pass\n", 0, 0)
+            for text, action, result in (("pow(2, 3)", "scalar", "int"),
+                                         ("pow(2.0, 3)", "scalar", "float"),
+                                         ("pow(2, 7, 5)", "widen_after_eval", "int"),
+                                         ("round(3.5)", "float", "int"),
+                                         ("round(3.5, 0)", "float", "float"),
+                                         ("round(4, -1)", "signed", "int")):
+                call = ns["parse_source"](text + "\n").kids[0].kids[0]
+                plan = ns["numeric_call_plan"](m, env, call, text.partition("(")[0])
+                self.assertEqual((plan.action, plan.result), (action, result), text)
+                self.assertEqual(ns["expr_type"](m, env, call), plan.result, text)
+
+    def test_codec_decisions_preserve_order_and_errors(self):
+        from unittest.mock import patch
+        ns = self.ns
+        def shape(source, kind):
+            node = ns["parse_source"](source + "\n").kids[0].kids[0]
+            return ns["codec_plan"](node, kind)
+        plan = shape('"abc".encode(errors=err(), encoding=enc())', 1)
+        self.assertEqual((plan.result, plan.slots, plan.error), ("bytes", [1, 0], ""))
+        calls = []
+        def record(m, f, env, arg):
+            calls.append(ns["grp"](arg, "func:")[0].head)
+            return len(calls)
+        with patch.dict(ns, gen_expr=record, expr_type=lambda *args: "str"):
+            values = ns["emit_codec_args"](None, None, None, plan)
+        self.assertEqual(calls, ["Name(err)", "Name(enc)"])
+        self.assertEqual(values.regs, [2, 1, -1])
+        self.assertEqual(plan.slots, [1, 0])
+        self.assertEqual(shape('bytes(errors=e(), source=s(), encoding=c())', 2).slots, [2, 0, 1])
+        self.assertEqual(shape('b"a".decode("ascii", encoding=enc())', 0).error,
+                         "argument for decode() given by name ('encoding') and position (1)")
+        self.assertEqual(shape('b"a".decode("ascii", encoding=x(), errors=y())', 0).error,
+                         "decode() takes at most 2 arguments (3 given)")
+        self.assertEqual(shape('b"a".decode(*args)', 0).reject, "decode starred argument")
+
+    def test_lower_phase_order_and_plan_isolation(self):
+        from unittest.mock import patch
+        ns = self.ns
+        source = "def inner(x: str) -> bytes:\n    return x.encode(errors='strict')\nprint(inner('a'))\n"
+        required = ["fixup_early_releases", "devirt_irmod", "lower_owned_facts", "lower_frame_facts"]
+        with tempfile.TemporaryDirectory() as td:
+            for level in (0, 2):
+                state = self.prepare(Path(td) / "phase.py", source, 0, level)
+                m = state[0]
+                body = m.body_plans[1]
+                events = []
+                def traced(name, fn):
+                    def execute(*args):
+                        events.append(name)
+                        return fn(*args)
+                    return execute
+                stages = ["lower_capture_facts", "lower_specialize_module", *required]
+                with patch.dict(ns, {name: traced(name, ns[name]) for name in stages}):
+                    self.finish(state)
+                self.assertEqual(events, stages if level else [stages[0], *required])
+                self.assertIsNot(m.funcs[1].pnames, body.pnames)
+                self.assertEqual(body.pnames, ["x"])
+
+    def test_wrapper_failure_restores_caller(self):
+        from unittest.mock import patch
+        ns = self.ns
+        with tempfile.TemporaryDirectory() as td:
+            m, _, f, _ = self.prepare(Path(td) / "caller.py", "pass\n", 0, 0)
+            m.expect, m.expr_line = "bytes", 42
+            m.cb_names.append("self")
+            scopes, names = m.imports.scopes, m.cb_names
+            def fail(*args):
+                self.assertEqual((m.cb_names, m.expect, m.expr_line), ([], "", 0))
+                raise ValueError("wrapper failure")
+            with patch.dict(ns, emit_bbm_body=fail), self.assertRaisesRegex(ValueError, "wrapper failure"):
+                ns["emit_bbm_wrapper"](m, f, ns["WrapperRequest"]("str", "upper", [], "str", 7))
+            self.assertIs(m.imports.scopes, scopes)
+            self.assertIs(m.cb_names, names)
+            self.assertEqual((m.expect, m.expr_line), ("bytes", 42))
+
+    def test_numeric_lexer_contracts(self):
+        import units
+        display = {key: self.ns[key] for key in ("cast_i64", "cast_u64")}
+        source, _, _ = units.splice.module_source(units.splice.MODULES["lexer"], "drop")
+        exec(compile(source, "display", "exec"), display)
+        for literal, kind, text, detail in (
+            ("0x_FF", "INT", "FF", "INT           value=255"),
+            ("0B_10", "INT", "10", "INT           value=2"),
+            ("0o_17", "INT", "17", "INT           value=15"),
+            ("0_0", "INT", "0_0", "INT           value=0"),
+            ("9_223_372_036_854_775_808", "INTU64", str(2**63), "INT           value=-9223372036854775808"),
+            ("0xffff_ffff_ffff_ffff", "INTU64", str(2**64-1), "INT           value=-1"),
+            ("0x10000000000000000", "INTBIG", str(2**64), "INT           value=0"),
+            (".5e+0_1", "FLOAT", ".5e+0_1", "FLOAT         value=5"),
+            ("01_2J", "COMPLEX", "01_2J", "COMPLEX"),
+        ):
+            with self.subTest(literal=literal):
+                prod = self.ns["Lexer"](literal + "+")
+                view = display["Lexer"](literal + "+")
+                prod.scan_number()
+                view.scan_number()
+                tok, = prod.toks
+                self.assertEqual((tok.kind, tok.text), (kind, text))
+                self.assertEqual(view.out[0].strip(), "1:1   " + detail)
+                self.assertEqual((prod.pos, view.pos_bytes), (len(literal), len(literal)))
+        for literal, end, error in (("0x__A", 5, "invalid underscore"), ("0b102", 4, "invalid digit"),
+                                    ("012", 3, "leading zeros"), ("1e+_2", 3, "invalid exponent"),
+                                    ("1_.0", 4, "invalid underscore"), ("0x_", 3, "invalid number")):
+            for lexer in (self.ns["Lexer"], display["Lexer"]):
+                lx = lexer(literal)
+                with self.assertRaisesRegex(ValueError, error):
+                    lx.scan_number()
+                self.assertEqual(lx.pos, end, literal)
+
+    def test_desugar_field_roles(self):
+        ns = self.ns
+        tree = ns["parse_source"]("x = (alias := map)\ndef inner(slice):\n    range = 1\n")
+        binds = {}
+        ns["collect_stmts_binds"](tree.kids, binds)
+        self.assertEqual(set(binds), {"x", "alias", "inner"})
+        for dc in (0, 1):
+            tree = ns["parse_source"](
+                "class C(metaclass=(lambda: object)()):\n    pass\n"
+                "try:\n    pass\nexcept (lambda: ValueError)() as err:\n    pass\n"
+                "else:\n    assert True, (lambda: 1)()\n")
+            ns["desugar_module"](tree, dc)
+            cls, stmt = [x for x in tree.kids if x.kind in ("CLASSDEF", "TRY")]
+            decl, assertion = stmt.elsebody
+            self.assertEqual(decl.lambda_mode, 1)
+            for call in (cls.kw_defaults[0], stmt.exc_types[0], ns["first_kid"](assertion, "msg:")):
+                self.assertEqual(ns["first_kid"](call, "func:").lambda_mode, 2)
+
+    def test_fstring_expression_lines(self):
+        tree = self.ns["parse_source"]("a = 1\nb = 2\nprint(f\"id={a+1}\")\n")
+        found = []
+
+        def walk(node):
+            if node.line:
+                found.append((node.kind, node.head, node.line))
+            for kid in node.kids:
+                walk(kid)
+            for group in node.groups:
+                for kid in group.kids:
+                    walk(kid)
+            for kid in node.elsebody:
+                walk(kid)
+
+        for stmt in tree.kids:
+            walk(stmt)
+        self.assertIn(("FMT", "FormattedValue(conv=-1)", 3), found)
+        self.assertIn(("BIN", "BinOp(+)", 3), found)
+        self.assertEqual([line for kind, head, line in found if head == "Name(a)"], [1, 3])
+
+    def test_runtime_interfaces_are_self_contained(self):
+        import runtime_signatures as probe
+
+        runtime = build.ROOT / "runtime"
+        headers = sorted(runtime.glob("rt_api_*.h"))
+        self.assertTrue(headers)
+        for header in headers:
+            for mode in ("", "#define PA_RC_NO_INLINE 1\n"):
+                with self.subTest(header=header.name, mode=mode):
+                    probe._cc(runtime, "-fsyntax-only", "-x", "c", "-",
+                              source=f'{mode}#include "{header.name}"\n')
 
     def test_runtime_contract_against_c(self):
         import runtime_signatures as probe
@@ -1533,7 +1787,12 @@ class ReentrantLowerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "expected double"):
             verify(f, sqrt, 32)
         f.vtypes[0] = "float | None"
+        with self.assertRaisesRegex(ValueError, "expected double"):
+            verify(f, sqrt, 32)
+        # Only the seed layout passes an optional float as an unboxed double.
+        f.types.boxed_optionals = False
         verify(f, sqrt, 32)
+        f.types.boxed_optionals = True
         f.vtypes[0] = "float"
         verify(f, sqrt, 32)
         sqrt.source.rt = "pa_math_fabs"
@@ -1800,6 +2059,39 @@ class ReentrantLowerTests(unittest.TestCase):
                 self.assertGreater(len(backend.funcs), 2)
             ns["verify_pass_ir"](ir, "after structured pipeline")
 
+    def test_worker_packets_publish_all_or_nothing(self):
+        ns = self.ns
+        m = ns["IrMod"]("workers.py", ns["ModuleIdentity"](""))
+        m.fn_scan_count = 4
+        m.fn_expected = [2, 3]
+        publish = ns["lower_publish_bodies"]
+        lanes = [[1], [2]]
+        first, second = "2\x02a\x01", "3\x02b\x01"
+        for payloads in ([], [first], [first, first], [first, "4\x02x\x01"],
+                         [first, "x\x02b\x01"], [first, second[:-1]], [first, "3\x02\x01"],
+                         [first + second, "1\x02method\x01"], [second, first], [first, "0\x02b\x01"]):
+            with self.subTest(payloads=payloads):
+                self.assertFalse(publish(m, lanes, payloads))
+                self.assertEqual(m.transport.packets, [])
+        self.assertTrue(publish(m, lanes, [first + "1\x02method\x01", second]))
+        self.assertEqual(m.transport.packets, ["", "method", "a", "b"])
+
+    def test_binding_plan_is_ordered_and_non_emitting(self):
+        ns = self.ns
+        call = ns["parse_source"]("f(1, b=side(), **extra, a=last())\n").kids[0].kids[0]
+        plan = ns["imported_binding_plan"](call, ["int", "*", "str"], ["a", "", "b"])
+        self.assertEqual((len(plan.positional), plan.npos), (1, 1))
+        self.assertEqual([(s.name, s.slot, s.mapping) for s in plan.keywords],
+                         [("b", 2, False), ("**", -1, True), ("a", 0, False)])
+        self.assertEqual(ns["dynamic_conversion_action"]("unknown", "int | None", True), "optional_int")
+        with tempfile.TemporaryDirectory() as td:
+            m, env, _, _ = self.prepare(Path(td) / "f.py", "def f() -> int:\n    return 1\n", 0, 0)
+            decl = m.semantic.functions
+            before = (dict(decl.first), dict(decl.counts), decl.cursor)
+            self.assertEqual(ns["resolve_call_name"](m.semantic, env, "f"), 1)
+            self.assertEqual(ns["resolve_call_name"](m.semantic, env, "unbound"), -1)
+            self.assertEqual(before, (decl.first, decl.counts, decl.cursor))
+
     def test_packet_projection_without_text_decoders(self):
         import pc_irfast_check as check
         from unittest.mock import patch
@@ -1862,6 +2154,57 @@ class ReentrantLowerTests(unittest.TestCase):
                 ins = self.ns["ir_parse_inst"](text)
                 actual = self.ns["irf_project"](text, ins.op, ins.dst, ins.uses, ins.operands, "", 7)
                 self.assertEqual(inst_key(actual), inst_key(self.ns["irf_inst"](text, "", 7)))
+
+    def test_declared_union_proofs(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "proof.py"
+            for level in (0, 2):
+                for win in (0, 1):
+                    for body in ("return x", "y: int = x\n    return y"):
+                        src = f"def f(x: int | str) -> int:\n    {body}\nprint(f(3))\n"
+                        with self.assertRaisesRegex(ValueError, "unmatched union member str"):
+                            self.finish(self.prepare(path, src, win, level))
+                    self.finish(self.prepare(path, "def f(x: int | str) -> int:\n    if isinstance(x, int):\n        return x\n    return 0\nprint(f(3))\n", win, level))
+                    with self.assertRaisesRegex(ValueError, "B -> A"):
+                        self.finish(self.prepare(path, "class A:\n    pass\nclass B:\n    pass\ndef f(x:A)->int:\n    return 1\nprint(f(B()))\n", win, level))
+
+    def test_package_flags_are_not_sticky(self):
+        ns = self.ns
+        filter_args = ns["pkg_cli_filter"]
+        self.assertEqual(filter_args(["pa", "check", "--offline", "--locked", "x.py"]), ["pa", "check", "x.py"])
+        self.assertEqual((ns["PKG_CLI_OFFLINE"][0], ns["PKG_CLI_LOCKED"][0]), (1, 1))
+        tail = ["pa", "run", "x.py", "--offline"]
+        self.assertEqual(filter_args(tail), tail)
+        self.assertEqual((ns["PKG_CLI_OFFLINE"][0], ns["PKG_CLI_LOCKED"][0]), (0, 0))
+
+    def test_request_target_facts(self):
+        import os
+        from unittest.mock import patch
+        ns = self.ns
+        with patch.dict(os.environ, {}, clear=True):
+            expected = "x86_64-win64" if os.name == "nt" else "x86_64-sysv"
+            self.assertEqual(ns["pc_default_target"](), expected)
+        for raw in ("", "x64-wrong"):
+            with patch.dict(os.environ, {"PYADAMAS_TARGET": raw}):
+                self.assertEqual(ns["pc_default_target"](), "")
+                with self.assertRaisesRegex(ValueError, "unknown target"):
+                    ns["target_spec"](raw)
+                with self.assertRaisesRegex(ValueError, "unknown target"):
+                    ns["bind_output_plan_target"](ns["OutputPlan"](), raw)
+                with patch.dict(ns, {"cli_err": lambda message: None}):
+                    for cmd in ("asm", "check", "build", "run"):
+                        self.assertEqual(ns["cli_cmd_" + cmd](["test.py"], 0), 2)
+                        self.assertEqual(ns["cli_cmd_" + cmd](["--target=" + raw, "test.py"], 0), 2)
+        build = ns["BuildContext"](ns["OptOptions"]())
+        for name, bits, system, eh, profile in (("win64", 32, "windows", False, "full"),
+                                                ("arm64", 64, "linux", False, "scalar"),
+                                                ("sysv", 64, "linux", True, "full")):
+            ns["pc_bind_target"](build, name)
+            facts = build.lower.target
+            self.assertEqual((facts.long_bits, facts.os_name, facts.zero_cost_eh, facts.runtime_profile),
+                             (bits, system, eh, profile))
+            self.assertEqual(build.tools.target, build.target)
+            self.assertEqual(ns["mod_const_row"](build.lower, "os", "name").endswith("snt"), system == "windows")
 
     def test_interleaved_classes_targets_and_recovery(self):
         # Suspend A after analysis, lower B with incompatible names and slots,

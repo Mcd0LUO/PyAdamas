@@ -1,10 +1,10 @@
 # Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
-def is_heap_truth_ty(t: str) -> bool:
-    # Heap truthiness branch checks len at +0 (Str/List/Tuple/Dict/Set).
+def is_heap_truth_ty(f: Func, t: str) -> bool:
+    # Strings, bytes and containers expose length at offset zero.
     # Optional[T] tests pointer non-zero directly.
     t2: str = t
-    if t2 == "str":
+    if t2 == "str" or (t2 == "bytes" and f.plan.policy.dynamic_values):
         return True
     if t2 == "list" or t2.startswith("list["):
         return True
@@ -83,7 +83,7 @@ def emit_inc(st: EmitState, f: Func, v: int) -> None:
         emit(st, ".Lincnonpos_" + asm_number(st, nonpos, 0) + ":")
         emit(st, "\tjmp .Lincslow_" + asm_number(st, slow, 0))
     emit(st, ".Lincslow_" + asm_number(st, slow, 0) + ":")
-    emit(st, "\tcall pa_rc_inc_slow")
+    emit_machine_call(st, "pa_rc_inc_slow")
     emit(st, ".Lincdone_" + asm_number(st, done, 0) + ":")
 
 def o2_frame_unknown_overrides(f: Func) -> list[int]:
@@ -186,13 +186,14 @@ def next_block_is(st: EmitState, f: Func, tgt: int) -> bool:
     if tgt < 0 or tgt >= len(f.blocks):
         return False
     nxt: list[int] = f.layout_next
+    cur: int = st.cur_block
     if len(nxt) == len(f.blocks):
-        cur: int = st.cur_block
-        if cur >= 0 and cur < len(nxt):
-            if nxt[cur] == tgt:
-                return True
-        return False
-    return st.cur_block + 1 == tgt
+        falls: bool = cur >= 0 and cur < len(nxt) and nxt[cur] == tgt
+    else:
+        falls = cur + 1 == tgt
+    if falls and st.in_step:
+        st.steps[len(st.steps) - 1].fallthrough = tgt
+    return falls
 
 
 
@@ -205,6 +206,20 @@ def o2_emit_cmp_branch_int(st: EmitState, f: Func, br: Inst, is_u64: int, ival: 
     if not next_block_is(st, f, br.tgt2):
         emit1(st, "jmp", block_label(f.idx, br.tgt2))
 
+
+def o2_emit_fp_truth_branch(st: EmitState, f: Func, tgt_true: int, tgt_false: int) -> None:
+    # Float truth is unordered or not equal to zero; layout may elide only unconditional jumps.
+    if next_block_is(st, f, tgt_true):
+        # True falls through; skip the ordered-equal test when unordered.
+        skip: str = fresh_label(st, "fptruth")
+        emit1(st, "jp", skip)
+        emit1(st, "je", block_label(f.idx, tgt_false))
+        emit(st, skip + ":")
+        return
+    emit1(st, "jne", block_label(f.idx, tgt_true))
+    emit1(st, "jp", block_label(f.idx, tgt_true))
+    if not next_block_is(st, f, tgt_false):
+        emit1(st, "jmp", block_label(f.idx, tgt_false))
 
 def o2_emit_cmp_branch_fp_tail(st: EmitState, f: Func, br: Inst, kind: int,
                                jcc: str, inv: str, ordered: int) -> None:
@@ -265,10 +280,10 @@ def o2_emit_str_slow_branch(st: EmitState, f: Func, br: Inst, eq: int) -> None:
 def just_stored_index(st: EmitState, index: str) -> bool:
     if not is_mem(index):
         return False
-    prev: int = len(st.out) - 1
-    if prev >= 0 and st.out[prev][0:3] == "\t# ":
-        prev -= 1
-    return prev >= 0 and st.out[prev] == "\tmovq %rax, " + index
+    end: int = len(st.out)
+    if st.comment_end == end:
+        end -= 1
+    return st.rax_store_end == end and st.rax_store_dst == index
 
 
 # The range proof belongs to the producer. Consume its single-use word

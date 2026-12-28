@@ -87,7 +87,7 @@ def zc_bad_one(m: IrMod, env: Env, n: Node, pf: int) -> int:
 
 def try_is_zero_cost(m: IrMod, env: Env, n: Node, pf: int) -> int:
     # pf: whether this try is lexically inside a finally-protected region.
-    if m.options.win64 == 1:
+    if not m.options.target.zero_cost_eh:
         return 0
     if zc_bad_list(m, env, grp(n, "body:"), pf) == 1:
         return 0

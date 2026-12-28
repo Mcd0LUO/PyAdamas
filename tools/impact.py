@@ -139,9 +139,57 @@ class Index:
         return 0
 
 
+def changed_symbols(diff: str) -> list[str]:
+    # Zero-context hunk headings name enclosing functions; also catch new definitions.
+    names: list[str] = []
+    for line in diff.split(chr(10)):
+        heading: str = ""
+        if line.startswith("@@ ") and " @@ " in line:
+            heading = line.split(" @@ ")[1].strip()
+        elif line.startswith("+def ") or line.startswith("-def "):
+            heading = line[1:]
+        elif line.startswith("+") and len(line) > 1 and line[1].isalpha():
+            heading = line[1:]
+        if "(" in heading:
+            words: list[str] = heading.split("(")[0].split()
+            if words:
+                name: str = words[-1].strip("*")
+                if name and name not in names:
+                    names.append(name)
+    return names
+
+
+def signals(paths: list[str]) -> int:
+    idx = Index()
+    indexed: bool = False
+    for path in paths:
+        diff = subprocess.run(["git", "diff", "--no-renames", "-U0", "HEAD", "--", path], capture_output=True, text=True)
+        if diff.returncode != 0:
+            return 2
+        names: list[str] = changed_symbols(diff.stdout)
+        if not diff.stdout and os.path.isfile(path):
+            # New untracked files have no HEAD diff.
+            handle = open(path, "r")
+            names = changed_symbols("+" + handle.read().replace(chr(10), chr(10) + "+"))
+            handle.close()
+        if names and path.startswith("src/") and not indexed:
+            for source in sources():
+                idx.add(source)
+            indexed = True
+        for name in names:
+            print("symbol", name)
+            if path.startswith("src/") and name in idx.reverse and name not in idx.duplicates:
+                for parent in idx.reverse[name]:
+                    if parent not in idx.duplicates:
+                        print("caller", parent, idx.files[parent])
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) > 2 and sys.argv[1] == "--signals":
+        return signals(sys.argv[2:])
     if len(sys.argv) != 2:
-        print("usage: impact.py SYMBOL | src/path.py | --types | --state")
+        print("usage: impact.py SYMBOL | src/path.py | --types | --state | --signals PATH...")
         return 2
     idx = Index()
     paths: list[str] = sources()
@@ -154,4 +202,5 @@ def main() -> int:
     return idx.impact(sys.argv[1])
 
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())

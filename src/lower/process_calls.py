@@ -48,6 +48,10 @@ def natcls_ret_text(t: str) -> str:
     # Return type aliases in tables ('|' is row separator; Optional text uses placeholder).
     if t == "opt_match":
         return "re.Match | None"
+    if t == "opt_int":
+        return "int | None"
+    if t == "opt_str":
+        return "str | None"
     return t
 
 
@@ -75,7 +79,7 @@ def sp_stream_mode(m: IrMod, f: IrFn, env: Env, e: Node) -> int:
         fv: int = gen_expr(m, f, env, e)
         return e_call_rt(m, f, "pa_file_fileno", IR_INT, [fv])
     if t == "unknown":
-        unsup("subprocess.run() 的 stdin/stdout/stderr 需要是 None/PIPE/STDOUT/DEVNULL 或 file 对象（静态类型 unknown）")
+        unsup("subprocess.run() stdin/stdout/stderr must be None/PIPE/STDOUT/DEVNULL or a file object (static type unknown)")
         return e_const_int(m, f, 0)
     v: int = gen_expr(m, f, env, e)
     return coerce(m, f, v, t, IR_INT)
@@ -108,7 +112,7 @@ def sp_run_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             unsup("subprocess.run() expects a str or a list of str")
         argv = gen_expr(m, f, env, args[0])
     if len(args) > 1:
-        unsup("subprocess.run() 的其余参数要用关键字传（capture_output= / stdout= 等）")
+        unsup("subprocess.run() remaining arguments must be passed by keyword (capture_output= / stdout=, etc.)")
     capture: int = e_const_bool(m, f, 0)
     textv: int = e_const_bool(m, f, 0)
     timeout: int = e_const_float(m, f, -1.0)
@@ -159,7 +163,7 @@ def sp_run_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     # unknown static type cannot guarantee a string, so fail closed.
                     input_v = gen_expr(m, f, env, vn)
                 else:
-                    unsup("subprocess.run() 的 input 需要是 str/bytes 或 None")
+                    unsup("subprocess.run() input must be str/bytes or None")
             elif kn == "env":
                 if vt == IR_NONE:
                     gen_expr(m, f, env, vn)
@@ -167,7 +171,7 @@ def sp_run_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 elif ty_is_dict_ty(vt):
                     env_v = gen_expr(m, f, env, vn)
                 else:
-                    unsup("subprocess.run() 的 env 需要是 dict[str, str] 或 None")
+                    unsup("subprocess.run() env must be dict[str, str] or None")
             else:
                 unsup("subprocess.run() got an unexpected keyword argument '" + kn + "'")
         j += 1
@@ -256,7 +260,7 @@ def sp_popen_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 elif ty_is_dict_ty(vt):
                     env_v = gen_expr(m, f, env, vn)
                 else:
-                    unsup("subprocess.Popen() 的 env 需要是 dict[str, str] 或 None")
+                    unsup("subprocess.Popen() env must be dict[str, str] or None")
             else:
                 unsup("subprocess.Popen() got an unexpected keyword argument '" + kn + "'")
         j += 1

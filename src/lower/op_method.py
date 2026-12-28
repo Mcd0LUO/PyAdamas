@@ -87,9 +87,9 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
             return "unknown"
         if attr == "conjugate":
             return IR_FLOAT
-    if container_elem_ty(m.imports, rty) != "":
+    if container_elem_ty2(m.imports, rty) != "":
         if attr == "pop":
-            return container_elem_ty(m.imports, rty)
+            return container_elem_ty2(m.imports, rty)
         if attr == "insert":
             return IR_NONE
     # list[unknown].insert ignores element type (runtime pa_list_prep handles it).
@@ -180,6 +180,25 @@ def seq_cmp_kind(et: str) -> int:
     if et == "big":
         return 4
     return 3
+
+
+def seq_probe_kind(m: IrMod, elem: str, needle: str) -> int:
+    # 5/6: raw integer against float or vice versa. 7/8: dynamic probe.
+    if numeric_key_probe(m, elem, needle):
+        if elem == "big":
+            return 3
+        if needle in ("unknown", "big"):
+            return 7 if elem == IR_FLOAT else 8
+        return 5 if elem == IR_FLOAT else 6
+    return seq_cmp_kind(elem)
+
+
+def seq_probe_value(m: IrMod, f: IrFn, v: int, needle: str, elem: str, kind: int) -> int:
+    if elem == "big" and kind == 3:
+        return coerce(m, f, v, needle, "unknown")
+    if kind >= 5:
+        return e_mov(m, f, v, IR_INT) if needle == IR_FLOAT else v
+    return coerce_receiver(m, f, v, needle, elem)
 
 
 def seq_sort_kind(et: str) -> int:
@@ -714,10 +733,6 @@ def _gen_method_str(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, 
             sepr: int = m_arg_str(m, f, env, args, 0, attr)
             mxr2: int = m_arg_int(m, f, env, args, 1, -1, attr)
             return emit_str_method(m, f, recvr, 39, ret, sepr, mxr2, -1)
-        if attr == "splitlines":
-            m_arity(attr, args, 0, 0)
-            recvl: int = gen_expr(m, f, env, fn0.kids[0])
-            return emit_str_method(m, f, recvl, 31, ret, -1, -1, -1)
         if attr in ("partition", "rpartition"):
             # pa_str_partition returns (before, sep, after) without push_temp.
             m_arity(attr, args, 1, 1)
@@ -807,7 +822,7 @@ def _gen_method_float(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str
     return -2
 
 def _gen_method_container_elem(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:
-    ety14: str = container_elem_ty(m.imports, rty)
+    ety14: str = container_elem_ty2(m.imports, rty)
     # Retain and push popped unknown element before removing it from the list.
     if ety14 == "" and ty_is_list_ty(rty) == 1:
         ety14 = "unknown"
@@ -882,8 +897,12 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
     seq_is_list: bool = False
     if ty_is_list_ty(rty) == 1:
         seq_is_list = True
+        if attr == "sort" and seq_et == "" and sorted_kind_ty(m.imports, rty) >= 0:
+            seq_et = m.semantic.types.list_element(rty)
         if seq_et == "" and m.semantic.types.list_element(rty) == "unknown":
             seq_et = "unknown"
+        if attr == "extend" and numeric_optional(m, m.semantic.types.list_element(rty)):
+            seq_et = m.semantic.types.list_element(rty)
         # list[big] uses key_kind 4 (value comparison).
         if seq_et == "" and m.semantic.types.list_element(rty) == "big":
             seq_et = "big"
@@ -897,7 +916,8 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
             recvq: int = gen_expr(m, f, env, fn0.kids[0])
             vty_q: str = expr_type(m, env, args[0])
             vq: int = gen_expr(m, f, env, args[0])
-            vq = coerce_receiver(m, f, vq, vty_q, seq_et)
+            kind_q: int = seq_probe_kind(m, seq_et, vty_q)
+            vq = seq_probe_value(m, f, vq, vty_q, seq_et, kind_q)
             stq: int = 0
             spq: int = 0
             if len(args) >= 2:
@@ -910,7 +930,7 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
                 spq = coerce(m, f, gen_expr(m, f, env, args[2]), spy_q, IR_INT)
             else:
                 spq = e_const_int(m, f, 9223372036854775807)
-            ekq: int = e_const_int(m, f, seq_cmp_kind(seq_et))
+            ekq: int = e_const_int(m, f, kind_q)
             return e_call_rt(m, f, "pa_list_index", IR_INT,
                              [recvq, vq, ekq, stq, spq])
         if attr == "count":
@@ -918,16 +938,18 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
             recvc: int = gen_expr(m, f, env, fn0.kids[0])
             vty_c: str = expr_type(m, env, args[0])
             vc: int = gen_expr(m, f, env, args[0])
-            vc = coerce_receiver(m, f, vc, vty_c, seq_et)
-            ekc: int = e_const_int(m, f, seq_cmp_kind(seq_et))
+            kind_c: int = seq_probe_kind(m, seq_et, vty_c)
+            vc = seq_probe_value(m, f, vc, vty_c, seq_et, kind_c)
+            ekc: int = e_const_int(m, f, kind_c)
             return e_call_rt(m, f, "pa_list_count", IR_INT, [recvc, vc, ekc])
         if attr == "remove" and seq_is_list:
             m_arity(attr, args, 1, 1)
             recvrm: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
             vty_rm: str = expr_type(m, env, args[0])
             vrm: int = gen_expr(m, f, env, args[0])
-            vrm = coerce_receiver(m, f, vrm, vty_rm, seq_et)
-            ekrm: int = e_const_int(m, f, seq_cmp_kind(seq_et))
+            kindrm: int = seq_probe_kind(m, seq_et, vty_rm)
+            vrm = seq_probe_value(m, f, vrm, vty_rm, seq_et, kindrm)
+            ekrm: int = e_const_int(m, f, kindrm)
             zrm: int = e_const_int(m, f, 0)
             mxrm: int = e_const_int(m, f, 9223372036854775807)
             idxrm: int = e_call_rt(m, f, "pa_list_index", IR_INT,
@@ -940,7 +962,7 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
             oty_e: str = expr_type(m, env, args[0])
             other_e: int = gen_expr(m, f, env, args[0])
             if ty_is_list_ty(oty_e) == 1 or ty_is_tuple_ty(oty_e) == 1:
-                check_list_bulk_write(m, f, env, fn0.kids[0], rty, oty_e, other_e)
+                other_e = prepare_list_bulk_write(m, f, env, fn0.kids[0], rty, oty_e, other_e)
                 src_elem: str = sk_seq_elem_ty(m.imports, oty_e)
                 if seq_et == "unknown" and src_elem in (IR_FLOAT, IR_BOOL, IR_NONE):
                     append_boxed_scalars(m, f, recve, other_e, src_elem)
@@ -1047,10 +1069,13 @@ def _gen_method_sequence(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
                 e_call_rt_void(m, f, "pa_list_sort_by_inplace",
                                [recvsort, keysv, kdsk, dcsk])
                 return e_const_none(m, f)
-            kds: int = e_const_int(m, f, seq_sort_kind(seq_et))
+            sort_kind: int = seq_sort_kind(seq_et)
+            if revs and m.policy.dynamic_values:
+                sort_kind = -sort_kind - 1
+            kds: int = e_const_int(m, f, sort_kind)
             dcs: int = e_const_str(m, f, intern_str(m, seq_sort_desc(m.imports, seq_et)))
             e_call_rt_void(m, f, "pa_list_sort", [recvsort, kds, dcs])
-            if revs:
+            if revs and not m.policy.dynamic_values:
                 e_call_rt_void(m, f, "pa_list_reverse", [recvsort])
             return e_const_none(m, f)
     return -2
@@ -1102,4 +1127,3 @@ def _gen_method_list_copy(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr:
         rc_temp_push_borrowed(m, f, vcp)
         return vcp
     return -2
-

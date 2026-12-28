@@ -8,8 +8,7 @@
 # MathLog was in the `f1` group (only 1 double), so the second argument got leftover garbage
 # from the previous call. Moved it to the `f2` group and added gen_rt_f4 for isclose's 4-argument form.
 #
-# math.log's second argument uses 0 as a 'natural log' sentinel (CPython's default is e, but
-# log(x)/log(e) has rounding error), so `math.log(x)` output is bit-identical.
+# One argument selects the natural logarithm. An explicit zero base raises ValueError.
 import math
 
 print(math.log(8, 2))

@@ -70,18 +70,22 @@ double pa_math_fabs(double x) { return fabs(x); }
 double pa_math_sin(double x) { return checked_math_result(x, sin(x)); }
 double pa_math_cos(double x) { return checked_math_result(x, cos(x)); }
 double pa_math_tan(double x) { return checked_math_result(x, tan(x)); }
-/* math.log(x, base): base == 0 is sentinel for natural log. */
-double pa_math_log_base(double x, double base) {
-    if (x <= 0) pa_raise_c("ValueError", "math domain error");
-    if (base == 0.0) return log(x);
-    if (base == 1.0) pa_raise_c("ZeroDivisionError", "float division by zero");
-    if (base < 0) pa_raise_c("ValueError", "math domain error");
-    return log(x) / log(base);
-}
-double pa_math_log_OLD(double x) {
+double pa_math_log(double x) {
     if (x <= 0) pa_raise_c("ValueError", "math domain error");
     return log(x);
 }
+
+double pa_math_log_explicit(double x, double base) {
+    if (x <= 0 || base <= 0) pa_raise_c("ValueError", "math domain error");
+    if (base == 1.0) pa_raise_c("ZeroDivisionError", "float division by zero");
+    return log(x) / log(base);
+}
+
+/* Legacy emitters used zero to request the natural logarithm. */
+double pa_math_log_base(double x, double base) {
+    return base == 0.0 ? pa_math_log(x) : pa_math_log_explicit(x, base);
+}
+double pa_math_log_OLD(double x) { return pa_math_log(x); }
 double pa_math_log2(double x) {
     if (x <= 0) pa_raise_c("ValueError", "math domain error");
     return log2(x);

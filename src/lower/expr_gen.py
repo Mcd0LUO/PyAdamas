@@ -1,5 +1,17 @@
 # Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # One normal exit for nested expected-type and synthetic source context.
+    # cur_line is the emitted instruction cursor, not the expression fallback.
+    # A lowering error discards this module; do not install a handler per node.
+    expected: str = m.expect
+    fallback_line: int = m.expr_line
+    value: int = gen_expr_inner(m, f, env, n)
+    m.expect = expected
+    m.expr_line = fallback_line
+    return value
+
+
+def gen_expr_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # Update cur_line when the AST node carries a source line; synthetic nodes
     # with line 0 inherit the enclosing statement line.
     if n.line > 0:
@@ -19,6 +31,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         h: str = n.head
         if h[0:5] == "Name(":
             nm: str = head_args(h)
+            if n.lambda_mode == 2:
+                return emit_lambda_value(m, f, env, nm)
             if nm == "True":
 
                 return e_const_bool(m, f, 1)
@@ -42,7 +56,7 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return e_func_addr(m, f, f.self_idx, f.self_fty)
             capv: int = capture_read(m, f, nm)
             if capv >= 0:
-                return capv
+                return optional_read(m, f, env, nm, capv, fn_vty(f, capv))
             s: int = fn_slot_find(f, nm)
             if s >= 0:
                 st_ld: str = f.slot_ty[s]
@@ -56,7 +70,7 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     # *args load.slot has expression type tuple[T, ...] while the slot
                     # itself stores list[T].
                     return local_read(m, f, s, "tuple[" + st_ld[5:len(st_ld) - 1] + ", ...]")
-                return local_read(m, f, s, st_ld)
+                return optional_read(m, f, env, nm, local_read(m, f, s, st_ld), st_ld)
             cai2: int = cb_attr_find(m, nm)
             if cai2 >= 0:
                 return e_load_global(m, f, m.cb_attr_gis[cai2], m.cb_attr_tys[cai2])
@@ -79,7 +93,7 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return nv0
             gi: int = gfind(m, nm)
             if gi >= 0:
-                return e_load_global(m, f, gi, m.globals_t[gi])
+                return optional_read(m, f, env, nm, e_load_global(m, f, gi, m.globals_t[gi]), m.globals_t[gi])
             if cabi_is_alias(m, nm):
                 unsup("cimport alias as value " + nm)
             return gen_unresolved_name(m, f, nm)
@@ -92,6 +106,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if inner == "None":
                 return e_const_none(m, f)
             if node_has_label(n, "float"):
+                if n.ftext == "":
+                    unsup("float literal missing exact payload")
                 return e_const_float(m, f, float(n.ftext))
             if len(inner) > 0 and (inner[0] == chr(34) or inner[0] == chr(39)):
                 txt: str = decode_str_inner(inner[1:len(inner) - 1])
@@ -104,8 +120,10 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return e_const_big(m, f, big_norm_dec(inner[4:len(inner)]))
             if len(inner) > 3 and inner.endswith("u64"):
                 return e_const_int_ty(m, f, parse_u64_text(inner[0:len(inner) - 3]), "u64")
-            if len(inner) > 1 and inner[len(inner) - 1] == "j":
-                imag: int = e_const_float(m, f, float(inner[0:len(inner) - 1]))
+            if node_has_label(n, "complex"):
+                if n.ftext == "":
+                    unsup("complex literal missing exact payload")
+                imag: int = e_const_float(m, f, float(n.ftext))
                 zv: int = e_call_rt(m, f, "pa_complex_new", "complex",
                                     [e_const_float(m, f, 0.0), imag])
                 rc_temp_push(m, f, zv)
@@ -201,6 +219,9 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 base_d: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
                 itd: str = expr_type(m, env, n.kids[1])
                 idx_d: int = gen_expr(m, f, env, n.kids[1])
+                if numeric_key_probe(m, ktyd, itd):
+                    idx_d = coerce(m, f, idx_d, itd, "unknown")
+                    return e_call_rt(m, f, "pa_dict_get_numeric", m.semantic.types.dict_value(bt), [base_d, idx_d])
                 idx_d = coerce_receiver(m, f, idx_d, itd, ktyd)
                 return e_call_rt(m, f, "pa_dict_get", m.semantic.types.dict_value(bt), [base_d, idx_d])
             if bt == "unknown":
@@ -211,6 +232,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 oix: int = gen_expr(m, f, env, n.kids[1])
                 if oit == IR_INT or oit == IR_BOOL or is_fixed_wide_ty(oit):
                     oix = coerce(m, f, oix, oit, IR_INT)
+                elif m.policy.numeric_protocol and oit == IR_FLOAT:
+                    oix = coerce(m, f, oix, oit, "unknown")
                 ov: int = e_call_rt(m, f, "pa_any_index", "unknown", [ob, oix])
                 rc_temp_push_unknown(m, f, ov)
                 return ov
@@ -272,11 +295,11 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             if mv.kind == 1:
                 if mod_const_row(m.options, mv.mod, mv.member) == "":
                     unsup("import " + mv.mod + " member " +
-                          mv.member + " must be called (函数值未建模)")
+                          mv.member + " must be called (function value not modeled)")
                 return mod_const_emit(m, f, mv.mod, mv.member)
             if mv.kind == 2:
                 unsup("import " + mv.mod + " member " + mv.member +
-                      " (模块成员表未建模)")
+                      " (module member table not modeled)")
             pv3: PyMemberRef = pymod_attr_resolve(m.imports, n)
             if pv3.kind == 1:
                 # Module function used as a value: load its extern global func(...) slot.
@@ -285,7 +308,7 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return pymod_gen_const(m, f, n.kids[0], pv3.mod, pv3.member)
             if pv3.kind == 3:
                 unsup("import " + pv3.mod + " member " + pv3.member +
-                      " (模块成员表未建模)")
+                      " (module member table not modeled)")
             if pv3.kind == 4:
                 ci3m: int = pymodcls_of_attr(m.imports, pv3.mod, pv3.member)
                 return pymodcls_class_object(m, f, ci3m)
@@ -554,6 +577,8 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return builder_def(m, f, typ, rec_unary("un.pos", vp))
             if op == "-":
                 ot0: str = expr_type(m, env, n.kids[0])
+                if ot0 == "u64" and round_signed_input(n, ot0):
+                    return e_const_int(m, f, INT64_MIN_V)
                 if natcls_td_ty(ot0) == 1:
                     vt0: int = gen_expr(m, f, env, n.kids[0])
                     rt0: int = e_call_rt(m, f, "pa_timedelta_neg", "timedelta", [vt0])
@@ -612,7 +637,7 @@ def gen_expr(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                     return e_un_not(m, f, truth_val(m, f, env, v3, ot3))
                 if cls_find(m.imports, ot3) >= 0:
                     return e_un_not(m, f, class_bool_value(m, f, v3, ot3))
-                if (ot3 != IR_INT and ot3 != IR_BOOL and ot3 != IR_STR and
+                if (ot3 != IR_INT and ot3 != IR_BOOL and ot3 != IR_FLOAT and ot3 != IR_STR and
                         ot3 != "bytes" and ty_is_list_ty(ot3) == 0 and
                         not ty_is_dict_ty(ot3) and not ty_is_set_ty(ot3) and
                         ty_is_tuple_ty(ot3) == 0):

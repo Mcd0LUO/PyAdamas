@@ -1,4 +1,4 @@
-#include "rt_internal.h"
+#include "rt_api_memory.h"
 
 
 /* Closure payload = [code, n_caps, cell0, cell1, ...].

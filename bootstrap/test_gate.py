@@ -200,10 +200,16 @@ class GateTests(unittest.TestCase):
         self.assertIn("--standalone", self.plan("--merge", "--integrated-as")["l5"].command)
         self.assertIn("units", self.plan("--fixedpoint", "--units"))
 
-    def test_single_is_not_a_proof(self):
+    @staticmethod
+    def unit_stage(parent, binary):
         import units
+        return dict(parent_sha256=parent, sha256=binary, units=[
+            dict(unit=i, layout="a" * 64, raw_sha256="b" * 64, adapted_sha256="c" * 64,
+                 sha256=f"{i:064x}") for i in range(units.UNIT_COUNT)])
+
+    def test_single_is_not_a_proof(self):
         lane = self.plan("--merge")["selfbuild"]
-        stage = dict(parent_sha256="c", sha256="s", units=[dict(unit=i) for i in range(units.UNIT_COUNT)])
+        stage = self.unit_stage("c", "d" * 64)
         doc = dict(kind="single-selfbuild", stage0_sha256="c", rt_o_sha256="r",
                    verdict={"result":"selfbuilt"}, smoke_matches_cpython=True, stages=[stage],
                    cache=dict(enabled=0,hit=0))
@@ -215,6 +221,49 @@ class GateTests(unittest.TestCase):
                 gate.check_report(lane, {**doc, **change}, "c", "r", "merge")
         with self.assertRaises(ValueError):
             gate.check_report(self.plan("--full")["units"], doc, "c", "r", "full")
+
+    def test_partitioned_fixedpoint_requires_three_complete_generations(self):
+        lane = self.plan("--release")["units"]
+        first, fixed = "1" * 64, "2" * 64
+        stages = [self.unit_stage("c", first), self.unit_stage(first, fixed), self.unit_stage(fixed, fixed)]
+        rows = [dict(name=p.stem, result="equal", asm_equal=True, out_equal=True, rc_equal=True)
+                for p in proof.examples(True)]
+        doc = dict(kind="partitioned-fixedpoint", stage0_sha256="c", rt_o_sha256="r", stages=stages,
+                   verdict=dict(result="verified"), fixedpoint=dict(p1_p2_equal=True, binaries_equal=True),
+                   standalone=dict(verified=1), cache=dict(enabled=0, hit=0), tables=dict(equiv=rows),
+                   equiv=dict(total=len(rows), compared=len(rows), rejected=0, diff=0, skip=0))
+        def check(**changes):
+            gate.check_report(lane, {**doc, **changes}, "c", "r", "full")
+
+        check()
+        for broken in ([], stages[:1], stages[::-1], stages + stages[:1],
+                       [stages[0], dict(stages[1], parent_sha256=fixed), stages[2]],
+                       [*stages[:2], dict(stages[2], sha256=first)]):
+            with self.assertRaises(ValueError):
+                check(stages=broken)
+        for stage in stages:
+            records = stage["units"]
+            with self.assertRaises(ValueError), patch.dict(stage, units=records[:-1]):
+                check()
+            for key in ("unit", "layout", "raw_sha256", "adapted_sha256", "sha256"):
+                with self.assertRaises(ValueError), patch.dict(records[0], {key: None}):
+                    check()
+        for key in ("layout", "raw_sha256", "adapted_sha256", "sha256"):
+            with self.assertRaises(ValueError), patch.dict(stages[2]["units"][0], {key: first}):
+                check()
+        for key in ("asm_equal", "out_equal", "rc_equal"):
+            with self.assertRaises(ValueError), patch.dict(rows[0], {key: 1}):
+                check()
+        with self.assertRaises(ValueError):
+            check(tables=dict(equiv=[dict(name=r["name"], result="equal") for r in rows]))
+        required = {p.stem for p in proof.examples(False)}
+        optional = next(r for r in rows if r["name"] not in required)
+        with patch.dict(optional, name=optional["name"], result="verified_rejection", clear=True):
+            counts = dict(doc["equiv"], compared=len(rows)-1, rejected=1)
+            with self.assertRaises(ValueError):
+                check(equiv=counts)
+            optional["detail"] = "pa_compiler: unsupported: example"
+            check(equiv=counts)
 
     def test_merge_budget_and_hints(self):
         args = gate.options(["--merge", "--jobs", "48", "--history-dir", "prior"])
@@ -267,6 +316,32 @@ class GateTests(unittest.TestCase):
             self.assertEqual(sorted(t.name for t,rc in completed), sorted(t.name for t in plan))
             self.assertEqual([t.name for t,rc in completed if rc], ["l5"])
 
+    def test_compile_suite_uses_only_stranded_capacity(self):
+        suite = self.plan("--merge", "--jobs", "14")["compile_suite"]
+        self.assertEqual((suite.min_jobs, suite.jobs), (4, 7))
+        # Replay the 14-slot tail: ten slots occupied, four free, then two
+        # more released. A full seven-worker pool would still be waiting.
+        for free, expected in ((3, 7), (4, 4), (6, 6), (7, 7)):
+            started = threading.Event()
+            slots = threading.Semaphore(0)
+            def invoke(task):
+                if task.name == "long" and free >= 4:
+                    self.assertTrue(started.wait(3))
+                if task.name == "compile_suite":
+                    started.set()
+                    self.assertEqual(task.jobs, expected)
+                    self.assertEqual(task.command[task.command.index("--jobs") + 1], str(expected))
+                    self.assertEqual(task.command.count("--opt"), 2)
+                if not task.jobs:
+                    self.assertTrue(slots.acquire(timeout=3))
+                    slots.release()
+            lanes = [gate.Lane("long", 14-free, ()), suite, gate.Lane("O2", 0, ()), gate.Lane("O0", 0, ())]
+            completed = list(gate.schedule(lanes, 14, invoke, slots))
+            self.assertCountEqual([t.name for t, _ in completed], [t.name for t in lanes])
+            self.assertTrue(all(slots.acquire(blocking=False) for _ in range(14)))
+            self.assertFalse(slots.acquire(blocking=False))
+            self.assertEqual(suite.jobs, 7)
+
     def test_fair_slots_round_robin(self):
         # One shared slot: rotating leadership lets both O lanes advance
         # instead of one lane immediately reacquiring every released slot.
@@ -316,6 +391,24 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gate.check_report(lane, {**doc, **change}, "c", "r", "merge")
 
+    @staticmethod
+    def corpus_row(name, opt=2):
+        row = dict(file=name, opt=opt, flags=[],
+                   native=dict(state="ok", rc=0, detail=""),
+                   standalone=dict(state="ok", rc=0, detail=""))
+        if opt == 2 and name == "loop_jump_threading.py":
+            row["pipe"] = dict(state="ok", rc=0, detail="")
+        return row
+
+    def corpus_doc(self, lane, names):
+        opt = int(lane.name[1])
+        rows = [self.corpus_row(name, opt) for name in names]
+        doc = dict(seed_sha256="c", rt_sha256="r", opt=opt, failures=0, cases=rows)
+        if "--resident" in lane.command:
+            wanted = 2 * len(rows)
+            doc["resident"] = dict(starts=int(bool(wanted)), requests=wanted, fallbacks=0)
+        return doc
+
     def test_resident_bundle_report_validation(self):
         lane = gate.Lane("O2", 0, ("py", "tools/selfhost_standalone.py", "--resident"))
         ok = dict(state="ok", rc=0, detail="")
@@ -327,20 +420,156 @@ class GateTests(unittest.TestCase):
         ]
         base = dict(seed_sha256="c", rt_sha256="r", opt=2, failures=0, cases=cases,
                     resident=dict(starts=2, requests=4, fallbacks=0))
-        # Use mode="quick" to isolate resident evidence validation from full corpus list.
-        gate.check_report(lane, base, "c", "r", "quick")
+        # Synthetic rows have no real corpus files; pin the request-derived rows.
+        def check(doc):
+            chosen = [Path(row["file"]) for row in doc["cases"]]
+            with patch.object(gate.standalone, "select_cases", return_value=chosen):
+                gate.check_report(lane, doc, "c", "r", "quick")
+
+        check(base)
         for bad_res in (dict(starts=2, requests=3, fallbacks=0),
+                        dict(starts=-1, requests=4, fallbacks=0),
+                        dict(starts=2, requests=5, fallbacks="0"),
                         dict(starts=2, requests=5, fallbacks=0),
                         dict(starts=0, requests=4, fallbacks=0)):
             with self.assertRaises(ValueError):
-                gate.check_report(lane, {**base, "resident": bad_res}, "c", "r", "quick")
+                check({**base, "resident": bad_res})
         # Fallback bundles may legitimately emit extra resident requests.
-        gate.check_report(lane, {**base, "resident": dict(starts=2, requests=6, fallbacks=1)}, "c", "r", "quick")
+        check({**base, "resident": dict(starts=2, requests=6, fallbacks=1)})
         # Without bundles, every unflagged case needs 2 requests.
         plain = [dict(file="c.py", opt=2, flags=[], native=ok, standalone=ok)]
-        gate.check_report(lane, {**base, "cases": plain, "resident": dict(starts=1, requests=2)}, "c", "r", "quick")
+        check({**base, "cases": plain, "resident": dict(starts=1, requests=2)})
         with self.assertRaises(ValueError):
-            gate.check_report(lane, {**base, "cases": plain, "resident": dict(starts=1, requests=1)}, "c", "r", "quick")
+            check({**base, "cases": plain, "resident": dict(starts=1, requests=1)})
+
+    def test_corpus_reports_match_requested_cases_in_every_tier(self):
+        st = gate.standalone
+        tiers = (
+            ("--micro", "micro", lambda: st.select_cases(subset="micro")),
+            ("--smoke", "smoke", lambda: st.select_cases(subset="smoke")),
+            ("--quick", "quick", lambda: st.select_cases(False)),
+            ("--merge", "merge", lambda: st.select_cases(False)),
+            ("--light", "light", lambda: st.select_cases(True)),
+            ("--release", "full", lambda: st.select_cases(True)),
+        )
+        for tier, mode, select in tiers:
+            with self.subTest(tier=tier):
+                tasks = {t.name: t for t in gate.tasks(gate.options([tier, "--no-build"]), Path("b"))}
+                names = [p.name for p in select()]
+                for opt in (0, 2):
+                    lane = tasks[f"O{opt}"]
+                    self.assertEqual(gate.expected_cases(lane, mode), names)
+                    doc = self.corpus_doc(lane, names)
+                    gate.check_report(lane, doc, "c", "r", mode)
+
+    def test_corpus_expectations_frozen_before_execution(self):
+        lane = self.plan("--micro")["O2"]
+        names = gate.expected_cases(lane, "micro")
+        doc = self.corpus_doc(lane, names)
+        with patch.object(gate.standalone, "select_cases", return_value=[]):
+            gate.check_report(lane, doc, "c", "r", "micro", expected_files=names)
+            doc["cases"].clear()
+            with self.assertRaises(ValueError):
+                gate.check_report(lane, doc, "c", "r", "micro", expected_files=names)
+            with self.assertRaises(ValueError):
+                gate.check_report(lane, doc, "c", "r", "micro")
+
+    def test_corpus_report_counterexamples(self):
+        for tier, mode in (("--micro", "micro"), ("--smoke", "smoke"),
+                           ("--quick", "quick"), ("--merge", "merge")):
+            tasks = {t.name: t for t in gate.tasks(gate.options([tier, "--no-build"]), Path("b"))}
+            lane = tasks["O2"]
+            names = gate.expected_cases(lane, mode)
+            gate.check_report(lane, self.corpus_doc(lane, names), "c", "r", mode)
+
+            def mutate(change):
+                doc = self.corpus_doc(lane, names)
+                change(doc)
+                return doc
+
+            bad = [
+                ("non-object report", []),
+                ("empty report", {}),
+                ("empty cases", mutate(lambda d: d.__setitem__("cases", []))),
+                ("missing row", mutate(lambda d: d["cases"].pop())),
+                ("duplicate row", mutate(lambda d: d["cases"].__setitem__(-1, dict(d["cases"][0])))),
+                ("reordered rows", mutate(lambda d: d["cases"].__setitem__(
+                    slice(0, 2), [d["cases"][1], d["cases"][0]]))),
+                ("wrong row opt", mutate(lambda d: d["cases"][0].__setitem__("opt", 0))),
+                ("native mismatch", mutate(lambda d: d["cases"][0]["native"].__setitem__("state", "mismatch"))),
+                ("native rc", mutate(lambda d: d["cases"][0]["native"].__setitem__("rc", 1))),
+                ("missing standalone", mutate(lambda d: d["cases"][0].pop("standalone"))),
+                ("standalone state", mutate(lambda d: d["cases"][0]["standalone"].__setitem__("state", "runtime_error"))),
+                ("non-object row", mutate(lambda d: d["cases"].__setitem__(0, "scalar"))),
+                ("row without file", mutate(lambda d: d["cases"][0].pop("file"))),
+                ("cases not list", mutate(lambda d: d.__setitem__("cases", None))),
+                ("wrong report opt", mutate(lambda d: d.__setitem__("opt", 0))),
+                ("bad failures", mutate(lambda d: d.__setitem__("failures", 1))),
+                ("missing hash", mutate(lambda d: d.pop("rt_sha256"))),
+            ]
+            for label, bad_doc in bad:
+                with self.subTest(tier=tier, label=label):
+                    with self.assertRaises(ValueError):
+                        gate.check_report(lane, bad_doc, "c", "r", mode)
+            o0 = tasks["O0"]
+            o0_doc = self.corpus_doc(o0, names)
+            o0_doc["cases"][0]["opt"] = False
+            with self.assertRaises(ValueError):
+                gate.check_report(o0, o0_doc, "c", "r", mode)
+
+    def test_o2_pipe_channel_for_loop_jump_threading(self):
+        tasks = {t.name: t for t in gate.tasks(gate.options(["--smoke", "--no-build"]), Path("b"))}
+        for opt in (0, 2):
+            lane = tasks[f"O{opt}"]
+            names = gate.expected_cases(lane, "smoke")
+            self.assertIn("loop_jump_threading.py", names)
+            doc = self.corpus_doc(lane, names)
+            row = next(r for r in doc["cases"] if r["file"] == "loop_jump_threading.py")
+            if opt == 2:
+                self.assertIn("pipe", row)
+                gate.check_report(lane, doc, "c", "r", "smoke")
+                missing = self.corpus_doc(lane, names)
+                next(r for r in missing["cases"] if r["file"] == "loop_jump_threading.py").pop("pipe")
+                with self.assertRaises(ValueError):
+                    gate.check_report(lane, missing, "c", "r", "smoke")
+                failed = self.corpus_doc(lane, names)
+                next(r for r in failed["cases"] if r["file"] == "loop_jump_threading.py")["pipe"]["state"] = "mismatch"
+                with self.assertRaises(ValueError):
+                    gate.check_report(lane, failed, "c", "r", "smoke")
+            else:
+                self.assertNotIn("pipe", row)
+                gate.check_report(lane, doc, "c", "r", "smoke")
+
+    def test_case_report_deduplicates_in_first_occurrence_order(self):
+        args = gate.options(["--case", "scalar_ops_strings.py", "--case", "opt_semantics_uninit_local.py",
+                             "--case", "scalar_ops_strings.py", "--no-build"])
+        self.assertEqual(args.mode, "case")
+        tasks = {t.name: t for t in gate.tasks(args, Path("b"))}
+        lane = tasks["O2"]
+        expected = ["scalar_ops_strings.py", "opt_semantics_uninit_local.py"]
+        self.assertEqual(gate.expected_cases(lane, "case"), expected)
+        gate.check_report(lane, self.corpus_doc(lane, expected), "c", "r", "case")
+        for bad_names in ([], ["scalar_ops_strings.py"],
+                          ["opt_semantics_uninit_local.py", "scalar_ops_strings.py"],
+                          ["scalar_ops_strings.py", "scalar_ops_strings.py"]):
+            with self.subTest(names=bad_names):
+                with self.assertRaises(ValueError):
+                    gate.check_report(lane, self.corpus_doc(lane, bad_names), "c", "r", "case")
+
+    def test_job_budget_does_not_change_mandatory_lanes(self):
+        for tier in ("--merge", "--release"):
+            def planned(jobs):
+                return {t.name for t in gate.tasks(
+                    gate.options([tier, "--no-build", "--jobs", str(jobs)]), Path("b"))}
+            baseline = planned(14)
+            self.assertIn("test_codegen", baseline)
+            for jobs in (1, 2, 3, 4, 12, 48):
+                with self.subTest(tier=tier, jobs=jobs):
+                    self.assertEqual(planned(jobs), baseline)
+        for jobs in (3, 4):
+            names = {t.name for t in gate.tasks(
+                gate.options(["--merge", "--jobs", str(jobs)]), Path("b"))}
+            self.assertIn("test_codegen", names)
 
     def test_no_cache_or_missing_comparison(self):
         lane = gate.Lane("l5", 1, ())

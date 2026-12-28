@@ -279,6 +279,8 @@ def emit_dyn_list_param_guards(m: IrMod, f: IrFn, pt: list[str], defs: list[int]
         if explicit == 1 and bare == 0:
             if ty_is_list_ty(pt[i]) == 1 and pt[i] != "list" and dyn_target_needs_desc(m, inner):
                 desc = dyn_desc_of(m, pt[i])
+            elif pt[i].startswith("set[") and numeric_optional(m, m.semantic.types.set_element(pt[i])):
+                desc = dyn_desc_of(m, pt[i])
             elif ty_is_dict_ty(pt[i]) and pt[i] != "dict":
                 dp0: list[str] = ty_split_top(pt[i][5:len(pt[i]) - 1])
                 if len(dp0) >= 2 and (dyn_target_needs_desc(m, dp0[0]) or dyn_target_needs_desc(m, dp0[1])):
@@ -434,6 +436,10 @@ def chain_has_x(c: str) -> bool:
 
 
 def container_eq_chain(scope_ctx: PyImportContext, lt: str, rt: str) -> str:
+    # Bytes use the same length + data comparison as strings, but only
+    # within their own domain. A raw word comparison would test identity.
+    if lt == "list[bytes]" and rt == lt:
+        return "s"
     # Merge container element chains: degrade to 'x' if one side is all 'x';
     # return "" on true conflict (caller falls back to generic Cmp).
     lc: str = elem_chain(scope_ctx, lt)
@@ -618,6 +624,22 @@ def gen_dunder_cmp(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
     return gen_dunder_cmp_side(m, f, env, n, rt, lt, rev, 1)
 
 
+def mixed_element_chain(m: IrMod, left: str, right: str) -> str:
+    if mixed_int_float(m, left, right) and left != "u64" and right != "u64":
+        return "F" if left == IR_FLOAT else "I"
+    return ""
+
+
+def set_compare_operands(m: IrMod, f: IrFn, a: int, b: int, lt: str, rt: str) -> tuple[int, int]:
+    # Never promote an integer set to float just to decide a relation.
+    left: str = m.semantic.types.set_element(lt)
+    right: str = m.semantic.types.set_element(rt)
+    if numeric_key_probe(m, left, right) or numeric_key_probe(m, right, left):
+        return (a, b)
+    joined: str = set_pair_type(m.imports, lt, rt)
+    return (set_storage_arg(m, f, a, lt, joined), set_storage_arg(m, f, b, rt, joined))
+
+
 def gen_container_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
                       ne: int) -> int:
     # Container ==/!= (-1 = inapplicable, caller falls through).
@@ -633,6 +655,9 @@ def gen_container_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
                 return e_un_not(m, f, c0)
             return c0
         ch: str = container_eq_chain(m.imports, lt, rt)
+        if ch == "" and m.policy.numeric_protocol:
+            ch = mixed_element_chain(m, sk_seq_elem_ty(m.imports, lt),
+                                     sk_seq_elem_ty(m.imports, rt))
         if ch == "":
             return -1
         cs: int = e_const_str(m, f, intern_str(m, ch))
@@ -642,6 +667,9 @@ def gen_container_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
         return rv
     if ty_is_dict_ty(lt) and ty_is_dict_ty(rt):
         ch2: str = container_eq_chain(m.imports, lt, rt)
+        if ch2 == "" and m.policy.numeric_protocol:
+            ch2 = mixed_element_chain(m, m.semantic.types.dict_value(lt),
+                                      m.semantic.types.dict_value(rt))
         if ch2 == "":
             return -1
         cs2: int = e_const_str(m, f, intern_str(m, ch2))
@@ -650,9 +678,7 @@ def gen_container_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
             return e_un_not(m, f, rv2)
         return rv2
     if ty_is_set_ty(lt) and ty_is_set_ty(rt):
-        joined: str = set_pair_type(m.imports, lt, rt)
-        va = set_storage_arg(m, f, va, lt, joined)
-        vb = set_storage_arg(m, f, vb, rt, joined)
+        va, vb = set_compare_operands(m, f, va, vb, lt, rt)
         rv3: int = e_call_rt(m, f, "pa_set_eq", IR_BOOL, [va, vb])
         if ne == 1:
             return e_un_not(m, f, rv3)
@@ -729,6 +755,10 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
     # unknown -> numeric -> generic Cmp.
     lt: str = expr_type(m, env, n.kids[0])
     rt: str = expr_type(m, env, n.kids[1])
+    if m.policy.dynamic_values and boxed_optional(lt):
+        lt = "unknown"
+    if m.policy.dynamic_values and boxed_optional(rt):
+        rt = "unknown"
     ne: int = 0
     if kind == "ne":
         ne = 1
@@ -778,6 +808,8 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
         if other != IR_NONE and ty_opt_inner(other) == "" and \
                 (is_num_ty(other) == 1 or other == IR_FLOAT):
             return e_const_bool(m, f, ne)
+    if mixed_int_float(m, lt, rt):
+        return integer_float_compare(m, f, kind, va, vb, lt, rt)
     if is_num_ty(lt) == 1 and is_num_ty(rt) == 1:
         cty: str = IR_INT
         if is_fp_ty_l(lt) or is_fp_ty_l(rt):

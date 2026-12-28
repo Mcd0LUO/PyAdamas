@@ -291,6 +291,39 @@ def e_mov(m: IrMod, f: IrFn, a: int, ty: str) -> int:
     return builder_def(m, f, ty, rec_unary("mov", a))
 
 
+def numeric_optional(m: IrMod, ty: str) -> bool:
+    return m.policy.dynamic_values and (ty == "int | None" or boxed_optional(ty))
+
+
+def box_optional(m: IrMod, f: IrFn, v: int, src: str, dst: str) -> int:
+    # None and bool are immortal. A float box owns one reference, including
+    # cache hits; keep it rooted until the consuming store or return.
+    if src == IR_NONE:
+        return e_call_rt(m, f, "pa_dyn_none", dst, [])
+    inner: str = ty_opt_inner(dst)
+    if src == "unknown" or numeric_optional(m, src):
+        box: int = e_call_rt(m, f, "pa_dyn_box_optional", dst,
+                             [v, e_const_int(m, f, 1 if inner == IR_BOOL else 0)])
+    elif inner == IR_BOOL:
+        return e_call_rt(m, f, "pa_dyn_bool", dst, [coerce(m, f, v, src, IR_BOOL)])
+    else:
+        box = e_call_rt(m, f, "pa_any_from_f64", dst, [coerce(m, f, v, src, IR_FLOAT)])
+    if inner == IR_FLOAT:
+        rc_temp_push(m, f, box)
+    return box
+
+
+def optional_read(m: IrMod, f: IrFn, env: Env, nm: str, v: int, ty: str) -> int:
+    # Narrowing changes expression facts, never the physical slot layout.
+    if m.policy.dynamic_values and boxed_optional(ty):
+        vi: int = env.find(nm)
+        if vi >= 0 and env.tys[vi] == ty_opt_inner(ty):
+            return coerce(m, f, v, ty, env.tys[vi])
+        if vi >= 0 and env.tys[vi] == IR_NONE:
+            return e_const_none(m, f)
+    return v
+
+
 def cmp_as_bits(m: IrMod, f: IrFn, v: int, ty: str) -> int:
     # Identity compares raw bits: mov heap/unknown/float to int to avoid value comparison.
     if (ty != "" and ty != "unknown" and ty != IR_FLOAT and
@@ -308,6 +341,10 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
     is_not: int = 0
     if op == "is not":
         is_not = 1
+    if m.policy.dynamic_values and boxed_optional(lt):
+        lt = "unknown"
+    if m.policy.dynamic_values and boxed_optional(rt):
+        rt = "unknown"
     if m.policy.dynamic_values and ((is_dyn_ty(lt) and rt == IR_NONE) or (is_dyn_ty(rt) and lt == IR_NONE)):
         val: int = a0 if is_dyn_ty(lt) else b0
         none: int = e_call_rt(m, f, "pa_any_is_none", IR_BOOL, [val])
@@ -369,6 +406,16 @@ def e_jump(m: IrMod, f: IrFn, b: int) -> None:
     r.op = "jump"
     r.operands.target = b
     builder_emit(m, f, r)
+
+
+def implicit_return(m: IrMod, f: IrFn) -> None:
+    # A fall-through has no AST value to pass through the ordinary coercion.
+    if numeric_optional(m, f.ret):
+        e_return(m, f, e_call_rt(m, f, "pa_dyn_none", f.ret, []))
+    elif is_dyn_ty(f.ret) or ty_union_domain(f.ret) == 1:
+        e_return(m, f, e_call_rt(m, f, "pa_dyn_none", "unknown", []))
+    else:
+        e_return(m, f, -1)
 
 
 def e_return(m: IrMod, f: IrFn, v: int) -> None:
@@ -535,6 +582,12 @@ def release_globals(m: IrMod, f: IrFn) -> None:
         ty: str = m.globals_t[gi]
         # Skip exit release for cross-module extern globals and ctor extern globals.
         if extern_global_name(m.globals_n[gi]) == 1:
+            gi += 1
+            continue
+        # Scalar profile omits proven-unused metadata initialization/release.
+        nm_meta: str = m.globals_n[gi]
+        if m.policy.scalar_profile and (nm_meta == "__name__" or nm_meta == "__file__" or
+                nm_meta == "__package__" or nm_meta == "__spec__"):
             gi += 1
             continue
         # Unknown globals (including module-level except-as bindings) use registry release.

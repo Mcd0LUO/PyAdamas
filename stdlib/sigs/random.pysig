@@ -1,15 +1,6 @@
 # stdlib/sigs/random.pysig -- declarative signatures for the random module.
 #
-# Declares module-level functions only. The Random class and its r.* methods (the
-# pa_random_* family) have no class declaration syntax and stay on the compiler
-# side; argument wiring for choice/sample/choices is done by the lowering pass and
-# is unaffected by these signatures.
-#
-# Two capabilities that previously could not be declared now have a channel:
-#   * the return type of choice/sample/choices follows the argument ->
-#     @ret_specialized (ret_known=false);
-#   * the INT64_MIN sentinel default of seed -> unary minus plus a u64 literal
-#     folded into INT64_MIN.
+# Omitted seeds select automatic seeding; every signed integer is a real seed.
 """random native signatures (17 module-level functions)."""
 
 # Global PRNG functions go through the pa_random_g* entries (the decorator
@@ -37,9 +28,8 @@ def sample(seq: object, k: int) -> object: pass
 @ret_specialized
 def choices(seq: object, k: int) -> object: pass
 
-# seed's default is the INT64_MIN sentinel (-2^63).
-@native("pa_random_gseed")
-def seed(a: int = -9223372036854775808) -> None: pass
+@native("pa_random_gseed_i64")
+def seed(a: int = ...) -> None: pass
 
 # The rest use the conventional symbol pa_random_<name>.
 def randrange(*args: int) -> int: pass
@@ -70,14 +60,14 @@ def triangular(low: float, high: float = 0.0, mode: float = 0.0) -> float: pass
 # pa_random_* rather than the module-level pa_random_g*); @ret_specialized means
 # the return type is specialized at the call site.
 class Random:
-    @native("pa_random_new")
-    def __init__(self, a: int = -9223372036854775808) -> None: pass
+    @native("pa_random_new_i64")
+    def __init__(self, a: int = ...) -> None: pass
 
     @native("pa_random_next")
     def random(self) -> float: pass
 
-    @native("pa_random_seed")
-    def seed(self, a: int = -9223372036854775808) -> None: pass
+    @native("pa_random_seed_i64")
+    def seed(self, a: int = ...) -> None: pass
 
     @native("pa_random_randint")
     def randint(self, a: int, b: int) -> int: pass

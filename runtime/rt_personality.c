@@ -496,7 +496,7 @@ pa_personality(int version, _Unwind_Action actions,
 #ifdef PA_PERSONALITY_TRACE
         ++pa_dbg_errors;
         if (pa_dbg_verbose)
-            fprintf(stderr, "[pa_personality] actions=%#x ip=%#lx LSDA 解码失败 err=%d\n",
+            fprintf(stderr, "[pa_personality] actions=%#x ip=%#lx LSDA decode failed err=%d\n",
                     (unsigned)actions, (unsigned long)ip, err);
 #endif
         return _URC_FATAL_PHASE1_ERROR;
@@ -508,7 +508,7 @@ pa_personality(int version, _Unwind_Action actions,
 #ifdef PA_PERSONALITY_TRACE
         ++pa_dbg_errors;
         if (pa_dbg_verbose)
-            fprintf(stderr, "[pa_personality] actions=%#x ip=%#lx call-site 表解码失败 err=%d\n",
+            fprintf(stderr, "[pa_personality] actions=%#x ip=%#lx call-site table decode failed err=%d\n",
                     (unsigned)actions, (unsigned long)ip, err);
 #endif
         return _URC_FATAL_PHASE1_ERROR;
@@ -529,7 +529,7 @@ pa_personality(int version, _Unwind_Action actions,
 #ifdef PA_PERSONALITY_TRACE
         ++pa_dbg_errors;
         if (pa_dbg_verbose)
-            fprintf(stderr, "[pa_personality] actions=%#x ip=%#lx action 表解码失败 err=%d\n",
+            fprintf(stderr, "[pa_personality] actions=%#x ip=%#lx action table decode failed err=%d\n",
                     (unsigned)actions, (unsigned long)ip, err);
 #endif
         return _URC_FATAL_PHASE1_ERROR;

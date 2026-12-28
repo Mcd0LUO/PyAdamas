@@ -140,35 +140,105 @@ elseif(_pa_rt_pool GREATER 16)
   set(_pa_rt_pool 16)
 endif()
 set_property(GLOBAL APPEND PROPERTY JOB_POOLS pyadamas_runtime=${_pa_rt_pool})
-set(PYADAMAS_RT_PARTS core rc gc closure tempstack exc eh gen async task fd agen str list dict slice class math complex buffer format file random os subprocess time stdlib json re functools datetime deque hash debug personality diag cffi vthread any lang big del templ net dyn)
+set(PYADAMAS_RT_PARTS core core_gc_stats core_print core_str core_unknown core_weakref rc gc closure tempstack exc eh gen async async_await async_timer task fd agen str str_bytes str_codec str_methods str_numconv str_repr list list_text list_iter list_reduce list_compare sort dict dict_set dict_str slice class class_container class_guard math complex buffer format file random os os_path os_system subprocess subprocess_posix subprocess_win time stdlib json json_parser json_writer re re_match functools datetime path deque hash debug personality diag cffi vthread vthread_switch any any_types lang big del templ net net_win dyn dyn_bound)
 set(PYADAMAS_RT_LAUNCHER "")
+set(PYADAMAS_RUNTIME_WARNINGS -Wall -Wextra ${PYADAMAS_RT_WERROR})
 if(CMAKE_C_COMPILER_LAUNCHER)
   set(PYADAMAS_RT_LAUNCHER ${CMAKE_C_COMPILER_LAUNCHER})
 endif()
-if(NOT WIN32)
-set(PYADAMAS_RT_TLS "-ftls-model=local-exec")
-set(PYADAMAS_RT_OBJS "")
-foreach(part ${PYADAMAS_RT_PARTS})
-  set(rt_obj "${CMAKE_BINARY_DIR}/rt_${part}.o")
-  set(rt_fp "")
-  set(rt_fortify "")
-  if(part STREQUAL "exc")
-    set(rt_fortify "-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=0")
+# Use compiler-reported dependencies: the private RC/GC headers are not
+# included by every runtime unit.
+function(pa_runtime_object compiler src obj)
+  get_filename_component(name "${src}" NAME_WE)
+  set(fortify)
+  if(name STREQUAL "rt_exc")
+    set(fortify -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
   endif()
   add_custom_command(
-    OUTPUT "${rt_obj}"
+    OUTPUT "${obj}"
     JOB_POOL pyadamas_runtime
-    COMMAND ${PYADAMAS_RT_LAUNCHER} ${CMAKE_C_COMPILER} -std=gnu11 -O2 -ffp-contract=off -Wall -Wextra ${PYADAMAS_RT_WERROR} ${rt_fp}
-            ${PYADAMAS_RT_TLS} -ffunction-sections -fdata-sections ${rt_fortify}
+    COMMAND ${PYADAMAS_RT_LAUNCHER} "${compiler}" ${ARGN}
+            -ffp-contract=off -ffunction-sections -fdata-sections
+            ${PYADAMAS_RUNTIME_WARNINGS} ${fortify}
             -I "${CMAKE_SOURCE_DIR}/runtime"
-            -c "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c" -o "${rt_obj}"
-    DEPENDS "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c"
-            "${CMAKE_SOURCE_DIR}/runtime/rt_internal.h"
-    COMMENT "Building pyadamas runtime rt_${part}.o"
-    VERBATIM
-  )
-  list(APPEND PYADAMAS_RT_OBJS "${rt_obj}")
-endforeach()
+            -MMD -MF "${obj}.d" -MQ "${obj}" -c "${src}" -o "${obj}"
+    DEPFILE "${obj}.d"
+    DEPENDS "${src}" ${PA_RUNTIME_EXTRA_DEPENDS}
+    VERBATIM)
+endfunction()
+
+function(pa_runtime_parts out prefix)
+  set(objects)
+  foreach(part IN LISTS PYADAMAS_RT_PARTS)
+    set(obj "${CMAKE_BINARY_DIR}/rt_${prefix}${part}.o")
+    pa_runtime_object("${CMAKE_C_COMPILER}" "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c"
+                      "${obj}" -std=gnu11 ${ARGN})
+    list(APPEND objects "${obj}")
+  endforeach()
+  set(${out} "${objects}" PARENT_SCOPE)
+endfunction()
+
+# Cross-compiling Win64 runtimes from Linux still uses one object rule per C
+# input (dependencies, job pool, launcher) instead of a nested shell build.
+function(pa_win64_cross_runtime archive compiler tag)
+  set(flags ${ARGN})
+  set(PYADAMAS_RUNTIME_WARNINGS "")
+  set(obj_dir "${CMAKE_BINARY_DIR}/win64_rt/cross-${tag}")
+  file(MAKE_DIRECTORY "${obj_dir}")
+  set(pch_src "${obj_dir}/runtime-prefix.h")
+  set(pch_file "${pch_src}.gch")
+  file(WRITE "${pch_src}" "#include \"rt_internal.h\"\n")
+  add_custom_command(
+    OUTPUT "${pch_file}"
+    JOB_POOL pyadamas_runtime
+    COMMAND ${PYADAMAS_RT_LAUNCHER} "${compiler}" ${flags}
+            -std=c11 -O2 -ffp-contract=off -ffunction-sections -fdata-sections
+            ${PYADAMAS_RUNTIME_WARNINGS}
+            -I "${CMAKE_SOURCE_DIR}/runtime"
+            -I "${CMAKE_SOURCE_DIR}/runtime/win_shim"
+            -MMD -MF "${pch_file}.d" -MQ "${pch_file}"
+            -x c-header -o "${pch_file}" "${pch_src}"
+    DEPFILE "${pch_file}.d"
+    DEPENDS "${pch_src}"
+    COMMENT "Building Win64 runtime precompiled header (${tag})"
+    VERBATIM)
+  set(objects)
+  set(sources ${_pa_win_c_inputs})
+  list(SORT sources)
+  foreach(_wsrc IN LISTS sources)
+    get_filename_component(_wbase "${_wsrc}" NAME_WE)
+    set(_wobj "${obj_dir}/${_wbase}.o")
+    list(APPEND objects "${_wobj}")
+    file(STRINGS "${_wsrc}" _lines)
+    set(_prefix)
+    foreach(_line IN LISTS _lines)
+      string(STRIP "${_line}" _line)
+      if(_line MATCHES "^#")
+        if(_line MATCHES "^#include \"rt_internal[.]h\"")
+          set(_prefix -include "${pch_src}")
+        endif()
+        break()
+      endif()
+    endforeach()
+    if(_prefix)
+      set(PA_RUNTIME_EXTRA_DEPENDS "${pch_file}")
+    else()
+      set(PA_RUNTIME_EXTRA_DEPENDS "")
+    endif()
+    pa_runtime_object("${compiler}" "${_wsrc}" "${_wobj}" ${flags}
+      -std=c11 -O2 -I "${CMAKE_SOURCE_DIR}/runtime/win_shim" ${_prefix})
+  endforeach()
+  add_custom_command(
+    OUTPUT "${archive}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${archive}"
+    COMMAND "${CMAKE_AR}" rcs "${archive}" ${objects}
+    DEPENDS ${objects}
+    COMMENT "Archiving Win64 runtime library (${tag})"
+    VERBATIM)
+endfunction()
+
+if(NOT WIN32)
+pa_runtime_parts(PYADAMAS_RT_OBJS "" -O2 -ftls-model=local-exec)
 option(PYADAMAS_COMPACT_RT "Merge runtime code and read-only sections for faster links" OFF)
 set(_rt_script)
 set(_rt_layout)
@@ -226,31 +296,20 @@ if(PYADAMAS_WIN64_CC)
   set(PYADAMAS_RT_WIN64_FULL_OBJ "${CMAKE_BINARY_DIR}/rt_win64_full.a")
   file(GLOB _pa_rt_win_srcs CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/*.c")
   file(GLOB _pa_rt_win_shim_srcs CONFIGURE_DEPENDS
+       "${CMAKE_SOURCE_DIR}/runtime/*.h"
        "${CMAKE_SOURCE_DIR}/runtime/win_shim/*.c"
        "${CMAKE_SOURCE_DIR}/runtime/win_shim/*.h"
        "${CMAKE_SOURCE_DIR}/runtime/win_shim/*/*.h")
+  set(_pa_win_c_inputs ${_pa_rt_win_srcs} "${CMAKE_SOURCE_DIR}/runtime/win_shim/win_shim.c")
   if(WIN32)
     set(_pa_win_rt_dir "${CMAKE_BINARY_DIR}/win64_rt")
     file(MAKE_DIRECTORY "${_pa_win_rt_dir}")
     set(_pa_win_rt_objs "")
-    set(_pa_win_c_inputs ${_pa_rt_win_srcs} "${CMAKE_SOURCE_DIR}/runtime/win_shim/win_shim.c")
     foreach(_wsrc ${_pa_win_c_inputs})
       get_filename_component(_wbase "${_wsrc}" NAME_WE)
       set(_wobj "${_pa_win_rt_dir}/${_wbase}.o")
-      set(_wextra "")
-      if(_wbase STREQUAL "rt_exc")
-        set(_wextra "-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=0")
-      endif()
-      add_custom_command(
-        OUTPUT "${_wobj}"
-        JOB_POOL pyadamas_runtime
-        COMMAND ${PYADAMAS_RT_LAUNCHER} "${PYADAMAS_WIN64_CC}" -std=c11 -O2 -ffp-contract=off -Wall -Wextra ${PYADAMAS_RT_WERROR}
-                -mstackrealign -ffunction-sections -fdata-sections ${_wextra}
-                -I "${CMAKE_SOURCE_DIR}/runtime" -I "${CMAKE_SOURCE_DIR}/runtime/win_shim"
-                -c "${_wsrc}" -o "${_wobj}"
-        DEPENDS "${_wsrc}" "${CMAKE_SOURCE_DIR}/runtime/rt_internal.h" ${_pa_rt_win_shim_srcs}
-        COMMENT "Building win64 runtime ${_wbase}.o"
-        VERBATIM)
+      pa_runtime_object("${PYADAMAS_WIN64_CC}" "${_wsrc}" "${_wobj}"
+                        -std=c11 -O2 -mstackrealign -I "${CMAKE_SOURCE_DIR}/runtime/win_shim")
       list(APPEND _pa_win_rt_objs "${_wobj}")
     endforeach()
     add_custom_command(
@@ -269,20 +328,8 @@ if(PYADAMAS_WIN64_CC)
     foreach(_wsrc ${_pa_win_c_inputs})
       get_filename_component(_wbase "${_wsrc}" NAME_WE)
       set(_wobj "${_pa_win_seed_rt_dir}/${_wbase}.o")
-      set(_wextra "")
-      if(_wbase STREQUAL "rt_exc")
-        set(_wextra "-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=0")
-      endif()
-      add_custom_command(
-        OUTPUT "${_wobj}"
-        JOB_POOL pyadamas_runtime
-        COMMAND ${PYADAMAS_RT_LAUNCHER} "${PYADAMAS_WIN64_CC}" -std=c11 -O2 -ffp-contract=off -Wall -Wextra ${PYADAMAS_RT_WERROR}
-                -DPA_MT_TLS= -mstackrealign -ffunction-sections -fdata-sections ${_wextra}
-                -I "${CMAKE_SOURCE_DIR}/runtime" -I "${CMAKE_SOURCE_DIR}/runtime/win_shim"
-                -c "${_wsrc}" -o "${_wobj}"
-        DEPENDS "${_wsrc}" "${CMAKE_SOURCE_DIR}/runtime/rt_internal.h" ${_pa_rt_win_shim_srcs}
-        COMMENT "Building win64 pre-TLS seed runtime ${_wbase}.o"
-        VERBATIM)
+      pa_runtime_object("${PYADAMAS_WIN64_CC}" "${_wsrc}" "${_wobj}"
+                        -std=c11 -O2 -mstackrealign -DPA_MT_TLS= -I "${CMAKE_SOURCE_DIR}/runtime/win_shim")
       list(APPEND _pa_win_seed_rt_objs "${_wobj}")
     endforeach()
     add_custom_command(
@@ -293,29 +340,52 @@ if(PYADAMAS_WIN64_CC)
       COMMENT "Archiving pyadamas win64 pre-TLS seed runtime library"
       VERBATIM)
   else()
-    add_custom_command(
-      OUTPUT "${PYADAMAS_RT_WIN64_FULL_OBJ}"
-      COMMAND "${CMAKE_COMMAND}" -E env
-              CC=${PYADAMAS_WIN64_CC}
-              LAUNCHER=${PYADAMAS_CCACHE_LAUNCHER}
-              SRC_DIR=${CMAKE_SOURCE_DIR}/runtime
-              OBJ_DIR=${CMAKE_BINARY_DIR}/win64_rt
-              OUT=${PYADAMAS_RT_WIN64_FULL_OBJ}
-              AR=${CMAKE_AR}
-              bash ${CMAKE_SOURCE_DIR}/tools/build_win64_rt.sh
-      DEPENDS ${_pa_rt_win_srcs} ${_pa_rt_win_shim_srcs} "${CMAKE_SOURCE_DIR}/tools/build_win64_rt.sh"
-      COMMENT "Building pyadamas win64 full runtime archive"
-      VERBATIM)
+    # Select the runtime compiler once from the target TLS probe; the object
+    # directory includes the chosen compiler, flags, and TLS variant.
+    set(_pa_win64_full_cc "${PYADAMAS_WIN64_CC}")
+    set(_pa_win64_full_flags -mstackrealign)
+    set(_pa_win64_probe "${CMAKE_BINARY_DIR}/win64_tls_probe.c")
+    file(WRITE "${_pa_win64_probe}"
+         "__thread int pa_probe; int get(void) {return pa_probe;}\n")
+    execute_process(
+      COMMAND "${PYADAMAS_WIN64_CC}" -S -x c -o - "${_pa_win64_probe}"
+      RESULT_VARIABLE _pa_win64_probe_rc
+      OUTPUT_VARIABLE _pa_win64_probe_asm
+      ERROR_VARIABLE _pa_win64_probe_err)
+    if(NOT _pa_win64_probe_rc EQUAL 0)
+      message(FATAL_ERROR "Win64 TLS probe failed for ${PYADAMAS_WIN64_CC}: ${_pa_win64_probe_err}")
+    endif()
+    if(_pa_win64_probe_asm MATCHES "emutls")
+      find_program(PYADAMAS_WIN64_CLANG NAMES clang REQUIRED)
+      set(_pa_win64_full_cc "${PYADAMAS_WIN64_CLANG}")
+      list(APPEND _pa_win64_full_flags
+           --target=x86_64-w64-windows-gnu -fno-emulated-tls
+           -Wno-ignored-attributes -Wno-unknown-attributes)
+    endif()
+    function(pa_win64_compiler_tag out compiler)
+      execute_process(COMMAND "${compiler}" -dumpversion
+                      RESULT_VARIABLE _rc
+                      OUTPUT_VARIABLE _version
+                      OUTPUT_STRIP_TRAILING_WHITESPACE)
+      if(NOT _rc EQUAL 0)
+        set(_version "unknown")
+      endif()
+      string(JOIN " " _identity "${compiler}" "${_version}" ${ARGN})
+      string(SHA256 _digest "${_identity}")
+      string(SUBSTRING "${_digest}" 0 12 _tag)
+      set(${out} "${_tag}" PARENT_SCOPE)
+    endfunction()
+    pa_win64_compiler_tag(_pa_win64_full_tag "${_pa_win64_full_cc}"
+                          ${_pa_win64_full_flags})
+    pa_win64_cross_runtime("${PYADAMAS_RT_WIN64_FULL_OBJ}" "${_pa_win64_full_cc}"
+                           "${_pa_win64_full_tag}" ${_pa_win64_full_flags})
     if(_pa_target_win64)
       set(PYADAMAS_RT_WIN64_SEED_OBJ "${CMAKE_BINARY_DIR}/rt_win64_seed.a")
-      add_custom_command(
-        OUTPUT "${PYADAMAS_RT_WIN64_SEED_OBJ}"
-        COMMAND "${CMAKE_COMMAND}" -E env WIN64_SEED_RT=1 CC=${PYADAMAS_WIN64_CC}
-                SRC_DIR=${CMAKE_SOURCE_DIR}/runtime OBJ_DIR=${CMAKE_BINARY_DIR}/win64_rt_nontls
-                OUT=${PYADAMAS_RT_WIN64_SEED_OBJ} AR=${CMAKE_AR}
-                bash ${CMAKE_SOURCE_DIR}/tools/build_win64_rt.sh
-        DEPENDS ${_pa_rt_win_srcs} ${_pa_rt_win_shim_srcs} "${CMAKE_SOURCE_DIR}/tools/build_win64_rt.sh"
-        COMMENT "Building Win64 seed runtime for cross-bootstrap" VERBATIM)
+      set(_pa_win64_seed_flags -mstackrealign -DPA_MT_TLS=)
+      pa_win64_compiler_tag(_pa_win64_seed_tag "${PYADAMAS_WIN64_CC}"
+                            ${_pa_win64_seed_flags})
+      pa_win64_cross_runtime("${PYADAMAS_RT_WIN64_SEED_OBJ}" "${PYADAMAS_WIN64_CC}"
+                             "${_pa_win64_seed_tag}" ${_pa_win64_seed_flags})
     endif()
   endif()
   set(_pa_win64_rt_depends "${PYADAMAS_RT_WIN64_FULL_OBJ}")
@@ -331,27 +401,10 @@ endif()
 if(NOT WIN32)
 option(PYADAMAS_RT_VARIANTS_ALL "把 ASan/分配器调试版运行期也纳入默认构建（R22 前行为；默认关，按需 target pyadamas_rt_asan/pyadamas_rt_debug）" OFF)
 set(PYADAMAS_RT_ASAN_OBJ "${CMAKE_BINARY_DIR}/rt_asan.o")
-set(PYADAMAS_RT_ASAN_OBJS "")
-foreach(part ${PYADAMAS_RT_PARTS})
-  set(rt_obj "${CMAKE_BINARY_DIR}/rt_asan_${part}.o")
-  add_custom_command(
-    OUTPUT "${rt_obj}"
-    # -Wno-clobbered：ASan + -O1 下 gcc 会对 setjmp 附近的局部变量报
-    # 「might be clobbered by longjmp」。运行时的生成器/协程确实在 setjmp
-    # 保护里用局部变量，但那是**有意**的（值都放在 jmp_buf 之外的帧槽），
-    # 而且普通 rt.o 用 -O2 不报。这里只对插桩版关掉这个噪音。
-    COMMAND ${PYADAMAS_RT_LAUNCHER} ${CMAKE_C_COMPILER} -std=gnu11 -O1 -ffp-contract=off -g -fsanitize=address -fno-omit-frame-pointer -mstackrealign
-            -ffunction-sections -fdata-sections ${rt_fortify}
-            -Wall -Wextra -Wno-clobbered ${PYADAMAS_RT_WERROR}
-            -I "${CMAKE_SOURCE_DIR}/runtime"
-            -c "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c" -o "${rt_obj}"
-    DEPENDS "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c"
-            "${CMAKE_SOURCE_DIR}/runtime/rt_internal.h"
-    COMMENT "Building pyadamas runtime rt_asan_${part}.o"
-    VERBATIM
-  )
-  list(APPEND PYADAMAS_RT_ASAN_OBJS "${rt_obj}")
-endforeach()
+# GCC warns about setjmp locals kept outside the jump buffer at -O1.
+pa_runtime_parts(PYADAMAS_RT_ASAN_OBJS "asan_" -O1 -g -fsanitize=address
+                 -fno-omit-frame-pointer -mstackrealign
+                 $<$<STREQUAL:${CMAKE_C_COMPILER_ID},GNU>:-Wno-clobbered>)
 add_custom_command(
   OUTPUT "${PYADAMAS_RT_ASAN_OBJ}"
   COMMAND ${CMAKE_LINKER} -r -o "${PYADAMAS_RT_ASAN_OBJ}" ${PYADAMAS_RT_ASAN_OBJS}
@@ -361,33 +414,9 @@ add_custom_command(
 )
 add_custom_target(pyadamas_rt_asan DEPENDS "${PYADAMAS_RT_ASAN_OBJ}")
 
-# 分配器调试版运行时：canary / guard page（PYADAMAS_CANARY / PYADAMAS_GUARD）。
-#
-# 和 rt.o 用同一批源文件，多一个 -DPYADAMAS_ALLOC_DEBUG=1：
-#   * 所有 rc_alloc* / 释放路径换成尾部 canary 或「尾对齐 + PROT_NONE
-#     guard page」的分配器；
-#   * 默认 rt.o 完全不含这些代码（钩子宏展开成裸 malloc/free），
-#     所以两个开关关掉时生成程序的指令数与改动前逐项相同。
-# 编译器只在环境变量非空时链接它而不是 rt.o（见 driver/build.cpp）；
-# Typical use: PYADAMAS_CANARY=1 build/native/pyadamas run case.py (with PYADAMAS_RT_O=.../rt_allocdbg.o).
+# Canary and guard allocations use the same per-unit flags as the normal runtime.
 set(PYADAMAS_RT_DEBUG_OBJ "${CMAKE_BINARY_DIR}/rt_allocdbg.o")
-set(PYADAMAS_RT_DEBUG_OBJS "")
-foreach(part ${PYADAMAS_RT_PARTS})
-  set(rt_obj "${CMAKE_BINARY_DIR}/rt_debug_${part}.o")
-  add_custom_command(
-    OUTPUT "${rt_obj}"
-    COMMAND ${PYADAMAS_RT_LAUNCHER} ${CMAKE_C_COMPILER} -std=gnu11 -O2 -ffp-contract=off -g -DPYADAMAS_ALLOC_DEBUG=1
-            -ffunction-sections -fdata-sections ${rt_fortify}
-            -Wall -Wextra ${PYADAMAS_RT_WERROR}
-            -I "${CMAKE_SOURCE_DIR}/runtime"
-            -c "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c" -o "${rt_obj}"
-    DEPENDS "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c"
-            "${CMAKE_SOURCE_DIR}/runtime/rt_internal.h"
-    COMMENT "Building pyadamas runtime rt_debug_${part}.o"
-    VERBATIM
-  )
-  list(APPEND PYADAMAS_RT_DEBUG_OBJS "${rt_obj}")
-endforeach()
+pa_runtime_parts(PYADAMAS_RT_DEBUG_OBJS "debug_" -O2 -g -DPYADAMAS_ALLOC_DEBUG=1)
 add_custom_command(
   OUTPUT "${PYADAMAS_RT_DEBUG_OBJ}"
   COMMAND ${CMAKE_LINKER} -r -o "${PYADAMAS_RT_DEBUG_OBJ}" ${PYADAMAS_RT_DEBUG_OBJS}
@@ -433,7 +462,8 @@ if(BUILD_TESTING)
     if(WIN32)
         add_executable(dyn_meta_test
             ${CMAKE_SOURCE_DIR}/tests/runtime/dyn_meta_test.c
-            ${CMAKE_BINARY_DIR}/win64_rt/rt_dyn.o)
+            ${CMAKE_BINARY_DIR}/win64_rt/rt_dyn.o
+            ${CMAKE_BINARY_DIR}/win64_rt/rt_dyn_bound.o)
         target_include_directories(dyn_meta_test PRIVATE ${CMAKE_SOURCE_DIR}/runtime ${CMAKE_SOURCE_DIR}/runtime/win_shim)
         add_test(NAME pyadamas_dyn_meta COMMAND dyn_meta_test)
 
@@ -463,7 +493,8 @@ if(BUILD_TESTING)
     else()
         add_executable(dyn_meta_test
             ${CMAKE_SOURCE_DIR}/tests/runtime/dyn_meta_test.c
-            ${CMAKE_BINARY_DIR}/rt_dyn.o)
+            ${CMAKE_BINARY_DIR}/rt_dyn.o
+            ${CMAKE_BINARY_DIR}/rt_dyn_bound.o)
         target_include_directories(dyn_meta_test PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
         add_test(NAME pyadamas_dyn_meta COMMAND dyn_meta_test)
 
@@ -480,6 +511,14 @@ if(BUILD_TESTING)
         target_include_directories(list_self_suffix_test PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
         target_link_libraries(list_self_suffix_test PRIVATE m pthread)
         add_test(NAME pyadamas_list_self_suffix COMMAND list_self_suffix_test)
+
+        # A relocatable link accepts unresolved symbols. Check a final link
+        # only when the optional allocator-debug runtime is requested.
+        add_executable(list_self_suffix_debug_test EXCLUDE_FROM_ALL
+            tests/runtime/list_self_suffix_test.c "${PYADAMAS_RT_DEBUG_OBJ}")
+        target_include_directories(list_self_suffix_debug_test PRIVATE "${CMAKE_SOURCE_DIR}/runtime")
+        target_link_libraries(list_self_suffix_debug_test PRIVATE m pthread)
+        add_dependencies(pyadamas_rt_debug list_self_suffix_debug_test)
 
         add_executable(pending_free_test tests/runtime/pending_free_test.c "${PYADAMAS_RT_OBJ}")
         target_include_directories(pending_free_test PRIVATE "${CMAKE_SOURCE_DIR}/runtime")

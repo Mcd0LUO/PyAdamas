@@ -83,7 +83,8 @@ class SemanticFactsTests(unittest.TestCase):
             with self.subTest(rhs=rhs):
                 tree = self.ns["parse_source"](
                     "self.item = x[:]\nitem = x[0]\nself.item = " + rhs + "\n")
-                with self.assertRaisesRegex(ValueError, "写点类型不一致"):
+                with self.assertRaisesRegex(ValueError,
+                                            r"implicit field Box\.item write-site type mismatch: list\[str\] / str"):
                     self.ns["imp_scan_stmts"](self.m.imports, tree.kids, self.owner,
                                               ["x"], ["list[str]"], [], [], [], [], [], [])
 

@@ -9,7 +9,7 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], nkw
     if bty.k == 'gen':
         if name == 'send' and len(arg_tys) > 0 and len(bty.elems) > 1:
             want: Ty = bty.elems[1]
-            if want.k != 'unknown' and arg_tys[0].k != 'unknown' and assignable(want, arg_tys[0]) == 0:
+            if want.k != 'unknown' and arg_tys[0].k != 'unknown' and tc_assignable(self.classes, want, arg_tys[0]) == 0:
                 self.fail(line, "send() expects " + q(ty_name(want)) + ", got " + q(ty_name(arg_tys[0])))
         return t_unknown()
     if bty.k == 'cmod':
@@ -54,6 +54,8 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], nkw
         return msig.ret
     if bty.k == 'struct':
         return t_unknown()
+    if name == 'splitlines' and bty.k in ('str', 'bytes'):
+        return t_list(t_scalar(bty.k))
     if nkw > 0:
         return t_unknown()
     if bty.k == 'int' or bty.k == 'float' or bty.k == 'bool':
@@ -76,7 +78,7 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], nkw
             return Ty('str')
         if name == 'removeprefix' or name == 'removesuffix':
             return Ty('str')
-        if name == 'split' or name == 'rsplit' or name == 'splitlines':
+        if name == 'split' or name == 'rsplit':
             return t_list(t_scalar('str'))
         if name == 'join':
             return Ty('str')
@@ -116,18 +118,18 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], nkw
                     return t_unknown()
                 if e.k == 'int' and arg_tys[0].k == 'float' and e.locked == 0:
                     return t_unknown()
-                if e.k != 'unknown' and arg_tys[0].k != 'unknown' and assignable(e, arg_tys[0]) == 0:
+                if e.k != 'unknown' and arg_tys[0].k != 'unknown' and tc_assignable(self.classes, e, arg_tys[0]) == 0:
                     self.fail(line, "list element type is " + q(ty_name(e)) + ", got " + q(ty_name(arg_tys[0])))
             return t_unknown()
         if name == 'extend':
             if len(arg_tys) == 1:
                 ie: Ty = self.iter_elem(arg_tys[0], line)
-                if e.k != 'unknown' and ie.k != 'unknown' and assignable(e, ie) == 0:
+                if e.k != 'unknown' and ie.k != 'unknown' and tc_assignable(self.classes, e, ie) == 0:
                     self.fail(line, "list element type is " + q(ty_name(e)) + ", got " + q(ty_name(ie)))
             return t_unknown()
         if name == 'insert':
             if len(arg_tys) == 2:
-                if e.k != 'unknown' and arg_tys[1].k != 'unknown' and assignable(e, arg_tys[1]) == 0:
+                if e.k != 'unknown' and arg_tys[1].k != 'unknown' and tc_assignable(self.classes, e, arg_tys[1]) == 0:
                     self.fail(line, "list element type is " + q(ty_name(e)) + ", got " + q(ty_name(arg_tys[1])))
             return t_unknown()
         if name == 'remove':
@@ -147,7 +149,7 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], nkw
         vt: Ty = bty.elems[1]
         if name == 'get':
             if len(arg_tys) > 0:
-                if kt.k != 'unknown' and arg_tys[0].k != 'unknown' and assignable(kt, arg_tys[0]) == 0:
+                if kt.k != 'unknown' and arg_tys[0].k != 'unknown' and tc_assignable(self.classes, kt, arg_tys[0]) == 0:
                     self.fail(line, "dict key type is " + q(ty_name(kt)) + ", got " + q(ty_name(arg_tys[0])))
             return vt
         if name == 'keys':
@@ -391,21 +393,6 @@ def _Checker_builtin_ty(self: Checker, fname: str, arg_tys: list[Ty], arg_nodes:
     return t_unknown()
 
 
-def _Checker_has_break(self: Checker, st: Node) -> bool:
-    if st.kind == 'LEAF' and st.head == 'Break':
-        return True
-    if st.kind == 'WHILE' or st.kind == 'FOR':
-        return False
-    for g in st.groups:
-        for kid in g.kids:
-            if self.has_break(kid):
-                return True
-    for kid2 in st.kids:
-        if self.has_break(kid2):
-            return True
-    return False
-
-
 def _Checker_has_yield(self: Checker, st: Node) -> bool:
     if st.kind == 'FUNCDEF' or st.kind == 'LAMBDA':
         return False
@@ -415,63 +402,157 @@ def _Checker_has_yield(self: Checker, st: Node) -> bool:
         for kid in g.kids:
             if self.has_yield(kid):
                 return True
+    for other in st.elsebody:
+        if self.has_yield(other):
+            return True
     for kid2 in st.kids:
         if self.has_yield(kid2):
             return True
     return False
 
 
-def _Checker_terminates(self: Checker, st: Node) -> int:
-    if st.kind == 'BIN':
-        if st.head == 'Return' or st.head == 'Raise':
+# Track reachable successors: next statement (1), break (2), continue (4).
+# Return and raise do not reach any of these successors.
+def tc_flow_block(ck: Checker, body: list[Node]) -> int:
+    exits: int = 1
+    for st in body:
+        if (exits & 1) == 0:
+            break
+        exits = (exits & 6) | tc_flow_node(ck, st)
+    return exits
+
+
+def tc_pattern_mask(p: Pat) -> int:
+    if p.kind == 'wild' or p.kind == 'capture':
+        return 7
+    if p.kind == 'class' and p.name == 'object' and len(p.kids) == 0:
+        return 7
+    if p.kind == 'lit':
+        if p.name == 'True':
             return 1
-        return 0
-    if st.kind == 'IF':
-        bodies: list[list[Node]] = []
-        has_else: int = 0
-        for g in st.groups:
-            if g.label == 'body:' or g.label == 'orelse:':
-                bodies.append(g.kids)
-                if g.label == 'orelse:':
-                    has_else = 1
-        if has_else == 0 or len(bodies) < 2:
-            return 0
-        any_unknown: int = 0
-        for b in bodies:
-            if len(b) == 0:
-                return 0
-            tlast: int = self.terminates(b[len(b) - 1])
-            if tlast == 0:
-                return 0
-            if tlast == 2:
-                any_unknown = 1
-        if any_unknown == 1:
+        if p.name == 'False':
             return 2
+    mask: int = 0
+    if p.kind == 'as' or p.kind == 'or':
+        for child in p.kids:
+            mask = mask | tc_pattern_mask(child)
+    return mask
+
+
+def tc_match_flow(ck: Checker, st: Node) -> int:
+    required: int = 7
+    if len(st.kids) > 0 and st.kids[0].head.startswith('Name('):
+        if ck.find_var(harg(st.kids[0].head)).ty.k == 'bool':
+            required = 3
+    mask: int = 0
+    exits: int = 0
+    i: int = 0
+    for arm in st.groups:
+        exits = exits | tc_flow_block(ck, arm.kids)
+        if st.labels[i] == 'no':
+            try:
+                p: Pat = PatParser(pat_tokens(st.patterns[i])).parse_pat()
+                mask = mask | tc_pattern_mask(p)
+            except ValueError:
+                return exits | 1
+            if (mask & required) == required:
+                return exits
+        i += 1
+    return exits | 1
+
+
+def tc_group(st: Node, label: str) -> list[Node]:
+    for g in st.groups:
+        if g.label == label:
+            return g.kids
+    return []
+
+
+def tc_always(n: Node) -> bool:
+    if n.head == 'Constant(True)':
+        return True
+    if not n.head.startswith('Constant(') or len(n.labels) > 0:
+        return False
+    digits: str = harg(n.head)
+    if len(digits) == 0 or digits[0] == '0':
+        return False
+    for digit in digits:
+        if digit < '0' or digit > '9':
+            return False
+    return True
+
+
+def tc_nonempty(n: Node) -> bool:
+    if n.kind == 'SEQ' and n.head in ('List', 'Tuple'):
+        for item in n.kids:
+            if item.head != 'Starred':
+                return True
+    if n.kind == 'CALL':
+        fn: list[Node] = tc_group(n, 'func:')
+        args: list[Node] = tc_group(n, 'args:')
+        if len(fn) == 1 and fn[0].head == 'Name(range)' and len(args) == 1:
+            return tc_always(args[0])
+    return False
+
+
+def tc_flow_node(ck: Checker, st: Node) -> int:
+    k: str = st.kind
+    if k == 'BIN' and st.head in ('Return', 'Raise'):
+        return 0
+    if k == 'LEAF':
+        if st.head == 'Break':
+            return 2
+        if st.head == 'Continue':
+            return 4
         return 1
-    if st.kind == 'WHILE':
-        cond_true: int = 0
-        for g2 in st.groups:
-            if g2.label == 'cond:' and len(g2.kids) > 0:
-                if g2.kids[0].kind == 'LEAF' and g2.kids[0].head == 'Constant(True)':
-                    cond_true = 1
-                if g2.kids[0].kind == 'LEAF' and g2.kids[0].head == 'Constant(1)':
-                    cond_true = 1
-            elif g2.label == 'body:':
-                for kid in g2.kids:
-                    if self.has_break(kid):
-                        return 0
-        if cond_true == 1:
-            return 1
-        return 2
-    if st.kind == 'FOR' or st.kind == 'TRY' or st.kind == 'WITH' or st.kind == 'MATCH' or st.kind == 'LABELED':
-        return 2
-    return 0
+    exits: int = 0
+    if k == 'IF':
+        always: bool = False
+        for g in st.groups:
+            if g.label == 'branch(test):':
+                always = tc_always(g.kids[0])
+            elif g.label == 'body:':
+                exits = exits | tc_flow_block(ck, g.kids)
+                if always:
+                    return exits
+        return exits | tc_flow_block(ck, tc_group(st, 'orelse:'))
+    if k == 'MATCH':
+        return tc_match_flow(ck, st)
+    if k == 'WITH':
+        return tc_flow_block(ck, tc_group(st, ''))
+    if k == 'WHILE' or k == 'FOR':
+        body: int = tc_flow_block(ck, tc_group(st, 'body:'))
+        # Break bypasses else; exhaustion includes zero iterations.
+        if (body & 2) != 0:
+            exits = 1
+        if k == 'WHILE' and tc_always(tc_group(st, 'cond:')[0]):
+            return exits
+        if k == 'FOR' and (body & 5) == 0 and tc_nonempty(tc_group(st, 'iter:')[0]):
+            return exits
+        return exits | tc_flow_block(ck, tc_group(st, 'orelse:'))
+    if k == 'TRY':
+        cleanup: int = tc_flow_block(ck, tc_group(st, 'finally:'))
+        # An abrupt finally overrides even a pending return or break.
+        if (cleanup & 1) == 0:
+            return cleanup
+        exits = tc_flow_block(ck, tc_group(st, 'body:'))
+        if (exits & 1) != 0:
+            exits = (exits & 6) | tc_flow_block(ck, st.elsebody)
+        for handler in st.groups:
+            if handler.label.startswith('except '):
+                exits = exits | tc_flow_block(ck, handler.kids)
+        return exits | (cleanup & 6)
+    return 1
+
+
+def _Checker_terminates(self: Checker, st: Node) -> int:
+    return 1 - (tc_flow_node(self, st) & 1)
 
 
 def _Checker_check_funcdef(self: Checker, st: Node) -> None:
     nm: str = strip_async_name(harg(st.head))
     sig: FuncSig = self.find_func(nm)
-    if sig.name == '':
+    if self.in_function > 0 or sig.name == '':
         sig = self.parse_sig(st)
     body: list[Node] = []
     for g in st.groups:
@@ -487,6 +568,8 @@ def _Checker_check_funcdef(self: Checker, st: Node) -> None:
         si0 += 1
     self.scopes.append([])
     self.in_function += 1
+    old_depth: int = self.loop_depth
+    self.loop_depth = 0
     old_sig: FuncSig = self.cur_sig
     old_has: int = self.has_cur_sig
     old_async: int = self.cur_async
@@ -513,10 +596,11 @@ def _Checker_check_funcdef(self: Checker, st: Node) -> None:
     self.collect_targets(body)
     self.check_block(body)
     if sig.has_ret == 1 and sig.ret.k != 'unknown' and sig.ret.k != 'none':
-        if not self.has_yield_in(body) and len(body) > 0:
-            if self.terminates(body[len(body) - 1]) == 0:
+        if not self.has_yield_in(body) and tc_assignable(self.classes, sig.ret, Ty('none')) == 0:
+            if (tc_flow_block(self, body) & 1) != 0:
                 self.fail(sig.line, q(sig.name) + " may not return a value on all paths")
     self.scopes.pop()
+    self.loop_depth = old_depth
     self.in_function -= 1
     for vr in saved_del:
         vr.deleted = 1
@@ -723,7 +807,7 @@ def _Checker_scan_return_node(self: Checker, n: Node, want: str, dline: int) -> 
     if n.kind == 'BIN' and n.head == 'Return':
         if len(n.kids) > 0:
             vty: Ty = self.expr_ty(n.kids[0])
-            if vty.k != 'unknown' and vty.k != 'none' and assignable(Ty(want), vty) == 0:
+            if vty.k != 'unknown' and vty.k != 'none' and tc_assignable(self.classes, Ty(want), vty) == 0:
                 # Report on the def line (f.line), not the return line.
                 self.fail(dline, "dunder return value must be '" + want + "'")
         return

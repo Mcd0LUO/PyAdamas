@@ -21,12 +21,12 @@ NAT_CLS: list[str] = [
 # kind 2: deque([iterable[, maxlen]]) via pa_deque_from_list or pa_deque_new.
 NAT_CTOR: list[str] = [
     "datetime|date|pa_date_new|0|int,int,int||func(int, int, int) -> datetime",
-    "datetime|datetime|pa_datetime_new|3|int,int,int,int,int,int|,,,i0,i0,i0|func(int, int, int, int=?, int=?, int=?) -> datetime",
+    "datetime|datetime|pa_datetime_new|3|int,int,int,int,int,int,int|,,,i0,i0,i0,i0|func(int, int, int, int=?, int=?, int=?, int=?) -> datetime",
     "datetime|timedelta|pa_timedelta_new|1|||func(int=?, int=?, int=?, int=?, int=?, int=?, int=?) -> timedelta",
     "pathlib|Path|pa_path_new|0|str||func(str) -> pathlib.Path",
     "collections|deque||2|||func() -> collections.deque",
     # Default seed uses INT64_MIN sentinel (time-based seeding).
-    "random|Random|pa_random_new|0|int|i-9223372036854775808|func(int=?) -> random.Random",
+    "random|Random|pa_random_new_i64|0|int||func(int=?) -> random.Random",
 ]
 
 # Row: mod|Cls|method|rt_sym|param_types(i/s/o/b; ?=opt int 0)|ret_ty|push_temp|tail_const
@@ -73,6 +73,7 @@ NAT_ATTR: list[str] = [
     "datetime|date|hour|pa_datetime_field|int|0|#3",
     "datetime|date|minute|pa_datetime_field|int|0|#4",
     "datetime|date|second|pa_datetime_field|int|0|#5",
+    "datetime|datetime|microsecond|pa_datetime_field|int|0|#8",
     "datetime|timedelta|days|pa_timedelta_field|int|0|#0",
     "datetime|timedelta|seconds|pa_timedelta_field|int|0|#1",
     "datetime|timedelta|microseconds|pa_timedelta_field|int|0|#2",
@@ -85,8 +86,8 @@ NAT_ATTR: list[str] = [
     "re|Pattern|pattern|pa_re_pattern_str|str|1|",
     "re|Pattern|flags|pa_re_pattern_flags|int|0|",
     "re|Pattern|groups|pa_re_pattern_groups|int|0|",
-    "re|Match|lastindex|pa_re_lastindex|int|0|",
-    "re|Match|lastgroup|pa_re_lastgroup|str|1|",
+    "re|Match|lastindex|pa_re_lastindex|opt_int|0|",
+    "re|Match|lastgroup|pa_re_lastgroup|opt_str|1|",
     "collections|deque|maxlen|pa_deque_maxlen|int|0|",
 ]
 
@@ -437,13 +438,15 @@ def natcls_mul_add(m: IrMod, f: IrFn, a: int, k: int, b: int) -> int:
 def natcls_ctor_gen(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, cls: str) -> int:
     row: str = natcls_ctor_row(mod, cls)
     if row == "":
-        unsup("原生模块类构造 " + mod + "." + cls + " 未建模")
+        unsup("native module class construction " + mod + "." + cls + " not modeled")
         return -1
     p: list[str] = natcls_row_parts(row)
     sym: str = p[2]
     kind: int = int(p[3])
     ret: str = natcls_ir_ty(mod, cls)
     args: list[Node] = maybe_grp(n, "args:")
+    if m.policy.call_binding and mod == "datetime" and cls in ("date", "datetime"):
+        return datetime_construct(m, f, env, n, cls)
     if kind == 2:
         return natcls_ctor_deque(m, f, env, n, sym, ret)
     if kind == 1:
@@ -451,12 +454,20 @@ def natcls_ctor_gen(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, cls: str) ->
     if kind == 3:
         return natcls_ctor_datetime(m, f, env, n, sym, ret)
     if natcls_kw_count(n) != 0:
-        unsup(mod + "." + cls + "() 不收关键字实参")
+        unsup(mod + "." + cls + "() takes no keyword arguments")
     ptys: list[str] = mod_csv(p[4])
     defs: list[str] = mod_csv(p[5])
     if len(args) > len(ptys):
-        unsup(mod + "." + cls + "() 实参过多")
+        unsup(mod + "." + cls + "() too many arguments")
     argv: list[int] = []
+    if mod == "random" and cls == "Random":
+        if not args:
+            sym = "pa_random_new_auto"
+        else:
+            argv.append(natcls_gen_arg(m, f, env, args[0], ptys[0]))
+        rng: int = e_call_rt(m, f, sym, ret, argv)
+        natcls_push_ret(m, f, rng, ret)
+        return rng
     i: int = 0
     while i < len(args):
         argv.append(natcls_gen_arg(m, f, env, args[i], ptys[i]))
@@ -466,7 +477,7 @@ def natcls_ctor_gen(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, cls: str) ->
         if i < len(defs):
             denc = defs[i]
         if denc == "" or denc[0:1] != "i":
-            unsup(mod + "." + cls + "() 实参不足")
+            unsup(mod + "." + cls + "() too few arguments")
         argv.append(e_const_int(m, f, int(denc[1:len(denc)])))
         i += 1
     v: int = e_call_rt(m, f, sym, ret, argv)
@@ -474,13 +485,74 @@ def natcls_ctor_gen(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, cls: str) ->
     return v
 
 
+def datetime_values(m: IrMod, f: IrFn, env: Env, n: Node, limit: int, replace: bool) -> list[int]:
+    # -1 is an unused compiler value id, never a user field value.
+    names: list[str] = ["year", "month", "day", "hour", "minute", "second", "microsecond"]
+    values: list[int] = [-1, -1, -1, -1, -1, -1, -1]
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) > limit:
+        unsup("datetime constructor: too many arguments")
+    if replace and args:
+        unsup("datetime.replace() takes keyword arguments only")
+    for i in range(len(args)):
+        values[i] = natcls_gen_arg(m, f, env, args[i], "i")
+    for g in n.groups:
+        if g.label.startswith("keyword "):
+            name: str = g.label[8:len(g.label) - 1]
+            index: int = idx_in_list(name, names)
+            if index < 0 or index >= limit or len(g.kids) != 1:
+                unsup("invalid datetime keyword " + name)
+            if values[index] >= 0:
+                unsup("multiple values for datetime field " + name)
+            values[index] = natcls_gen_arg(m, f, env, g.kids[0], "i")
+    if not replace and (values[0] < 0 or values[1] < 0 or values[2] < 0):
+        unsup("datetime constructor requires year, month, day")
+    return values
+
+
+def datetime_vector(m: IrMod, f: IrFn, values: list[int], replace: bool) -> int:
+    # The mask preserves omitted fields without reserving a numeric sentinel.
+    size: int = e_const_int(m, f, 8 if replace else 7)
+    zero: int = e_const_int(m, f, 0)
+    fields: int = e_call_rt(m, f, "pa_list_new", "list[int]", [size, zero])
+    rc_temp_push_borrowed(m, f, fields)
+    mask: int = 0
+    for i in range(7):
+        value: int = values[i]
+        if value < 0:
+            value = zero
+        else:
+            mask = mask | (1 << i)
+        e_call_rt_void(m, f, "pa_list_append", [fields, value, zero])
+    if replace:
+        e_call_rt_void(m, f, "pa_list_append", [fields, e_const_int(m, f, mask), zero])
+    return fields
+
+
+def datetime_construct(m: IrMod, f: IrFn, env: Env, n: Node, cls: str) -> int:
+    vals: list[int] = datetime_values(m, f, env, n, 3 if cls == "date" else 7, False)
+    result: int = -1
+    if cls == "date":
+        result = e_call_rt(m, f, "pa_date_new", "datetime", vals[0:3])
+    elif vals[6] >= 0:
+        fields: int = datetime_vector(m, f, vals, False)
+        result = e_call_rt(m, f, "pa_datetime_new_fields", "datetime", [fields])
+    else:
+        for i in range(3, 6):
+            if vals[i] < 0:
+                vals[i] = e_const_int(m, f, 0)
+        result = e_call_rt(m, f, "pa_datetime_new", "datetime", vals[0:6])
+    natcls_push_ret(m, f, result, "datetime")
+    return result
+
+
 def natcls_ctor_datetime(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) -> int:
-    # Emit h/mi/s default zeros before evaluating 6-arg time args to match IR order.
+    # Preserve the locked seed constructor order for canonical serialization.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 3 and len(args) != 6:
-        unsup("datetime.datetime() 需要 3 或 6 个实参")
+        unsup("datetime.datetime() needs 3 or 6 arguments")
     if natcls_kw_count(n) != 0:
-        unsup("datetime.datetime() 不收关键字实参")
+        unsup("datetime.datetime() takes no keyword arguments")
     argv: list[int] = []
     i: int = 0
     while i < 3:
@@ -511,7 +583,7 @@ def natcls_ctor_timedelta(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: s
         i += 1
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) > 7:
-        unsup("datetime.timedelta() 实参过多")
+        unsup("datetime.timedelta() too many arguments")
     i = 0
     while i < len(args):
         aty: str = expr_type(m, env, args[i])
@@ -530,10 +602,10 @@ def natcls_ctor_timedelta(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: s
                 if item == kn:
                     kx = j
             if kx < 0:
-                unsup("datetime.timedelta() 关键字 " + kn)
+                unsup("datetime.timedelta() keyword " + kn)
             kvn: list[Node] = n.groups[ig].kids
             if len(kvn) != 1:
-                unsup("datetime.timedelta() 关键字形态")
+                unsup("datetime.timedelta() keyword form")
             kat: str = expr_type(m, env, kvn[0])
             kav: int = gen_expr(m, f, env, kvn[0])
             vals[kx] = coerce(m, f, kav, kat, IR_INT)
@@ -557,10 +629,10 @@ def natcls_ctor_deque(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) 
         if gl.startswith("keyword ") and gl != "args:":
             kn2: str = gl[8:len(gl) - 1]
             if kn2 != "maxlen":
-                unsup("collections.deque() 关键字 " + kn2)
+                unsup("collections.deque() keyword " + kn2)
             kvn2: list[Node] = n.groups[ig].kids
             if len(kvn2) != 1:
-                unsup("collections.deque() 关键字形态")
+                unsup("collections.deque() keyword form")
             kat2: str = expr_type(m, env, kvn2[0])
             kav2: int = gen_expr(m, f, env, kvn2[0])
             # Explicit maxlen: non-negative const directly, else normalized to -1 via it_maxlen_check.
@@ -568,7 +640,7 @@ def natcls_ctor_deque(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) 
         ig += 1
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) > 2:
-        unsup("collections.deque() 实参过多")
+        unsup("collections.deque() too many arguments")
     if len(args) == 2:
         a1ty: str = expr_type(m, env, args[1])
         a1v: int = gen_expr(m, f, env, args[1])
@@ -586,14 +658,14 @@ def natcls_ctor_deque(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) 
 def natcls_modfn_gen(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str) -> int:
     row: str = natcls_modfn_row(mod, member)
     if row == "":
-        unsup("原生模块函数 " + mod + "." + member + " 未建模")
+        unsup("native module function " + mod + "." + member + " not modeled")
     p: list[str] = natcls_row_parts(row)
     sym: str = p[2]
     kinds: list[str] = mod_csv(p[3])
     ret: str = natcls_ret_text(p[4])
     args: list[Node] = re_mod_args(n, mod, member)
     if len(args) > len(kinds):
-        unsup(mod + "." + member + "() 实参过多")
+        unsup(mod + "." + member + "() too many arguments")
     argv: list[int] = []
     i: int = 0
     while i < len(args):
@@ -604,7 +676,7 @@ def natcls_modfn_gen(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str
         if len(k) > 1 and k[len(k) - 1] == "0":
             argv.append(e_const_int(m, f, 0))
         else:
-            unsup(mod + "." + member + "() 实参不足")
+            unsup(mod + "." + member + "() too few arguments")
         i += 1
     if len(p[5]) > 1 and p[5][0:1] == "#":
         argv.append(e_const_int(m, f, int(p[5][1:len(p[5])])))
@@ -649,7 +721,7 @@ def natcls_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, recv_ty: st
     base: str = natcls_strip_opt(recv_ty)
     ci: int = natcls_by_ty(base)
     if ci < 0:
-        unsup("原生模块类方法 " + attr + " 未建模")
+        unsup("native module class method " + attr + " not modeled")
         return -1
     if base == SP_POPEN_TY:
         return sp_popen_meth(m, f, env, n, fn0, attr)
@@ -689,13 +761,13 @@ def natcls_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, recv_ty: st
     if cls == "Path" and attr == "touch":
         # Path.touch discards pa_path_touch int result and returns const_none().
         if len(maybe_grp(n, "args:")) != 0 or natcls_kw_count(n) != 0:
-            unsup("Path.touch() 不收实参")
+            unsup("Path.touch() takes no arguments")
         recv_t: int = gen_expr(m, f, env, fn0.kids[0])
         e_call_rt(m, f, "pa_path_touch", IR_INT, [recv_t])
         return e_const_none(m, f)
     row: str = natcls_meth_row(ci, attr)
     if row == "":
-        unsup("原生模块类 " + base + " 没有方法 " + attr)
+        unsup("native module class " + base + " has no method " + attr)
         return -1
     p: list[str] = natcls_row_parts(row)
     sym: str = p[3]
@@ -703,10 +775,10 @@ def natcls_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, recv_ty: st
     ret: str = p[5]
     push: int = int(p[6])
     if natcls_kw_count(n) != 0:
-        unsup(base + "." + attr + "() 关键字实参未建模")
+        unsup(base + "." + attr + "() keyword arguments not modeled")
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) > len(kinds):
-        unsup(base + "." + attr + "() 实参过多")
+        unsup(base + "." + attr + "() too many arguments")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     argv: list[int] = [recv]
     i: int = 0
@@ -718,7 +790,7 @@ def natcls_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, recv_ty: st
         if len(k) > 1 and k[len(k) - 1] == "?":
             argv.append(e_const_int(m, f, 0))
         else:
-            unsup(base + "." + attr + "() 实参不足")
+            unsup(base + "." + attr + "() too few arguments")
         i += 1
     if len(p[7]) > 1 and p[7][0:1] == "#":
         argv.append(e_const_int(m, f, int(p[7][1:len(p[7])])))
@@ -851,14 +923,14 @@ def natcls_sub_cb_param_call(m: IrMod, n: Node, patterns: list[str]) -> None:
 def natcls_attr_gen(m: IrMod, f: IrFn, env: Env, n: Node, ci: int, attr: str) -> int:
     row: str = natcls_attr_row(ci, attr)
     if row == "":
-        unsup("原生模块类属性 " + attr + " 未建模")
+        unsup("native module class attribute " + attr + " not modeled")
         return -1
     p: list[str] = natcls_row_parts(row)
     recv: int = gen_expr(m, f, env, n.kids[0])
     argv: list[int] = [recv]
     if len(p[6]) > 1 and p[6][0:1] == "#":
         argv.append(e_const_int(m, f, int(p[6][1:len(p[6])])))
-    ret: str = p[4]
+    ret: str = natcls_ret_text(p[4])
     v: int = e_call_rt(m, f, p[3], ret, argv)
     if int(p[5]) == 1 and is_heap(m.imports, ret) == 1:
         rc_temp_push_borrowed(m, f, v)
@@ -873,14 +945,21 @@ def natcls_attr_ty(recv_ty: str, attr: str) -> str:
     row: str = natcls_attr_row(ci, attr)
     if row == "":
         return ""
-    return natcls_row_parts(row)[4]
+    return natcls_ret_text(natcls_row_parts(row)[4])
 
 
 def natcls_meth_dt_replace(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    # datetime.replace builds a 6-element field list of -1 sentinels overridden by kwargs.
+    if m.policy.call_binding:
+        base: int = eval_before_effect(m, f, env, fn0.kids[0], n)
+        vals: list[int] = datetime_values(m, f, env, n, 7, True)
+        vector: int = datetime_vector(m, f, vals, True)
+        result: int = e_call_rt(m, f, "pa_datetime_replace", "datetime", [base, vector])
+        rc_temp_push_borrowed(m, f, result)
+        return result
+    # Legacy canonical IR uses six slots with -1 sentinels.
     args: list[Node] = maybe_grp(n, "args:")
     if args:
-        unsup("datetime.replace() 只收关键字实参")
+        unsup("datetime.replace() takes keyword arguments only")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     six: int = e_const_int(m, f, 6)
     zero: int = e_const_int(m, f, 0)
@@ -903,10 +982,10 @@ def natcls_meth_dt_replace(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> i
                 if item == kn:
                     idx = j
             if idx < 0:
-                unsup("datetime.replace() 关键字 " + kn)
+                unsup("datetime.replace() keyword " + kn)
             kvn: list[Node] = n.groups[ig].kids
             if len(kvn) != 1:
-                unsup("datetime.replace() 关键字形态")
+                unsup("datetime.replace() keyword form")
             kat: str = expr_type(m, env, kvn[0])
             kav: int = gen_expr(m, f, env, kvn[0])
             kav = coerce(m, f, kav, kat, IR_INT)
@@ -921,7 +1000,7 @@ def natcls_meth_dt_replace(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> i
 def natcls_path_read_text(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     if args:
-        unsup("Path.read_text() 只收关键字实参")
+        unsup("Path.read_text() takes keyword arguments only")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     enc: int = e_const_int(m, f, 0)
     errs: int = e_const_int(m, f, 0)
@@ -931,10 +1010,10 @@ def natcls_path_read_text(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
         if gl.startswith("keyword ") and gl != "args:":
             kn: str = gl[8:len(gl) - 1]
             if kn not in ("encoding", "errors"):
-                unsup("Path.read_text() 关键字 " + kn)
+                unsup("Path.read_text() keyword " + kn)
             kvn: list[Node] = n.groups[ig].kids
             if len(kvn) != 1:
-                unsup("Path.read_text() 关键字形态")
+                unsup("Path.read_text() keyword form")
             kvt: str = expr_type(m, env, kvn[0])
             if kvt == IR_NONE:
                 gen_expr(m, f, env, kvn[0])
@@ -954,7 +1033,7 @@ def natcls_path_read_text(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> in
 def natcls_path_write_text(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
-        unsup("Path.write_text() 需要 1 个位置实参")
+        unsup("Path.write_text() needs 1 positional argument")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     aty: str = expr_type(m, env, args[0])
     av: int = gen_expr(m, f, env, args[0])
@@ -965,7 +1044,7 @@ def natcls_path_write_text(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> i
         if gl.startswith("keyword ") and gl != "args:":
             kvn: list[Node] = n.groups[ig].kids
             if len(kvn) != 1:
-                unsup("Path.write_text() 关键字形态")
+                unsup("Path.write_text() keyword form")
             gen_expr(m, f, env, kvn[0])
         ig += 1
     return e_call_rt(m, f, "pa_path_write_text", IR_INT, [recv, av])
@@ -975,7 +1054,7 @@ def natcls_path_mkdir(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     # Emit mode/parents/exist_ok defaults (0777, 0, 0) in param order before kwargs.
     args: list[Node] = maybe_grp(n, "args:")
     if args:
-        unsup("Path.mkdir() 只收关键字实参")
+        unsup("Path.mkdir() takes keyword arguments only")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     mode: int = e_const_int(m, f, 511)
     parents: int = e_const_int(m, f, 0)
@@ -987,7 +1066,7 @@ def natcls_path_mkdir(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
             kn: str = gl[8:len(gl) - 1]
             kvn: list[Node] = n.groups[ig].kids
             if len(kvn) != 1:
-                unsup("Path.mkdir() 关键字形态")
+                unsup("Path.mkdir() keyword form")
             kat: str = expr_type(m, env, kvn[0])
             kav: int = gen_expr(m, f, env, kvn[0])
             if kn == "mode":
@@ -997,7 +1076,7 @@ def natcls_path_mkdir(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
             elif kn == "exist_ok":
                 exist_ok = coerce(m, f, kav, kat, IR_BOOL)
             else:
-                unsup("Path.mkdir() 关键字 " + kn)
+                unsup("Path.mkdir() keyword " + kn)
         ig += 1
     e_call_rt_void(m, f, "pa_path_mkdir", [recv, mode, parents, exist_ok])
     return e_const_none(m, f)
@@ -1007,7 +1086,7 @@ def natcls_path_remove(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: st
     # unlink/rmdir convert Path via pa_path_str and reuse os.remove/os.rmdir.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 0 or natcls_kw_count(n) != 0:
-        unsup("Path." + attr + "() 不收实参")
+        unsup("Path." + attr + "() takes no arguments")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     s: int = e_call_rt(m, f, "pa_path_str", IR_STR, [recv])
     rc_temp_push_borrowed(m, f, s)
@@ -1021,7 +1100,7 @@ def natcls_path_remove(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: st
 def natcls_path_joinpath(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     # Chain pa_path_join per arg; 0 args returns receiver without copying.
     if natcls_kw_count(n) != 0:
-        unsup("Path.joinpath() 不收关键字实参")
+        unsup("Path.joinpath() takes no keyword arguments")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     args: list[Node] = maybe_grp(n, "args:")
     cur: int = recv
@@ -1040,10 +1119,10 @@ def natcls_path_joinpath(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int
 
 def natcls_pat_search(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, mode: int) -> int:
     if natcls_kw_count(n) != 0:
-        unsup("re.Pattern." + attr + "() 不收关键字实参")
+        unsup("re.Pattern." + attr + "() takes no keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
-        unsup("re.Pattern." + attr + "() 需要 1 个实参")
+        unsup("re.Pattern." + attr + "() needs 1 argument")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     aty: str = expr_type(m, env, args[0])
     av: int = gen_expr(m, f, env, args[0])

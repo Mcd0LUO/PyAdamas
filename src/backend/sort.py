@@ -1,6 +1,49 @@
 # Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
+# Introsort matching libstdc++ std::sort element ordering.
+SORT_THRESHOLD: int = 16
+
+
+def srt_cmp(s: list[int], e: list[int], a: int, b: int) -> bool:
+    if s[a] != s[b]:
+        return s[a] < s[b]
+    return e[a] < e[b]
+
+
+def srt_swap(idx: list[int], i: int, j: int) -> None:
+    t: int = idx[i]
+    idx[i] = idx[j]
+    idx[j] = t
+
+
+def srt_unguarded_linear_insert(idx: list[int], s: list[int], e: list[int], last: int) -> None:
+    value: int = idx[last]
+    nxt: int = last - 1
+    while srt_cmp(s, e, value, idx[nxt]):
+        idx[last] = idx[nxt]
+        last = nxt
+        nxt -= 1
+    idx[last] = value
+
+
+def srt_insertion_sort(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
+    if first == last:
+        return
+    i: int = first + 1
+    while i != last:
+        if srt_cmp(s, e, idx[i], idx[first]):
+            value: int = idx[i]
+            j: int = i
+            while j > first:
+                idx[j] = idx[j - 1]
+                j -= 1
+            idx[first] = value
+        else:
+            srt_unguarded_linear_insert(idx, s, e, i)
+        i += 1
+
+
 def srt_unguarded_insertion_sort(idx: list[int], s: list[int], e: list[int], first: int, last: int) -> None:
     i: int = first
     while i != last:
@@ -533,8 +576,8 @@ def mark_env_funcs(m: Module) -> None:
 # Infer DictTryGet value-output stack slot from try_get + branch + T-arm load.slot shape.
 # Output slot has no store.slot, a single load.slot in the T arm, and matches dict value type;
 # fail closed if ambiguous.
-# fuse_dict_tryget）：
-#   B: %c = call.rt pa_dict_try_get(%d, %k)   ; idx = S（fn.new_slot(get.ty)）
+# fuse_dict_tryget):
+#   B: %c = call.rt pa_dict_try_get(%d, %k)   ; idx = S (fn.new_slot(get.ty))
 #   B: branch %c, T, F
 #   T: ... %v = load.slot sS ...
 #
@@ -778,7 +821,7 @@ def dict_tryget_slot_o0(f: Func, bi: int, ii: int, vty: str) -> int:
 
 def gen_dict_tryget(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # Emit DictTryGet: found in %rax (bool), value written directly to frame slot via leaq 3rd arg.
-    # （inline_strdict_ && strdict_fast_shape(ty_of(args[0]))）。
+    # (inline_strdict_ && strdict_fast_shape(ty_of(args[0]))).
     sidx: int = dict_tryget_slot(f, st.cur_block, st.cur_pos)
     emit2(st, "movq", src_mop(f, st, ins.uses[0]), st.abi.arg_int[0])
     emit2(st, "movq", src_mop(f, st, ins.uses[1]), st.abi.arg_int[1])
@@ -787,7 +830,7 @@ def gen_dict_tryget(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
     if strdict_fast_shape(aty):
         callee = "pa_dict_try_get_str"
-    emit1(st, "call", callee)
+    emit_machine_call(st, callee)
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         d: str = dst_mop(f, st, ins.dst)
         if d != "%rax":
@@ -795,7 +838,7 @@ def gen_dict_tryget(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     # Derive slot tag on probe hit when tags are enabled (no-op otherwise).
     if slot_tagged(f, sidx):
         emit2(st, "movq", slot_home_mop(f, sidx), st.abi.arg_int[0])
-        emit1(st, "call", "pa_any_load_tag")
+        emit_machine_call(st, "pa_any_load_tag")
         emit2(st, "movq", "%rax", slot_tag_mem(f, sidx))
 
 
@@ -853,20 +896,20 @@ def emit_call_direct_abi(st: EmitState, m: Module, f: Func, ins: Inst,
     ptw: int = call_ptag_words_direct(m, ins)
     if m.types.tagged == 1:
         emit_ptag_call_pre(st, ptw, base)
-        emit1(st, "call", entry_ref(m.plan, ins.func))
+        emit_machine_call(st, entry_ref(m.plan, ins.func))
         emit_ptag_call_post(st)
     elif ptw > 0:
         emit2(st, "leaq", str(base) + "(%rsp)", "%r11")
-        emit1(st, "call", ".Lf" + str(ins.func) + "$pt")
+        emit_machine_call(st, ".Lf" + str(ins.func) + "$pt")
     elif ins.func == f.idx and f.self_body != "" and len(ins.uses) == 1:
         done: str = fresh_label(st, "self_leaf")
         emit2(st, "movq", st.abi.arg_int[0], "%rax")
         emit2(st, "cmpq", f.self_limit, "%rax")
         emit1(st, f.self_jcc, done)
-        emit1(st, "call", f.self_body)
+        emit_machine_call(st, f.self_body)
         emit(st, done + ":")
     else:
-        emit1(st, "call", entry_ref(m.plan, ins.func))
+        emit_machine_call(st, entry_ref(m.plan, ins.func))
 
 
 def emit_call_dst_tag_direct(st: EmitState, m: Module, f: Func, ins: Inst,
@@ -906,7 +949,7 @@ def tag_rt_call(st: EmitState, f: Func, ins: Inst) -> bool:
         emit2(st, "movq", src_mop(f, st, u0), st.abi.arg_int[0])
         emit2(st, "movq", tv, st.abi.arg_int[1])
         emit2(st, "movq", src_mop(f, st, ins.uses[2]), st.abi.arg_int[2])
-        emit1(st, "call", "pa_any_type_is")
+        emit_machine_call(st, "pa_any_type_is")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             d0: str = dst_mop(f, st, ins.dst)
             if d0 != "%rax":
@@ -918,7 +961,7 @@ def tag_rt_call(st: EmitState, f: Func, ins: Inst) -> bool:
             tv2 = tag_src(f, u0)
         emit2(st, "movq", src_mop(f, st, u0), st.abi.arg_int[0])
         emit2(st, "movq", tv2, st.abi.arg_int[1])
-        emit1(st, "call", "pa_any_dict_items")
+        emit_machine_call(st, "pa_any_dict_items")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             d1: str = dst_mop(f, st, ins.dst)
             if d1 != "%rax":
@@ -929,7 +972,7 @@ def tag_rt_call(st: EmitState, f: Func, ins: Inst) -> bool:
     if rt == "pa_repr_any" and len(ins.uses) == 1:
         emit2(st, "movq", src_mop(f, st, u0), st.abi.arg_int[0])
         emit2(st, "movq", tag_src(f, u0), st.abi.arg_int[1])
-        emit1(st, "call", "pa_repr_any_t")
+        emit_machine_call(st, "pa_repr_any_t")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             d2: str = dst_mop(f, st, ins.dst)
             if d2 != "%rax":
@@ -938,12 +981,12 @@ def tag_rt_call(st: EmitState, f: Func, ins: Inst) -> bool:
     if rt == "pa_print_any_repr" and len(ins.uses) == 1:
         emit2(st, "movq", src_mop(f, st, u0), st.abi.arg_int[0])
         emit2(st, "movq", tag_src(f, u0), st.abi.arg_int[1])
-        emit1(st, "call", "pa_print_any_repr_t")
+        emit_machine_call(st, "pa_print_any_repr_t")
         return True
     if rt == "pa_any_iter_list" and len(ins.uses) == 1:
         emit2(st, "movq", src_mop(f, st, u0), st.abi.arg_int[0])
         emit2(st, "movq", tag_src(f, u0), st.abi.arg_int[1])
-        emit1(st, "call", "pa_any_iter_list_t")
+        emit_machine_call(st, "pa_any_iter_list_t")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             d3: str = dst_mop(f, st, ins.dst)
             if d3 != "%rax":
@@ -1019,11 +1062,11 @@ def gen_rc_unknown_tagged(st: EmitState, f: Func, ins: Inst) -> None:
         fast = "pa_rc_dec"
     elif ins.rt == "pa_rc_temp_unknown":
         fast = "pa_rc_temp"
-    emit1(st, "call", fast)
+    emit_machine_call(st, fast)
     emit1(st, "jmp", done)
     emit(st, fb + ":")
     emit2(st, "movq", src_mop(f, st, v), st.abi.arg_int[0])
-    emit1(st, "call", ins.rt)
+    emit_machine_call(st, ins.rt)
     emit(st, done + ":")
 
 # Attach debug_origin metadata from --opt pipeline to emitted asm instructions.

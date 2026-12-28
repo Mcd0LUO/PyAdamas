@@ -53,7 +53,7 @@ bash tools/checkall.sh --win64               # native Windows standalone accepta
 | `--micro` / `--case NAME.py` | 0 | Small dual-tier set or named cases; `--case` is repeatable |
 | `--quick` | 0 | Local core regression |
 | `--light` / `--no-fixedpoint` | 0 | Full dual-tier corpus and oracle comparison; no fixed point or cold self-build |
-| `--merge` | 1 | One cold self-build (22 units, no cache) + `REQUIRED+EXTRA` core dual-tier corpus (214 cases) + full oracle comparison |
+| `--merge` | 1 | One cold self-build (22 units, no cache) + `REQUIRED+EXTRA` core dual-tier corpus (245 cases) + full oracle comparison |
 | `--release` / `--full` | 3 + 3 | Full corpus and both cold three-generation fixed points |
 | `--fixedpoint` | fixed-point lane | Monolithic fixed point; add `--units` for the production partition or `--both` for both |
 | `--win64` | Win64 fixed point | Native Windows acceptance; default `build/win`, report `gate-win64.json` |
@@ -160,7 +160,7 @@ pyadamas run tools/seed_probe.py
 | `fingerprints LOG` | Read full `bash tests/check_size.sh` output; list groups whose rebuilt sha256 mismatches; 0 log reported success, 1 mismatch, 2 incomplete or missing success record; never approves new hashes |
 | `fingerprint-patch LOG GROUP REASON` | Emit a unified diff for one group; use the full current log, review, check with `git apply --check`, apply, then rerun the split check; returns 2 if the digest is not unique or already registered |
 | `focus [PATH...]` | Select and deduplicate cases by path; no paths reads worktree changes; runs `checkall.sh --case` incrementally in both tiers; stdlib cases are selected by module name from tracked cases; no match returns 2; heuristic selection can miss cross-module and dynamic references; merge and release still need the full gate |
-| `affected [PATH...]` | Print selected cases and a gate suggestion (`--merge --full` for `src/`, `runtime/`, or other non-doc paths; `--quick` for docs/tests only; `runtime: ASan` for `runtime/`); no paths reads staged, unstaged, and untracked non-ignored changes vs `HEAD`; explicit paths bypass Git; does not run the gate |
+| `affected [PATH...]` | Print selected cases and a gate suggestion (`--merge` for `src/` or `runtime/`; `--release` for other non-doc paths; `--quick` for docs/tests only; `runtime: ASan` for `runtime/`); no paths reads staged, unstaged, and untracked non-ignored changes vs `HEAD`; explicit paths bypass Git; does not run the gate |
 | `test COMPILER [PATH...]` | Run affected-selected cases with the given compiler; check non-empty `# --- expect ---` output at O0 and O2; stop at first failure; accepts repo-root-relative paths only; no match or missing expect returns 2; quick feedback only, not a merge gate |
 
 `PYADAMAS_VERIFY_IR=1` verifies the Lower handoff and each optimization pass
@@ -532,7 +532,10 @@ compiler, runs alternate A/B with CPU pinning over multiple rounds, and judges
 by the paired per-round median ratio (`pair_x`). Exceeding thresholds returns
 nonzero. `--stability N` runs repeated stability checks across M=1/3/8.
 `build_rt.sh` relinks runtime objects and `check_rt.sh` compares case outputs
-between old and new `rt.o`.
+between old and new `rt.o`. For matching partitions, the candidate recompiles
+the core, math, network and vthread families. When the partitions differ,
+set `PYADAMAS_CANDIDATE_BUILD` to the separately built candidate directory
+and use `gate.py --baseline-build DIR` to compare two complete `rt.o` files.
 
 ```bash
 python3 tools/netbench/gate.py --runs 7 --ms 1,3,8
@@ -629,11 +632,13 @@ reference compiler (pass `--stage0 build/native/pyadamas` or set
   `PYADAMAS_BIN` (default `build/native/pyadamas`), `PYADAMAS_WIN64_AS`,
   `PYADAMAS_CROSS_CC`. Skips with exit 0 when the MinGW assembler or compiler
   is unavailable; exits 1 on check failure.
-- `build_win64_rt.sh`: parallel MinGW build of `rt_win64_full.a`, called from a
-  CMake custom command. Environment overrides `CC`, `SRC_DIR`, `OBJ_DIR`,
-  `OUT`, `AR`, `JOBS` (capped at 16), `LAUNCHER`, `WIN64_SEED_RT`,
-  `WIN64_NATIVE_CLANG`. Detects emulated TLS and falls back to Clang when
-  native PE TLS is required.
+- `build_win64_rt.sh`: standalone parallel build of `rt_win64_full.a` (CMake
+  cross-builds now compile the runtime as per-object rules with depfiles and
+  PCH dependencies instead of calling this script). Environment overrides
+  `CC`, `SRC_DIR`, `OBJ_DIR`, `OUT`, `AR`, `JOBS` (capped at 16),
+  `LAUNCHER`, `WIN64_SEED_RT`, `WIN64_NATIVE_CLANG`. Rebuilds only stale
+  objects from depfiles, archives exactly the current source list, and falls
+  back to Clang when native PE TLS is required.
 - `check_arm64_target.py`: `python3 tools/check_arm64_target.py COMPILER`.
   Compares Linux AArch64 ELF objects and programs under QEMU with CPython for
   the scalar subset.

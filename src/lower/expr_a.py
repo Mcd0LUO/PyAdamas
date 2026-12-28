@@ -60,6 +60,85 @@ def round_signed_input(n: Node, ty: str) -> bool:
     return False
 
 
+class NumericCallPlan:
+    # The runtime operation may need a wider representation than the result.
+    def __init__(self, args: list[Node], types: list[str], action: str, result: str) -> None:
+        self.args: list[Node] = args
+        self.types: list[str] = types
+        self.action: str = action
+        self.result: str = result
+        self.unary: UnaryTarget = NO_UNARY_TARGET
+
+
+def numeric_call_plan(m: IrMod, env: Env, n: Node, name: str) -> NumericCallPlan:
+    args: list[Node] = maybe_grp(n, "args:")
+    if name == "pow":
+        if len(args) != 2 and len(args) != 3:
+            unsup("pow argument count")
+        types: list[str] = []
+        for arg in args:
+            types.append(expr_type(m, env, arg))
+        if "big" in types:
+            return NumericCallPlan(args, types, "big", "big")
+        if len(args) == 3:
+            return NumericCallPlan(args, types, "widen_after_eval", IR_INT)
+        return NumericCallPlan(args, types, "scalar", IR_FLOAT if IR_FLOAT in types else IR_INT)
+    if name == "round":
+        if len(args) == 0 or len(args) > 2:
+            unsup("round argument count")
+        # Query ndigits only after emitting the first argument.
+        ty: str = expr_type(m, env, args[0])
+        if ty == "big":
+            return NumericCallPlan(args, [ty], "big", "big")
+        if round_signed_input(args[0], ty):
+            return NumericCallPlan(args, [ty], "signed", IR_INT)
+        if ty == IR_FLOAT:
+            return NumericCallPlan(args, [ty], "float", IR_INT if len(args) == 1 else IR_FLOAT)
+        return NumericCallPlan(args, [ty], "reject", "")
+    if len(args) != 1:
+        unsup("abs argument count")
+    return abs_call_plan(m.imports, args, expr_type(m, env, args[0]), False)
+
+
+def abs_call_plan(imports: PyImportContext, args: list[Node], operand: str,
+                  operator_form: bool) -> NumericCallPlan:
+    # operator.abs retains its own query fallback and narrower integer contract.
+    fallback: str = operand if operator_form else IR_INT
+    if operand == "complex":
+        return NumericCallPlan(args, [operand], "complex", IR_FLOAT)
+    method: UnaryTarget = unary_target(imports, "__abs__", operand)
+    if method.result != "" or method.error != "":
+        plan: NumericCallPlan = NumericCallPlan(args, [operand], "method", method.result)
+        plan.unary = method
+        if plan.result == "":
+            plan.result = fallback
+        return plan
+    if operand == IR_FLOAT or operand == "big":
+        return NumericCallPlan(args, [operand], operand, operand)
+    if operand == IR_INT or operand == IR_BOOL or (not operator_form and operand != "u64" and is_fixed_wide_ty(operand)):
+        return NumericCallPlan(args, [operand], "signed", fallback)
+    # Preserve the early query result; the emitter diagnoses after evaluation.
+    return NumericCallPlan(args, [operand], "reject", fallback)
+
+
+def emit_abs_plan(m: IrMod, f: IrFn, env: Env, absolute: NumericCallPlan, label: str) -> int:
+    operand: Node = absolute.args[0]
+    if absolute.action == "method":
+        return emit_unary_target(m, f, env, operand, absolute.unary)
+    av5: int = gen_expr(m, f, env, operand)
+    if absolute.action == "complex":
+        return e_call_rt(m, f, "pa_complex_abs", IR_FLOAT, [av5])
+    if absolute.action == "big":
+        r5b: int = e_call_rt(m, f, "pa_big_abs", "big", [av5])
+        rc_temp_push(m, f, r5b)
+        return r5b
+    if absolute.action == IR_FLOAT:
+        return e_call_rt(m, f, "pa_math_fabs", IR_FLOAT, [av5])
+    if absolute.action == "reject":
+        unsup(label + " on " + absolute.types[0])
+    return e_call_rt(m, f, "pa_abs_i64", IR_INT, [av5])
+
+
 def is_u64_const_leaf(n: Node) -> bool:
     # typecheck rewrites big u64 literals in big contexts to CK::Big
     # (unsigned decimal value; the bit pattern as i64 would be negative).

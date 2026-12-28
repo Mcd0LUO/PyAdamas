@@ -78,8 +78,8 @@ def opt_pipe_plan(strict: bool) -> list[str]:
         if name and not opt_pipe_covered(name):
             plan.append(name)
         elif strict and not name and opt_pipe_gate_default_on(slot.gate):
-            raise ValueError("pa -O2 管线缺槽 #" + str(index + 1) + " " +
-                             slot.reference + "（--opt-strict 拒绝假装 -O2）")
+            raise ValueError("pa -O2 pipeline missing slot #" + str(index + 1) + " " +
+                             slot.reference + " (--opt-strict refuses to pretend -O2)")
         # Always run the trailing fold here even if the slot is covered elsewhere.
         if slot.reference == PIPE_FOLD_TAIL_AFTER:
             plan.append("fold")

@@ -11,27 +11,17 @@ def inl_nn_flag(extra: InlineFacts, v: int) -> int:
     return 0
 
 
-def asm_nn_text(f: Func, nv: int) -> list[int]:
-    # Text-based non-negative bit computation (fallback when handoff pool is absent).
+def asm_nn_propagate(ins: Inst, nn: list[int]) -> None:
     # add/mul/sub are excluded (i64 wraps); load.slot is 0 at -O0.
-    nn: list[int] = zero_list(nv)
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.dst < 0 or ins.dst >= nv:
-                continue
-            if ins.op == "const.int":
-                if ins.ival >= 0:
-                    nn[ins.dst] = 1
-            elif ins.op == "bin.mod":
-                if len(ins.uses) > 1 and nn[ins.uses[1]] == 1:
-                    nn[ins.dst] = 1
-            elif ins.op == "bin.and":
-                if len(ins.uses) > 1 and (nn[ins.uses[0]] == 1 or nn[ins.uses[1]] == 1):
-                    nn[ins.dst] = 1
-            elif ins.op == "bin.shr":
-                if len(ins.uses) > 0 and nn[ins.uses[0]] == 1:
-                    nn[ins.dst] = 1
-    return nn
+    if ins.op == "bin.mod":
+        if len(ins.uses) > 1 and nn[ins.uses[1]] == 1:
+            nn[ins.dst] = 1
+    elif ins.op == "bin.and":
+        if len(ins.uses) > 1 and (nn[ins.uses[0]] == 1 or nn[ins.uses[1]] == 1):
+            nn[ins.dst] = 1
+    elif ins.op == "bin.shr":
+        if len(ins.uses) > 0 and nn[ins.uses[0]] == 1:
+            nn[ins.dst] = 1
 
 
 def asm_nn_window_bits(f: Func, nv: int) -> list[int]:
@@ -50,7 +40,7 @@ def asm_nn_window_bits(f: Func, nv: int) -> list[int]:
     d_si: list[int] = neg_list(nv)
     for bb in f.blocks:
         for ins in bb.insts:
-            if ins.dst >= 0 and ins.dst < nv:
+            if machine_unique_def(f, ins.dst):
                 d_op[ins.dst] = ins.op
                 d_si[ins.dst] = ins.sidx
     # Gather the three independent witnesses per slot once. Looking through
@@ -79,7 +69,7 @@ def asm_nn_window_bits(f: Func, nv: int) -> list[int]:
                     ctr[d_si[v_cmp]] = ctr[d_si[v_cmp]] | 4
     for bb in f.blocks:
         for ins in bb.insts:
-            if (ins.op == "load.slot" and ins.dst >= 0 and ins.dst < nv and
+            if (ins.op == "load.slot" and machine_unique_def(f, ins.dst) and
                     ins.sidx >= 0 and ins.sidx < f.n_named and ctr[ins.sidx] == 7):
                 seed[ins.dst] = 1
     return seed
@@ -108,17 +98,9 @@ def o2_nn_apply(f: Func, nn: list[int], seed: list[int]) -> None:
     while p < 2:
         for bb in f.blocks:
             for ins in bb.insts:
-                if ins.dst < 0 or ins.dst >= nv:
+                if not machine_unique_def(f, ins.dst):
                     continue
-                if ins.op == "bin.mod":
-                    if len(ins.uses) > 1 and win[ins.uses[1]] == 1:
-                        win[ins.dst] = 1
-                elif ins.op == "bin.and":
-                    if len(ins.uses) > 1 and (win[ins.uses[0]] == 1 or win[ins.uses[1]] == 1):
-                        win[ins.dst] = 1
-                elif ins.op == "bin.shr":
-                    if len(ins.uses) > 0 and win[ins.uses[0]] == 1:
-                        win[ins.dst] = 1
+                asm_nn_propagate(ins, win)
         p += 1
     v = 0
     while v < n:
@@ -138,16 +120,11 @@ def o2_nn_apply(f: Func, nn: list[int], seed: list[int]) -> None:
 def asm_nn_window(f: Func, nn: list[int]) -> None:
     # Merge window bits into text recomputation before applying -O2 handoff overrides.
     seed: list[int] = asm_nn_window_bits(f, f.nv)
-    v: int = 0
-    while v < f.nv:
-        if seed[v] == 1:
-            nn[v] = 1
-        v += 1
     o2_nn_apply(f, nn, seed)
 
 # Exact unsigned upper bound, or -1 when the sign or bound is unknown.
 def word_ceiling(f: Func, st: EmitState, v: int) -> int:
-    if v < 0 or f.def_count[v] != 1 or f.vtypes[v] != "int":
+    if not machine_unique_def(f, v) or f.vtypes[v] != "int":
         return -1
     if f.cdef_val[v] >= 0:
         return f.cdef_val[v]
@@ -214,15 +191,11 @@ def int_select_enabled(f: Func) -> int:
 
 
 def int_const_value(f: Func, v: int) -> int:
-    # gimm_val preserves negative int32 constants; cdef_val uses -1 as unknown sentinel,
-    # so fall back only for non-negative or wide constants such as 2^31.
+    # The int32 immediate cache is not a separate proof of the value.
     if v < 0 or v >= len(f.cdef_val):
         return BIG
-    if v < len(f.gimm_val) and f.gimm_val[v] != BIG:
-        return f.gimm_val[v]
-    c: int = f.cdef_val[v]
-    if c >= 0:
-        return c
+    if v < len(f.cdef_known) and f.cdef_known[v] == 1:
+        return f.cdef_val[v]
     return BIG
 
 
@@ -452,7 +425,7 @@ def gen_vcall_static(st: EmitState, f: Func, ins: Inst) -> None:
         abi_ptag_clear_r10(st)
     if f.plan.opt2 == 0:
         emit1(st, "xorl", "%eax, %eax")
-    emit1(st, "call", "*" + str(ins.ival * 8) + "(%r11)")
+    emit_machine_call(st, "*" + str(ins.ival * 8) + "(%r11)")
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         dty: str = f.vtypes[ins.dst] if ins.dst < len(f.vtypes) else ""
         d: str = dst_mop(f, st, ins.dst)

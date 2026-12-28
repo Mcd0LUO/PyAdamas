@@ -345,8 +345,9 @@ def gen_hash_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(args) != 1:
         unsup("hash argument count")
     at: str = expr_type(m, env, args[0])
-    if dunder_unary_ret(m.imports, "__hash__", at) == IR_INT:
-        return gen_dunder_unary_named(m, f, env, args[0], at, "__hash__")
+    hash_method: UnaryTarget = unary_target(m.imports, "__hash__", at)
+    if hash_method.result == IR_INT:
+        return emit_unary_target(m, f, env, args[0], hash_method)
     av: int = gen_expr(m, f, env, args[0])
     if at == IR_FLOAT:
         return e_call_rt(m, f, "pa_hash_f64", IR_INT, [av])

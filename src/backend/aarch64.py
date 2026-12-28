@@ -118,6 +118,16 @@ def arm_instruction(m: IRModule, abi: TargetABI, ins: IRInst, label: str, slots:
         return "b " + label + args + "\n"
     if op == "branch":
         edges: list[int] = ir_inst_bb_targets(ins)
+        cond_ty: str = types[ins.uses[0]]
+        if cond_ty == "float":
+            # NaN is true; -0.0 is false. FCMP sets Z=0 for unordered and unequal.
+            return ("ldr x9, " + arm_home(base + ins.uses[0]) + "\nfmov d0, x9\nfcmp d0, #0.0\n" +
+                    "b.ne " + label + "bb" + str(edges[0]) + "\nb " + label + "bb" + str(edges[1]) + "\n")
+        if cond_ty == "str":
+            return ("ldr x9, " + arm_home(base + ins.uses[0]) + "\nldr x9, [x9]\ncbnz x9, " +
+                    label + "bb" + str(edges[0]) + "\nb " + label + "bb" + str(edges[1]) + "\n")
+        if cond_ty != "int" and cond_ty != "bool" and cond_ty != "None":
+            raise ValueError("arm64: unsupported branch type " + cond_ty)
         return ("ldr x9, " + arm_home(base + ins.uses[0]) + "\ncbnz x9, " + label + "bb" + str(edges[0]) +
                 "\nb " + label + "bb" + str(edges[1]) + "\n")
     if op == "return":
@@ -164,14 +174,19 @@ def arm_instruction(m: IRModule, abi: TargetABI, ins: IRInst, label: str, slots:
         out = "ldr x9, " + arm_home(base + v) + "\n"
         if op == "mov":
             return out + "str x9, " + arm_home(base + ins.dst) + "\n"
-        if ty not in ("int", "float", "bool"):
+        if ty not in ("int", "float", "bool", "str", "None"):
             raise ValueError("arm64: unsupported conversion from " + ty)
         if op == "un.neg":
             out += "eor x9, x9, #0x8000000000000000\n" if ty == "float" else "neg x9, x9\n"
         elif op == "un.bitnot":
             out += "mvn x9, x9\n"
         elif op == "un.not" or ins.typ == "bool":
-            out += "fmov d0, x9\nfcmp d0, #0.0\n" if ty == "float" else "cmp x9, #0\n"
+            if ty == "float":
+                out += "fmov d0, x9\nfcmp d0, #0.0\n"
+            elif ty == "str":
+                out += "ldr x9, [x9]\ncmp x9, #0\n"
+            else:
+                out += "cmp x9, #0\n"
             out += "cset x9, eq\n" if op == "un.not" else "cset x9, ne\n"
         elif ins.typ == "float" and ty != "float":
             out += "scvtf d0, x9\nfmov x9, d0\n"

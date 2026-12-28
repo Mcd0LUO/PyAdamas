@@ -83,7 +83,7 @@ def gen_range_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     #   eval step for 3 args; finally pa_range_new(start, stop, step) (push_temp).
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) < 1 or len(args) > 3:
-        unsup("range() 参数个数")
+        unsup("range() argument count")
     start: int = e_const_int(m, f, 0)
     stop: int = gen_expr(m, f, env, args[0])
     at0: str = expr_type(m, env, args[0])
@@ -140,32 +140,36 @@ def dict_get_ty(m: IrMod, env: Env, n: Node, bty: str) -> str:
     if len(ad) == 1:
         return m.semantic.types.dict_value(bty) + " | None"
     if len(ad) != 2:
-        unsup("dict.get 参数个数")
+        unsup("dict.get argument count")
     return m.semantic.types.dict_value(bty)
 
 
 def gen_dict_get(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, bty: str) -> int:
-    # Evaluate recv first; key/default coerce to the dict key/value types;
-    # one arg -> pa_dict_get_opt(recv, key), two args ->
-    # pa_dict_get_or(recv, key, default).
+    # Evaluate receiver, key, default in order. A numeric lookup must not
+    # narrow the probe as if assigning it into the key domain.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1 and len(args) != 2:
-        unsup("dict.get 参数个数")
+        unsup("dict.get argument count")
     kt: str = m.semantic.types.dict_key(bty)
     vt: str = m.semantic.types.dict_value(bty)
     base: int = eval_before_args(m, f, env, fn0.kids[0], args, 0)
     kty: str = expr_type(m, env, args[0])
-    decl_cross_guard(kty, kt, "dict.get key")
+    numeric: bool = numeric_key_probe(m, kt, kty)
+    if not numeric:
+        decl_cross_guard(kty, kt, "dict.get key")
     kv: int = eval_before_args(m, f, env, args[0], args, 1)
-    kv = coerce_receiver(m, f, kv, kty, kt)
+    kv = coerce_receiver(m, f, kv, kty, "unknown" if numeric else kt)
     if dict_scalar_join(m, env, args, vt):
-        return dict_dynamic_result(m, f, env, args, vt, base, kv, "pa_dict_get_scalar")
+        scalar_op: str = "pa_dict_get_scalar_numeric" if numeric else "pa_dict_get_scalar"
+        return dict_dynamic_result(m, f, env, args, vt, base, kv, scalar_op)
     if len(args) == 1:
-        return e_call_rt(m, f, "pa_dict_get_opt", vt + " | None", [base, kv])
+        opt_op: str = "pa_dict_get_opt_numeric" if numeric else "pa_dict_get_opt"
+        return e_call_rt(m, f, opt_op, vt + " | None", [base, kv])
     dty: str = expr_type(m, env, args[1])
     dv: int = gen_expr(m, f, env, args[1])
     dv = coerce_receiver(m, f, dv, dty, vt)
-    return e_call_rt(m, f, "pa_dict_get_or", vt, [base, kv, dv])
+    get_op: str = "pa_dict_get_or_numeric" if numeric else "pa_dict_get_or"
+    return e_call_rt(m, f, get_op, vt, [base, kv, dv])
 
 
 def bytes_method_ret_ty(attr: str) -> str:
@@ -178,7 +182,7 @@ def bytes_method_ret_ty(attr: str) -> str:
             attr == "lstrip" or attr == "rstrip" or attr == "replace" or
             attr == "join"):
         return "bytes"
-    if attr == "split":
+    if attr in ("split", "splitlines"):
         return "list[bytes]"
     if attr in ("find", "rfind", "rindex", "index", "count"):
         return IR_INT
@@ -549,36 +553,27 @@ def fn_signature_text(m: IrMod, fi: int, result_ty: str) -> str:
     return s
 
 
-def builtin_name_shadowed(m: IrMod, env: Env, nm: str) -> bool:
-    # Name is shadowed by a user function/local slot/global binding; checks only env and
-    # function table, avoiding misreading synthetic len/abs globals (gadd) as user bindings.
-    if fn_find(m, nm) > 0:
-        return True
-    return env.find(nm) >= 0
+def resolve_call_name(semantic: SemanticModel, env: Env, name: str) -> int:
+    # Positive: declaration id, zero: lexical value only, negative: builtin
+    # candidate. Synthetic globals (len, abs) do not create lexical bindings.
+    fi: int = semantic.function_id(name)
+    if fi > 0:
+        return fi
+    if env.find(name) >= 0:
+        return 0
+    return -1
 
 
-def user_name_bound(m: IrMod, f: IrFn, env: Env, nm: str) -> bool:
-    # User-binding check at a name call site (same as builtin_name_shadowed, plus local slots).
-    if fn_find(m, nm) > 0:
-        return True
-    if fn_slot_find(f, nm) >= 0:
-        return True
-    return env.find(nm) >= 0
-
-
-def shadowed_call_ret_ty(m: IrMod, env: Env, n: Node, fn0: Node, cnm: str) -> str:
-    # Call result type after a user binding shadows a builtin name (dispatch order matches gen_call_bound_name).
-    fi_g: int = fn_find(m, cnm)
-    if (fi_g > 0 and m.fn_gen[fi_g - 1] == 1 and env.find(cnm) < 0 and
-            cm_func_has(m, fi_g) == 0):
-        return m.semantic.call_type(fi_g - 1)
+def shadowed_call_ret_ty(m: IrMod, env: Env, n: Node, fn0: Node, cnm: str, fi: int) -> str:
+    if (fi > 0 and m.fn_gen[fi - 1] == 1 and env.find(cnm) < 0 and
+            cm_func_has(m, fi) == 0):
+        return m.semantic.call_type(fi - 1)
     vfty: str = value_func_ty(m, env, cnm)
     if vfty != "":
         result_id: int = m.semantic.types.resolve(vfty).result
         if result_id < 0:
             unsup("call of non-function value " + cnm)
         return m.semantic.types.nodes[result_id].text
-    fi: int = fn_find(m, cnm)
     if env.find(cnm) >= 0 or gfind(m, cnm) >= 0:
         pci_c: int = pymodcls_by_ty(m.imports, expr_type(m, env, fn0))
         if pci_c >= 0:
@@ -773,9 +768,11 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         else:
             kwty = "unknown"
         kown = own_kind_of(m.imports, kwty)
-    args: list[Node] = positional_segments(m, env, n)
+    raw: list[str] = []
     np_sk: int = meth_nposonly(m.fn_nodes[fi - 1], 0)
-    if invalid_static_call(m, f, env, n, pn, meta, np_sk):
+    plan: BindingPlan = plan_binding(n, positional_segments(m, env, n), pn, npos, np_sk, nb, raw)
+    args: list[Node] = plan.positional
+    if invalid_static_call(m, f, env, plan, pn, meta):
         return zero_value(m, f, m.semantic.call_type(fi - 1))
     pos_i: int = 0
     i = 0
@@ -812,7 +809,7 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
                     jj += 1
                 i += 1
                 continue
-            if (hv == 0 or (i + 1 == len(args) and pos_i < npos)) and m.policy.call_binding and (ty_is_list_ty(stt) == 1 or ty_is_tuple_ty(stt) == 1 or stt == "unknown"):
+            if m.policy.call_binding and plan.deferred_star(i, pos_i, hv, stt, True):
                 pos_i = fixed_star(m, f, env, n, args, i, pos_i, npos, pn, stt, pending, bty)
                 i += 1
                 continue
@@ -860,35 +857,16 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
             i += 1
             continue
         if pos_i < npos:
-            expw: str = m.expect
-            m.expect = want[pos_i]
-            aty: str = expr_type(m, env, a)
-            check_dynamic_list_param(m, f, env, m.fn_nodes[fi - 1], pn[pos_i], a, aty, want[pos_i])
-            av: int = -1
-            if want[pos_i] == "big":
-                aty = "big"
-                av = gen_big_value(m, f, env, a)
-            elif dynamic_dict_literal(a, want[pos_i]):
-                av = gen_dict_literal(m, f, env, a, want[pos_i])
-                aty = want[pos_i]
-            elif boxed_list_literal(a, aty, want[pos_i]):
-                av = gen_list_typed_literal(m, f, env, a, want[pos_i], 1)
-                aty = want[pos_i]
-            else:
-                av = gen_expr(m, f, env, a)
-            m.expect = expw
-            pin_argument(m, f, av, pins)
-            bound[pos_i] = av
-            bty[pos_i] = aty
+            emit_fixed_positional(m, f, env, m.fn_nodes[fi - 1], pn, want, pos_i, a, pins, bound, bty)
             pos_i += 1
             i += 1
             continue
         if hv == 0:
             unsup("too many positional arguments for " + cnm)
-        aty = expr_type(m, env, a)
+        aty: str = expr_type(m, env, a)
         expv: str = m.expect
         m.expect = vty
-        av = gen_expr(m, f, env, a)
+        av: int = gen_expr(m, f, env, a)
         m.expect = expv
         if vlist < 0:
             z0 = e_const_int(m, f, 0)
@@ -906,59 +884,11 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
         e_call_rt_void(m, f, "pa_list_append", [vlist, av, harg])
         pos_i += 1
         i += 1
-    kwd = keyword_pack(m, f, env, n, kdty)
+    kwd = emit_keyword_pack(m, f, env, plan, kdty, False)
     packed: int = kwd
-    i = 0
-    while packed < 0 and i < len(n.groups):
-        g: Group = n.groups[i]
-        lab: str = g.label
-        if not lab.startswith("keyword ") or lab == "args:":
-            i += 1
-            continue
-        if lab == "keyword **:":
-            unsup("dynamic call **kwargs")
-        knm: str = lab[8:len(lab) - 1]
-        kval: Node = g.kids[0]
-        ki: int = -1
-        j: int = np_sk
-        while j < nb:
-            if pn[j] == knm:
-                ki = j
-                break
-            j += 1
-        if ki >= 0:
-            if bound[ki] != -1:
-                unsup("got multiple values for argument '" + knm + "'")
-            if dynamic_dict_literal(kval, want[ki]):
-                bound[ki] = gen_dict_literal(m, f, env, kval, want[ki])
-                bty[ki] = want[ki]
-            elif kval.head == "List" and boxed_list_literal(kval, expr_type(m, env, kval), want[ki]):
-                bound[ki] = gen_list_typed_literal(m, f, env, kval, want[ki], 1)
-                bty[ki] = want[ki]
-            else:
-                bty[ki] = expr_type(m, env, kval)
-                check_dynamic_list_param(m, f, env, m.fn_nodes[fi - 1], pn[ki], kval, bty[ki], want[ki])
-                bound[ki] = gen_expr(m, f, env, kval)
-            pin_argument(m, f, bound[ki], pins)
-        elif hk == 1:
-            if kwd < 0:
-                d1: int = e_const_int(m, f, 1)
-                d2: int = e_const_int(m, f, 1)
-                d3: int = e_const_int(m, f, kown)
-                dm1: int = e_const_int(m, f, -1)
-                dm2: int = e_const_int(m, f, -1)
-                kwd = e_call_rt(m, f, "pa_dict_new", kdty,
-                                [d1, d2, d3, dm1, dm2])
-                rc_temp_push(m, f, kwd)
-            kty: str = expr_type(m, env, kval)
-            kv: int = gen_expr(m, f, env, kval)
-            kv = coerce(m, f, kv, kty, kwty)
-            retain_elem_kind(m, f, kv, kown, kwty)
-            kstr: int = e_const_str(m, f, intern_str(m, knm))
-            e_call_rt_void(m, f, "pa_dict_set", [kwd, kstr, kv])
-        else:
-            unsup("unexpected keyword argument '" + knm + "'")
-        i += 1
+    if packed < 0:
+        kwd = emit_explicit_keywords(m, f, env, plan, m.fn_nodes[fi - 1], pn, want, pins, bound,
+                                     bty, hk, kdty, kwty, kown, True)
     # Defaults: positional params first (ascending), then kwonly params (ascending).
     if packed >= 0:
         bind_keyword_pack(m, f, env, packed, np_sk, pn, pending, bound, bty, meta, m.fn_nodes[fi - 1], want, fi, callee)

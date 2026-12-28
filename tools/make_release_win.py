@@ -69,7 +69,7 @@ def main() -> int:
             sys.stderr.write("release archive is missing bin/pyadamas.exe\n")
             return 1
         src = tmp / "example.py"
-        src.write_text("import math\nprint(math.sqrt(81.0))\n", encoding="utf-8")
+        src.write_text("import math\nimport calendar\nfrom urllib.parse import quote\nprint(math.sqrt(81.0))\nprint(calendar.timegm((1970,1,1,0,0,0)))\nprint(quote(\"a b\"))\n", encoding="utf-8")
         env = {
             k: v
             for k, v in os.environ.items()
@@ -83,7 +83,7 @@ def main() -> int:
                 stderr=subprocess.DEVNULL,
                 timeout=180,
             )
-            if result != b"9.0\n":
+            if result != b"9.0\n0\na%20b\n":
                 sys.stderr.write(f"release smoke failed: {result!r}\n")
                 return 1
         out = dest / archive.name

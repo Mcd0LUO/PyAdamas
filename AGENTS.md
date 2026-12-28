@@ -26,7 +26,7 @@ evolve.
    only when changing `runtime/` memory paths or fixing UAF/out-of-bounds bugs
    (section 3).
 2. **The gate includes both O0 and O2**: `--light`/`--release`/`--win64` cover the
-   full corpus; `--merge` is the `REQUIRED+EXTRA` core set (214 cases);
+   full corpus; `--merge` is the `REQUIRED+EXTRA` core set;
    `--micro`/`--smoke`/`--case` are subsets. `tools/difftest.sh` is an old tool
    and must not replace `--merge`.
 3. **Prefer existing scripts** (section 5) over hand-rolled `find | xargs` or
@@ -133,8 +133,8 @@ an error).
 ## 6. Writing tests
 
 - **New tests are not numbered**; use meaningful filenames. The two-tier behavior
-  corpus lives in `tests/run/*.py` (currently 934 files) plus 10 fixed named cases
-  = `select_cases(full=True)` 944 cases. `tests/compiler/` fixtures (`asm_cases`,
+  corpus lives in `tests/run/*.py` plus 10 fixed named cases
+  = `select_cases(full=True)`. `tests/compiler/` fixtures (`asm_cases`,
   `e2e_cases`, `io_cases`, etc.) are checked by `bootstrap/check_cases.py`
   (oracle lane) and CTest.
 - Do not use `f<number>` prefixes; do not print wall-clock time; output must be

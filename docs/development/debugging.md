@@ -66,7 +66,7 @@ All objects go through the single allocator `rc_alloc_core` in `runtime/rt_core.
 | list / tuple (including small lists with inline buffers) | `pa_list_new*` -> `rc_alloc_ex` |
 | dict / set | `pa_dict_new` / `set_from_list` -> `rc_alloc(_ex)` |
 | class instances / closures / range / struct | generated code `ObjNew` / `ClosureNew` etc. -> `rc_alloc` |
-| generator frames / coroutines / await objects | `rt_gen.c` / `rt_async.c` -> `rc_alloc` |
+| generator frames / coroutines / await objects | `rt_gen.c` / `rt_async_await.c` -> `rc_alloc` |
 | exception values / exception classes | `rt_exc.c` -> `rc_alloc` |
 | big (limbs inline in the block) | `rt_big.c` -> `rc_alloc_ex` |
 | CPython bridge float boxes / dynamic JSON null/bool boxes | `rc_alloc` (small leaf objects) |

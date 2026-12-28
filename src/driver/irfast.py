@@ -1044,6 +1044,7 @@ def pc_bind_backend(ctx: ModuleContext, im: IrMod, m: Module) -> None:
     bind_output_plan(m.plan, im.identity, ctx.build.opt2, ctx.build.link_closure)
     bind_output_plan_target(m.plan, ctx.build.target)
     m.plan.policy = im.policy
+    m.types.boxed_optionals = im.policy.dynamic_values
     facts: LoweringFacts = im.facts
     if len(m.funcs) != len(facts.frames):
         raise ValueError("backend function count does not match lowering result")

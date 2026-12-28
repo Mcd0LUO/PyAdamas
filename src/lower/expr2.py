@@ -92,6 +92,9 @@ def dyn_heap_elem(scope_ctx: PyImportContext, et: str) -> bool:
 def dyn_assign_check(m: IrMod, f: IrFn, v: int, src_ty: str, want: str) -> None:
     # Check Any/unknown writes into annotated targets: list[cls] checks class id
     # (kind=2); other heap lists check elem_kind==1 (kind=4). Class instances skip.
+    if src_ty == "unknown" and want.startswith("dict[") and want.find(" | None") >= 0:
+        dyn_emit_nested_check(m, f, v, want)
+        return
     if src_ty != "unknown" or not want.startswith("list[") or len(want) <= 6:
         return
     et: str = want[5:len(want) - 1]

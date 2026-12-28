@@ -1,7 +1,7 @@
 // Win64 ABI bridge for pa_any_*_t returning 16-byte PaAnyPair ({payload, tag}).
 // Microsoft x64 ABI returns 16-byte structs via a hidden RCX out-pointer rather than RAX/RDX.
 // Retained only for ABI compatibility with legacy objects; new code passes a caller-stack slot.
-#include "rt_internal.h"
+#include "rt_api_values.h"
 
 #if defined(_WIN32)
 

@@ -11,8 +11,8 @@
 # Unsupported constructs raise ValueError (exit 2) rather than emitting wrong asm.
 #
 # Runtime ABI: strings, lists, and float printing call exported runtime symbols directly.
-# （pa_str_from_cstr / pa_str_concat / pa_str_from_i64 / pa_str_from_f64 / pa_list_new /
-#  pa_list_append / pa_list_get / pa_list_set / pa_print_str / pa_print_f64），
+# (pa_str_from_cstr / pa_str_concat / pa_str_from_i64 / pa_str_from_f64 / pa_list_new /
+#  pa_list_append / pa_list_get / pa_list_set / pa_print_str / pa_print_f64),
 # The native fallback backend does not manage RC.
 import sys
 import time
@@ -242,7 +242,15 @@ FREGS: list[str] = ["%xmm0", "%xmm1", "%xmm2", "%xmm3", "%xmm4", "%xmm5", "%xmm6
 
 # sparse syntax transfer. Line numbers are global; no desugaring,
 # symbol binding or synthetic name allocation occurs in the workers.
-def pc_tree_write(nodes: list[Node], fields: list[str]) -> None:
+class ParseBuffer:
+    # Validate each transfer once. Passing the full list as a typed parameter
+    # on every recursive call makes the dynamic entry check quadratic.
+    def __init__(self, fields: list[str]) -> None:
+        self.fields: list[str] = fields
+
+
+def pc_tree_write(nodes: list[Node], buf: ParseBuffer) -> None:
+    fields: list[str] = buf.fields
     fields.append(str(len(nodes)))
     for n in nodes:
         fields.append(n.kind)
@@ -259,47 +267,50 @@ def pc_tree_write(nodes: list[Node], fields: list[str]) -> None:
             flags += 4
         fields.append(str(n.line * 8 + flags))
         if flags & 1:
-            pc_tree_write(n.kids, fields)
+            pc_tree_write(n.kids, buf)
         if flags & 2:
             fields.append(str(len(n.groups)))
             for g in n.groups:
                 fields.append(g.label)
-                pc_tree_write(g.kids, fields)
+                pc_tree_write(g.kids, buf)
         if flags & 4:
             fields.append(n.params)
             fields.append(n.ftext)
-            pc_tree_strings(n.labels, fields)
-            pc_tree_strings(n.imp_names, fields)
-            pc_tree_strings(n.patterns, fields)
+            pc_tree_strings(n.labels, buf)
+            pc_tree_strings(n.imp_names, buf)
+            pc_tree_strings(n.patterns, buf)
             fields.append(lower_pack_ints(n.pat_lines))
             fields.append(lower_pack_ints(n.branch_lines))
             fields.append(str(len(n.args_info)))
             for a in n.args_info:
                 fields.append(a.name)
                 fields.append(a.kind)
-                pc_tree_write([a.ann], fields)
+                pc_tree_write([a.ann], buf)
             # Function pannot aliases argument annotations. Class decorator
             # expressions are likewise shared by the two parser views.
             if len(n.pannot) != 0 and len(n.pannot) != len(n.args_info):
                 raise ValueError("unusual parameter annotation layout")
             fields.append(str(len(n.pannot)))
-            pc_tree_write(n.defaults, fields)
-            pc_tree_write(n.kw_defaults, fields)
-            pc_tree_write(n.elsebody, fields)
-            pc_tree_write(n.exc_types, fields)
-            pc_tree_write(n.decorators, fields)
+            pc_tree_write(n.defaults, buf)
+            pc_tree_write(n.kw_defaults, buf)
+            pc_tree_write(n.elsebody, buf)
+            pc_tree_write(n.exc_types, buf)
+            pc_tree_write(n.decorators, buf)
 
-def pc_tree_strings(items: list[str], fields: list[str]) -> None:
+def pc_tree_strings(items: list[str], buf: ParseBuffer) -> None:
+    fields: list[str] = buf.fields
     fields.append(str(len(items)))
     for item in items:
         fields.append(item)
 
-def pc_tree_text(data: list[str], cursor: list[int]) -> list[str]:
+def pc_tree_text(buf: ParseBuffer, cursor: list[int]) -> list[str]:
+    data: list[str] = buf.fields
     lo: int = cursor[0] + 1
     cursor[0] = lo + int(data[lo - 1])
     return data[lo:cursor[0]]
 
-def pc_tree_read(data: list[str], cursor: list[int]) -> list[Node]:
+def pc_tree_read(buf: ParseBuffer, cursor: list[int]) -> list[Node]:
+    data: list[str] = buf.fields
     nodes: list[Node] = []
     count: int = int(data[cursor[0]])
     cursor[0] += 1
@@ -310,21 +321,21 @@ def pc_tree_read(data: list[str], cursor: list[int]) -> list[Node]:
         n.line = code // 8
         cursor[0] = pos + 3
         if code & 1:
-            n.kids = pc_tree_read(data, cursor)
+            n.kids = pc_tree_read(buf, cursor)
         if code & 2:
             groups: int = int(data[cursor[0]])
             cursor[0] += 1
             while len(n.groups) < groups:
                 label: str = data[cursor[0]]
                 cursor[0] += 1
-                add_group(n, label, pc_tree_read(data, cursor))
+                add_group(n, label, pc_tree_read(buf, cursor))
         if code & 4:
             n.params = data[cursor[0]]
             n.ftext = data[cursor[0]+1]
             cursor[0] += 2
-            n.labels = pc_tree_text(data, cursor)
-            n.imp_names = pc_tree_text(data, cursor)
-            n.patterns = pc_tree_text(data, cursor)
+            n.labels = pc_tree_text(buf, cursor)
+            n.imp_names = pc_tree_text(buf, cursor)
+            n.patterns = pc_tree_text(buf, cursor)
             n.pat_lines = lower_unpack_ints(data[cursor[0]])
             n.branch_lines = lower_unpack_ints(data[cursor[0]+1])
             argc: int = int(data[cursor[0]+2])
@@ -332,22 +343,22 @@ def pc_tree_read(data: list[str], cursor: list[int]) -> list[Node]:
             while len(n.args_info) < argc:
                 a: ArgRec = make_arg(data[cursor[0]], data[cursor[0]+1])
                 cursor[0] += 2
-                a.ann = pc_tree_read(data, cursor)[0]
+                a.ann = pc_tree_read(buf, cursor)[0]
                 n.args_info.append(a)
             na: int = int(data[cursor[0]])
             cursor[0] += 1
             while len(n.pannot) < na:
                 n.pannot.append(n.args_info[len(n.pannot)].ann)
-            n.defaults = pc_tree_read(data, cursor)
-            n.kw_defaults = pc_tree_read(data, cursor)
-            n.elsebody = pc_tree_read(data, cursor)
-            n.exc_types = pc_tree_read(data, cursor)
-            n.decorators = pc_tree_read(data, cursor)
+            n.defaults = pc_tree_read(buf, cursor)
+            n.kw_defaults = pc_tree_read(buf, cursor)
+            n.elsebody = pc_tree_read(buf, cursor)
+            n.exc_types = pc_tree_read(buf, cursor)
+            n.decorators = pc_tree_read(buf, cursor)
             n.dec_exprs = n.decorators
         nodes.append(n)
     return nodes
 
-def pc_parse_segment(rows: list[str], lo: int, hi: int) -> Node:
+def pc_parse_segment(rows: list[str], lo: int, hi: int, canonical: int = 0) -> Node:
     text: str = chr(10).join(rows[lo:hi])
     if hi < len(rows):
         text += chr(10)
@@ -357,17 +368,19 @@ def pc_parse_segment(rows: list[str], lo: int, hi: int) -> Node:
     tokens: list[Tok] = lex.run()
     if lex.paren != 0 or (hi < len(rows) and not lex.line_start):
         raise ValueError("continuation across parser boundary")
-    return Parser(tokens).parse()
+    parser: Parser = Parser(tokens)
+    parser.canonical_parse = canonical
+    return parser.parse()
 
-def pc_parse_child(rows: list[str], lo: int, hi: int, fd: int) -> int:
-    tree: Node = pc_parse_segment(rows, lo, hi)
+def pc_parse_child(rows: list[str], lo: int, hi: int, fd: int, canonical: int = 0) -> int:
+    tree: Node = pc_parse_segment(rows, lo, hi, canonical)
     values: list[str] = []
-    pc_tree_write(tree.kids, values)
+    pc_tree_write(tree.kids, ParseBuffer(values))
     values.append(str(len(values)))
     pc_span_save(fd, chr(1).join(values))
     return 0
 
-def pc_try_parse(src: str, jobs: int) -> Node:
+def pc_try_parse(src: str, jobs: int, canonical: int = 0) -> Node:
     # A cut is provisional: a continued expression, open string, decorator
     # or syntax error forces a full parse for the original diagnostic.
     rows: list[str] = src.split(chr(10))
@@ -401,7 +414,7 @@ def pc_try_parse(src: str, jobs: int) -> Node:
         if pid == 0:
             rc: int = 2
             try:
-                rc = pc_parse_child(rows, cuts[i], cuts[i+1], fd)
+                rc = pc_parse_child(rows, cuts[i], cuts[i+1], fd, canonical)
             except ValueError:
                 rc = 2
             pa_jobs.finish(rc)
@@ -413,7 +426,7 @@ def pc_try_parse(src: str, jobs: int) -> Node:
     root: Node = Node()
     if len(children) == jobs-1:
         try:
-            root = pc_parse_segment(rows, 0, cuts[1])
+            root = pc_parse_segment(rows, 0, cuts[1], canonical)
         except ValueError:
             root = Node()
     i = 0
@@ -428,7 +441,7 @@ def pc_try_parse(src: str, jobs: int) -> Node:
                 root = Node()
             else:
                 cursor: list[int] = [0]
-                for statement in pc_tree_read(fields, cursor):
+                for statement in pc_tree_read(ParseBuffer(fields), cursor):
                     root.kids.append(statement)
                 if cursor[0] != len(fields)-1:
                     root = Node()
@@ -440,26 +453,115 @@ def pc_try_parse(src: str, jobs: int) -> Node:
 def pc_parse_source(src: str, ctx: ModuleContext) -> Node:
     if ctx.build.json_errors:
         return pc_parse_located(src, ctx.diagnostic)
+    canonical: int = 0
+    if ctx.policy.canonical_serialization:
+        canonical = 1
     if cli_env("PYADAMAS_PARALLEL_PARSE") == "1" and len(src) >= 32768:
         jobs: int = pc_requested_workers(ctx, 0)
         if jobs > 1:
-            tree: Node = pc_try_parse(src, jobs)
+            tree: Node = pc_try_parse(src, jobs, canonical)
             if tree.head == "Module":
                 if cli_env("PYADAMAS_CODEGEN_TRACE") == "1":
                     sys.stderr.write("parallel parse: " + str(jobs) + " processes, " + str(len(tree.kids)) + " statements" + chr(10))
                 return tree
-    return parse_source(src)
+    return parse_source(src, canonical)
 
 
-def pc_default_target() -> str:
-    raw = os.getenv("PYADAMAS_TARGET")
-    if raw != None:
-        norm: str = normalize_target_name(raw)
-        if norm != "":
-            return norm
-    if os.name == "nt":
-        return TARGET_WIN64.name
-    return TARGET_SYSV.name
+# Resolve only the tools a stage uses. The same request owns cache probes,
+# assembly, linking and execution, including retries with type tags enabled.
+class ToolchainPlan:
+    def __init__(self, target: str) -> None:
+        self.target: str = target
+        self.as_cmd: str = ""
+        self.cc_cmd: str = ""
+        self.cc_default: bool = False
+        self.cc_flags: str = ""
+        self.flags_ready: bool = False
+        self.ld: str = ""
+        self.ld_plan: str = ""
+        self.link_ready: bool = False
+        self.rt_path: str = ""
+        self.rt_status: int = -1
+        self.rt_asan: bool = False
+        self.run_cmd: str = ""
+        self.run_ready: bool = False
+
+    def compiler(self) -> str:
+        if self.cc_cmd == "":
+            spec: TargetSpec = target_spec(self.target)
+            if spec.name == TARGET_SYSV.name:
+                self.cc_cmd = cli_env(spec.cc_env)
+                if self.cc_cmd == "":
+                    self.cc_default = True
+                    self.cc_cmd = spec.cc_default_unix
+            else:
+                self.cc_cmd = cli_target_cc(spec)
+        return self.cc_cmd
+
+    def default_cc(self) -> bool:
+        self.compiler()
+        return self.cc_default
+
+    def flags(self) -> str:
+        if not self.flags_ready:
+            if self.target == TARGET_SYSV.name:
+                self.cc_flags = cli_cc_flags()
+            self.flags_ready = True
+        return self.cc_flags
+
+    def assembler(self) -> str:
+        if self.as_cmd == "":
+            spec: TargetSpec = target_spec(self.target)
+            if self.flags() != "":
+                self.as_cmd = self.compiler() + " -c"
+            else:
+                self.as_cmd = cli_env(spec.as_env)
+                if self.as_cmd == "":
+                    self.as_cmd = spec.as_default
+                    if spec.name == TARGET_SYSV.name:
+                        self.as_cmd = "exec " + self.as_cmd
+                if spec.name == TARGET_SYSV.name:
+                    self.as_cmd = self.as_cmd + " --64 -c"
+                elif self.as_cmd == "":
+                    self.as_cmd = self.compiler() + " -c"
+        return self.as_cmd
+
+    def object_key(self) -> str:
+        # The command prefix and trailing flags bracket the input/output paths.
+        return self.target + chr(31) + self.assembler() + chr(31) + self.flags()
+
+    def linker(self) -> str:
+        if not self.link_ready:
+            if self.target == TARGET_SYSV.name:
+                self.ld = cli_env("PYADAMAS_LINKER")
+                if self.ld == "lld":
+                    self.ld_plan = cli_env("PYADAMAS_LINK_PLAN")
+            self.link_ready = True
+        return self.ld
+
+    def link_plan(self) -> str:
+        self.linker()
+        return self.ld_plan
+
+    def runtime(self, asan: bool) -> tuple[str, int]:
+        if self.rt_status < 0 or self.rt_asan != asan:
+            self.rt_asan = asan
+            if self.target == TARGET_SYSV.name:
+                self.rt_path = cli_find_rt(asan)
+                self.rt_status = 0
+            else:
+                result: tuple[str, int] = cli_target_find_rt(target_spec(self.target))
+                self.rt_path = result[0]
+                self.rt_status = result[1]
+        return (self.rt_path, self.rt_status)
+
+    def runner(self) -> str:
+        if not self.run_ready:
+            self.run_cmd = target_spec(self.target).runner
+            if self.run_cmd == "wine" and os.name == "nt":
+                self.run_cmd = ""
+            self.run_ready = True
+        return self.run_cmd
 
 
 # The lifetime of a build is the entry and its transitive imports. Cache
@@ -483,6 +585,7 @@ class BuildContext:
         self.lto_entry_src: str = ""
         self.lto_entry_path: str = ""
         self.target: str = pc_default_target()
+        self.tools: ToolchainPlan = ToolchainPlan(self.target)
         self.lower: LowerOptions = LowerOptions()
         if self.level in ("1", "2", "3"):
             self.lower.level = int(self.level)
@@ -492,6 +595,11 @@ class BuildContext:
         self.parallel_lower: bool = cli_env("PYADAMAS_PARALLEL_LOWER") == "1"
         # Content digest of the lock file (empty when no manifest is present, keeping cache keys unchanged).
         self.pkg_stamp: str = ""
+
+    def set_target(self, target: str) -> None:
+        self.target = target
+        if self.tools.target != target:
+            self.tools = ToolchainPlan(target)
 
     def set_level(self, level: str) -> None:
         self.level = level
@@ -527,6 +635,9 @@ class ModuleContext:
     def __init__(self, build: BuildContext, name: str) -> None:
         self.build: BuildContext = build
         self.identity: ModuleIdentity = ModuleIdentity(name)
+        # Cacheable modules compile the exact text used to form their key.
+        self.cache_source: list[str] = []
+        self.cache_inputs: list[list[str]] = []
         self.policy: EmissionPolicy = EmissionPolicy(False)
         self.language_gaps: int = 0
         self.transfer: int = PC_TEXT

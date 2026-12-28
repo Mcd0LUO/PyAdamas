@@ -307,12 +307,12 @@ def pymodcls_issubclass(imports_ctx: PyImportContext, k1: str, k2: str) -> int:
             return 1
         ci: int = pymodcls_find(imports_ctx, cur)
         if ci < 0:
-            unsup("issubclass 类未建模: " + cur)
+            unsup("issubclass class not modeled: " + cur)
         bi: int = pymodcls_base_ci(imports_ctx, ci)
         if bi < 0:
             return 0
         if imports_ctx.layouts[ci].unsupported == 1:
-            unsup("issubclass 基类形态未建模: cur")
+            unsup("issubclass base class form not modeled: cur")
         cur = imports_ctx.layouts[bi].key
     return 0
 
@@ -366,5 +366,5 @@ def gen_issubclass(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             a2x: int = gen_expr(m, f, env, args[1])
             return e_call_rt(m, f, "pa_exc_subclass", IR_BOOL, [a1x, a2x])
     if k1 == "" or k2 == "":
-        unsup("issubclass 参数未建模（非模块类）")
+        unsup("issubclass argument not modeled (not a module class)")
     return e_const_bool(m, f, pymodcls_issubclass(m.imports, k1, k2))

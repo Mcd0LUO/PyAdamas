@@ -13,15 +13,10 @@ def bisect_left(a: list[int], x: int, lo: int = 0, hi: int = -1,
                 key: object = None) -> int:
     if lo < 0:
         raise ValueError("lo must be non-negative")
-    if hi < 0:
-        if hi == -1:
-            hi = len(a)
-        else:
-            hi = 0
-    elif hi > len(a):
+    if hi == -1:
         hi = len(a)
     while lo < hi:
-        mid = (lo + hi) // 2
+        mid = lo + (hi - lo) // 2
         v = a[mid]
         if not (key is None):
             v = key(v)
@@ -36,15 +31,10 @@ def bisect_right(a: list[int], x: int, lo: int = 0, hi: int = -1,
                  key: object = None) -> int:
     if lo < 0:
         raise ValueError("lo must be non-negative")
-    if hi < 0:
-        if hi == -1:
-            hi = len(a)
-        else:
-            hi = 0
-    elif hi > len(a):
+    if hi == -1:
         hi = len(a)
     while lo < hi:
-        mid = (lo + hi) // 2
+        mid = lo + (hi - lo) // 2
         v = a[mid]
         if not (key is None):
             v = key(v)

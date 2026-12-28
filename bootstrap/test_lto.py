@@ -165,6 +165,22 @@ class LtoReferenceTests(unittest.TestCase):
         self.assertEqual(ops.count("const.int"), 5)
         self.assertEqual(ops.count("call.rt"), 13)
 
+    def test_source_and_ir_import_checks_are_independent(self):
+        self.capture()
+        for extra in ("import n", "if True:\n    from n import g",
+                      "if True:\n    if True:\n        import n",
+                      "def f():\n    import n"):
+            with self.subTest(extra=extra):
+                source = ENTRY_SRC + extra + "\n"
+                self.ns["parse_source"](source)
+                self.assertEqual(self.ns["lto_entry_source_module"](source), "")
+                entry = self.entry()
+                self.assertEqual(self.ns["lto_apply_entry"](entry, source), 0)
+                self.assertEqual(self.ops(entry).count("call"), 3)
+        self.assertEqual(self.ns["lto_entry_source_module"]("if True:\n    from m import add\n"), "")
+        entry = self.entry(ir=ENTRY_IR.replace("import.module m0", "import.module m0\n  import.module m0"))
+        self.assertEqual(self.ns["lto_apply_entry"](entry, ENTRY_SRC), 0)
+
     def test_argument_side_effect_and_import_preserved(self):
         self.capture()
         ir = ENTRY_IR.replace("  %12 = const.int 3  ; int",

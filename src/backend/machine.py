@@ -363,16 +363,45 @@ def machine_verify_allocations(f: Func, frame: MachineFrame) -> None:
 
 def machine_double_source(f: Func, v: int) -> bool:
     ty: str = f.vtypes[v]
-    if ty == "float" or ty == "float | None":
+    if ty == "float" or (ty == "float | None" and not f.types.boxed_optionals):
         return True
     # asyncio_run_vreg_ty deliberately carries an unboxed double as a word.
     # Never infer that arbitrary dynamic values or integer words are doubles.
-    if ty != "unknown" or f.def_count[v] != 1:
+    if ty != "unknown" or not machine_unique_def(f, v):
         return False
     for producer in f.machine.blocks[f.def_block[v]]:
         if producer.dst == v:
             return producer.opcode == "call.rt" and runtime_entry(producer.symbol).protocol == "unboxed_word"
     return False
+
+
+def machine_verify_runtime_result(f: Func, mi: MachineInst, entry: RuntimeEntry) -> None:
+    if mi.dst < 0 or mi.dst >= len(f.vtypes):
+        return
+    if f.use_count[mi.dst] == 0:
+        return
+    dty: str = mi.typ
+    if dty == "":
+        dty = f.vtypes[mi.dst]
+    sig: str = entry.signature
+    if len(sig) == 0:
+        return
+    proto: str = entry.protocol
+    if proto == "raw":
+        return
+    if proto == "tagged" or proto == "writeback" or proto == "unboxed_word":
+        if is_fp_ty(dty) == 1:
+            raise ValueError("machine: runtime " + mi.symbol + " result class mismatch")
+        return
+    r0: str = sig[0]
+    if r0 == "v":
+        raise ValueError("machine: void runtime result used: " + mi.symbol)
+    if r0 == "f":
+        if is_fp_ty(dty) == 0:
+            raise ValueError("machine: runtime " + mi.symbol + " result class mismatch")
+        return
+    if is_fp_ty(dty) == 1:
+        raise ValueError("machine: runtime " + mi.symbol + " result class mismatch")
 
 
 def machine_verify_runtime(f: Func, mi: MachineInst, outgoing: int) -> None:
@@ -396,6 +425,7 @@ def machine_verify_runtime(f: Func, mi: MachineInst, outgoing: int) -> None:
                 raise ValueError("machine: invalid pair return area for " + mi.symbol)
         if outgoing < abi.shadow_space or outgoing < argc * RT_WORD_BYTES:
             raise ValueError("machine: runtime arguments exceed frame for " + mi.symbol)
+    machine_verify_runtime_result(f, mi, entry)
 
 
 # Independent of the selector and bin_mnem: an empty mnemonic denotes a
@@ -487,6 +517,8 @@ def machine_verify(m: Module, f: Func) -> None:
     if len(unit.blocks) != len(f.blocks) or len(unit.succ) != len(f.blocks):
         raise ValueError("machine: missing blocks")
     for bi, rows in enumerate(unit.blocks):
+        if f.blocks[bi].blk != bi:
+            raise ValueError("machine: non-contiguous block labels in " + f.irname)
         if len(rows) != len(f.blocks[bi].insts):
             raise ValueError("machine: stale instruction stream")
         if rows:

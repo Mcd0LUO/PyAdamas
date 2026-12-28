@@ -8,23 +8,29 @@ set -euo pipefail
 WT=${1:?worktree}
 OUT=${2:?outdir}
 RT=${PYADAMAS_LEAD_BUILD:-/src/luo-proj/pyadamas/build/lead}
-PARTS="core exc eh gen async task fd agen str list dict slice class math complex buffer format file random os subprocess time stdlib json re functools datetime deque hash debug personality diag cffi vthread any lang big del templ net dyn"
-CFLAGS="-O2 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -I $WT/runtime"
+PARTS=$(sed -n 's/^set(PYADAMAS_RT_PARTS //p' "$WT/CMakeLists.txt" | sed 's/)$//')
+[[ -n "$PARTS" ]] || { echo "Missing runtime manifest" >&2; exit 1; }
 mkdir -p "$OUT"
-objs=""
-for p in $PARTS; do objs="$objs $RT/rt_$p.o"; done
-ld -r -o "$OUT/rt_base.o" $objs
-# new: recompile only changed TUs (GIL removal touched core/math/net/vthread; others still use baseline objects)
-CHANGED="core math net vthread"
-for p in $CHANGED; do
-  cc $CFLAGS -c "$WT/runtime/rt_$p.c" -o "$OUT/rt_${p}_new.o"
-done
-objs2=""
+# A partition change invalidates per-unit substitution. Compare complete
+# runtime objects when the caller supplies a separately built candidate.
+if [[ -n "${PYADAMAS_CANDIDATE_BUILD:-}" ]]; then
+  cp "$RT/rt.o" "$OUT/rt_base.o"
+  cp "$PYADAMAS_CANDIDATE_BUILD/rt.o" "$OUT/rt_new.o"
+  exit 0
+fi
+flags=(-O2 -Wall -Wextra -Werror -ffp-contract=off -ftls-model=local-exec
+       -ffunction-sections -fdata-sections -I "$WT/runtime")
+base=()
+candidate=()
 for p in $PARTS; do
-  case " $CHANGED " in
-    *" $p "*) objs2="$objs2 $OUT/rt_${p}_new.o" ;;
-    *) objs2="$objs2 $RT/rt_$p.o" ;;
+  base+=("$RT/rt_$p.o")
+  case "$p" in
+    core|core_*|math|net|net_*|vthread|vthread_*)
+      cc "${flags[@]}" -c "$WT/runtime/rt_$p.c" -o "$OUT/rt_${p}_new.o"
+      candidate+=("$OUT/rt_${p}_new.o") ;;
+    *) candidate+=("$RT/rt_$p.o") ;;
   esac
 done
-ld -r -o "$OUT/rt_new.o" $objs2
+ld -r -o "$OUT/rt_base.o" "${base[@]}"
+ld -r -o "$OUT/rt_new.o" "${candidate[@]}"
 echo "rt_base.o / rt_new.o 就绪: $OUT"

@@ -1,4 +1,5 @@
 """Small development checks compiled by PyAdamas itself."""
+import os
 import sys
 import subprocess
 
@@ -345,59 +346,157 @@ def standard_cases(module: str) -> list[str]:
     return matches
 
 
-def focus(paths: list[str]) -> int:
-    # Use the gate for the build, both optimization lanes and their existing oracles.
-    cases: list[str] = select_cases(paths)
-    if not cases:
-        print("No focused tests. Specify a test path or use checkall.sh --smoke.")
-        return 2
-    args: list[str] = ["bash", "tools/checkall.sh"]
-    for path in cases:
-        args.append("--case")
-        args.append(path.split("/")[-1])
-    print("focused cases:", len(cases))
-    result = subprocess.run(args)
-    return result.returncode
+class FocusPlan:
+    def __init__(self):
+        self.cases: list[str] = []
+        self.risks: list[str] = []
+        self.gaps: list[str] = []
+
+    def add(self, path: str) -> None:
+        if not os.path.isfile(path):
+            self.gaps.append("missing witness: " + path)
+        elif path not in self.cases:
+            self.cases.append(path)
+
+    def trigger(self, key: str) -> bool:
+        # Explicit mappings include runtime dispatch that the caller index cannot see.
+        before: int = len(self.risks)
+        if key.startswith("src/lower/call") or "bind_arg" in key or "keyword" in key or "gen_call" in key:
+            self.risks.append("binding")
+        if "rt_list" in key or "rt_dict" in key or "rt_any" in key or "rt_dyn" in key or "compare" in key:
+            self.risks.append("numeric")
+        if "rt_list" in key or "rt_dict" in key or "rt_rc" in key or "rt_gc" in key or "frame" in key or "ownership" in key:
+            self.risks.append("ownership")
+        if "sort" in key:
+            self.risks.append("sort")
+        if "machine_abi" in key or "classify_args" in key or "win_abi" in key:
+            self.risks.append("abi")
+        if key.startswith("src/lower/match") or "gen_match" in key:
+            self.risks.append("match")
+        if "bce" in key:
+            self.risks.append("bounds")
+        if key.startswith("src/lower/gen") or key.startswith("src/lower/async") or "gen_close" in key:
+            self.risks.append("generator")
+        if key.startswith("src/lower/stmt") or key.startswith("src/lower/exc") or "finally" in key:
+            self.risks.append("transfer")
+        if key.startswith("src/lower/expr") or key.startswith("src/lower/op_"):
+            self.risks.append("expression")
+        return len(self.risks) != before
+
+    def witnesses(self, risk: str, names: str, observation: str) -> None:
+        if risk in self.risks:
+            print("risk:", risk, observation)
+            for name in names.split():
+                self.add("tests/run/" + name + ".py")
 
 
-def select_cases(paths: list[str]) -> list[str]:
-    selected: list[str] = []
-    for raw in paths:
+def plan_cases(paths: list[str], automatic: bool) -> FocusPlan:
+    plan = FocusPlan()
+    sources: list[str] = []
+    modules: list[str] = []
+    for raw in sorted(paths):
         path: str = raw.replace(chr(92), "/")
         if path.startswith("./"):
             path = path[2:]
-        candidates: list[str] = []
         if path.startswith("tests/run/") and path.endswith(".py") and "/" not in path[10:]:
-            candidates.append(path)
-        elif path.startswith("src/lower/"):
-            candidates.append("tests/run/short_circuit_mixed_operands.py")
-            if "match" in path or "base" in path:
-                candidates.append("tests/run/match_class_patterns.py")
-            if "expr" in path or "ir.py" in path or "op_" in path:
-                candidates.append("tests/run/dynamic_typed_boundaries.py")
-            if "exc" in path or "stmt" in path or "base" in path:
-                candidates.append("tests/run/finally_transfer.py")
-            if "gen" in path or "async" in path or "base" in path:
-                candidates.append("tests/run/generator_close_order.py")
-                candidates.append("tests/run/generator_frame_binding.py")
-        elif path.startswith("src/opt/") or path.startswith("src/ir/") or path.startswith("src/backend/"):
-            candidates.append("tests/run/opt_semantics_uninit_local.py")
-            candidates.append("tests/run/dynamic_typed_boundaries.py")
-        elif path.startswith("src/typecheck/") or path.startswith("src/frontend/"):
-            candidates.append("tests/run/match_class_patterns.py")
-        elif path.startswith("src/shared/") or path.startswith("src/driver/") or path.startswith("runtime/"):
-            candidates.append("tests/run/scalar_ops_strings.py")
-            candidates.append("tests/run/opt_semantics_uninit_local.py")
-            candidates.append("tests/run/finally_return_break_continue.py")
+            plan.add(path)
         elif path.startswith("stdlib/") and path.endswith(".py"):
             module: str = path[7:-3].split("/")[0]
+            matches: list[str] = []
             if module and module != "__init__":
-                for test in standard_cases(module):
-                    candidates.append(test)
-        for case_path in candidates:
-            if case_path not in selected:
-                selected.append(case_path)
-    return selected
+                matches = standard_cases(module)
+            if not matches:
+                plan.gaps.append(path)
+            for test in matches:
+                modules.append(test)
+        elif path.startswith("src/") or path.startswith("runtime/"):
+            mapped: bool = plan.trigger(path)
+            shared: bool = path.endswith(".h") or path.startswith("src/shared/") or "layout" in path or "protocol" in path
+            if not mapped or shared or not os.path.isfile(path):
+                plan.gaps.append(path)
+            if path.endswith(".py") or path.endswith(".c"):
+                sources.append(path)
+        elif not path.startswith("docs/") and not path.endswith(".md"):
+            plan.gaps.append(path)
+    if automatic and sources:
+        args: list[str] = ["python3.14", "-B", "tools/impact.py", "--signals"]
+        result = subprocess.run(args + sources, capture_output=True, text=True)
+        if result.returncode != 0:
+            plan.gaps.append("symbol/caller index unavailable")
+        for signal in result.stdout.split(chr(10)):
+            words: list[str] = signal.split()
+            if len(words) >= 2:
+                matched: bool = plan.trigger(words[1])
+                if len(words) == 3 and plan.trigger(words[2]):
+                    matched = True
+                if matched:
+                    print("trigger:", signal)
+    # Fixed failure-family order until marginal costs are available.
+    plan.witnesses("binding", "star_argument_order call_keyword_conflicts call_binding_errors", "argument order and stop points; compile_suite for rejection")
+    plan.witnesses("numeric", "dynamic_numeric_precision container_numeric_precision", "compare and lookup; differential for Python-compatible values")
+    plan.witnesses("ownership", "rc_ownership_transfer gc_iterator_frame_roots", "live roots and transfer; ASan for lifetime changes")
+    plan.witnesses("sort", "sort_nested_comparator sort_path_key sort_merge_workspace", "reentrancy, keys and stability; inject workspace failures in test_codegen")
+    plan.witnesses("abi", "vcall_sysv_abi struct_aggregate_abi", "registers and stack: bootstrap/test_build.py -k test_machine_abi_argument_banks; verify native targets separately")
+    plan.witnesses("match", "match_class_patterns", "pattern control flow; verify rejection separately")
+    plan.witnesses("bounds", "bce_affine while_bound_bce", "index bounds; verify forbidden transforms in test_bce_safety")
+    plan.witnesses("generator", "generator_close_order generator_frame_binding", "close order and frame lifetime; verify IR roots")
+    plan.witnesses("transfer", "finally_transfer", "finally exit edges; verify IR cleanup")
+    plan.witnesses("expression", "short_circuit_mixed_operands dynamic_typed_boundaries", "evaluation and coercion; inspect IR on path changes")
+    # Broad neighbors are complementary, never a substitute for unmapped changes.
+    for source in sources:
+        if source.startswith("src/lower/base"):
+            plan.add("tests/run/short_circuit_mixed_operands.py")
+            plan.add("tests/run/finally_transfer.py")
+        elif source.startswith("src/opt/") or source.startswith("src/ir/"):
+            plan.add("tests/run/opt_semantics_uninit_local.py")
+            plan.add("tests/run/dynamic_typed_boundaries.py")
+    for case in modules:
+        plan.add(case)
+    if plan.gaps:
+        print("uncovered: --smoke fallback; review dynamic dispatch, macros and shared protocols:", ", ".join(plan.gaps))
+    elif sources:
+        print("heuristic only: review dynamic dispatch, macros and shared protocols separately")
+    return plan
+
+
+def select_cases(paths: list[str]) -> list[str]:
+    return plan_cases(paths, False).cases
+
+
+def focus(paths: list[str], automatic: bool = False) -> int:
+    plan = plan_cases(paths, automatic)
+    if "abi" in plan.risks:
+        model = subprocess.run(["python3.14", "-B", "bootstrap/test_build.py", "ReentrantLowerTests.test_machine_abi_argument_banks"])
+        if model.returncode != 0:
+            return model.returncode
+    args: list[str] = ["bash", "tools/checkall.sh"]
+    names: list[str] = []
+    for path in plan.cases:
+        names.append(path.split("/")[-1])
+    if plan.gaps and names:
+        # --smoke and --case are exclusive. Expand the runner manifest, not a copy.
+        script: str = "import sys; sys.path.insert(0, 'tools'); import selfhost_standalone as s; print(*(p.name for p in s.select_cases(subset='smoke')), sep=chr(10))"
+        smoke = subprocess.run(["python3.14", "-B", "-c", script], capture_output=True, text=True)
+        if smoke.returncode != 0 or not smoke.stdout.strip():
+            print("cannot expand smoke:", smoke.stderr[:240])
+            return 2
+        for name in smoke.stdout.split(chr(10)):
+            if name and name not in names:
+                names.append(name)
+    if names:
+        print("focused cases:", len(names))
+        for name in names:
+            args.append("--case")
+            args.append(name)
+    elif plan.gaps:
+        args.append("--smoke")
+    else:
+        print("No focused tests. Specify a test path or use checkall.sh --smoke.")
+        return 2
+    result = subprocess.run(args)
+    if result.returncode != 0:
+        print("retain input, compiler/runtime IDs, seed, target, triggers and O0/O2 output; replay ordinary cases with --case")
+    return result.returncode
 
 
 def expected_lines(path: str) -> list[str]:
@@ -413,8 +512,9 @@ def expected_lines(path: str) -> list[str]:
     return expected
 
 
-def run_cases(compiler: str, paths: list[str]) -> int:
-    cases: list[str] = select_cases(paths)
+def run_cases(compiler: str, paths: list[str], automatic: bool = False) -> int:
+    plan = plan_cases(paths, automatic)
+    cases: list[str] = plan.cases
     if not cases:
         print("No focused cases; specify tests/run/NAME.py or run the full gate.")
         return 2
@@ -441,12 +541,16 @@ def run_cases(compiler: str, paths: list[str]) -> int:
                 print(path, opt, "unexpected trailing output or newline")
                 return 1
         print("ok O0/O2", path)
+    if plan.gaps:
+        print("partial coverage: use focus for the --smoke fallback")
+        return 2
     print("passed:", len(cases))
     return 0
 
 
-def affected(paths: list[str]) -> int:
-    for case_path in select_cases(paths):
+def affected(paths: list[str], automatic: bool = False) -> int:
+    plan = plan_cases(paths, automatic)
+    for case_path in plan.cases:
         print("case:", case_path)
     compiler: bool = False
     runtime: bool = False
@@ -463,8 +567,10 @@ def affected(paths: list[str]) -> int:
             full = True
     if runtime:
         print("runtime: ASan")
-    if full or compiler or runtime:
-        print("gate: --merge --full")
+    if full:
+        print("gate: --release")
+    elif compiler or runtime:
+        print("gate: --merge")
     else:
         print("gate: --quick")
     return 0
@@ -603,7 +709,7 @@ def fingerprint_patch(log: str, group: str, reason: str) -> int:
 def main(args: list[str]) -> int:
     if len(args) >= 2 and args[1] == "focus":
         if len(args) == 2:
-            return focus(changed_paths())
+            return focus(changed_paths(), True)
         return focus(args[2:])
     if len(args) == 5 and args[1] == "fingerprint-patch":
         return fingerprint_patch(args[2], args[3], args[4])
@@ -616,13 +722,13 @@ def main(args: list[str]) -> int:
     if len(args) >= 3 and args[1] == "diagnose":
         return diagnose(args[2:])
     if len(args) == 3 and args[1] == "test":
-        return run_cases(args[2], changed_paths())
+        return run_cases(args[2], changed_paths(), True)
     if len(args) == 2 and args[1] == "affected":
         changes: list[str] = changed_paths()
         if not changes:
             print("No local changes.")
             return 0
-        return affected(changes)
+        return affected(changes, True)
     if len(args) >= 4 and args[1] == "test":
         return run_cases(args[2], args[3:])
     if len(args) >= 4 and args[1] == "defs":
@@ -648,4 +754,5 @@ def main(args: list[str]) -> int:
     return 2
 
 
-sys.exit(main(sys.argv))
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

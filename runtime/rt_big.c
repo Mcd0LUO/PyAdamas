@@ -6,6 +6,7 @@
 
 #include "rt_internal.h"
 
+#include <float.h>
 #include <math.h>
 #include <string.h>
 
@@ -279,6 +280,20 @@ double pa_big_to_f64(PyAdamasBig* a) {
     if (isinf(mag))
         pa_raise_c("OverflowError", "int too large to convert to float");
     return sign < 0 ? -mag : mag;
+}
+
+/* A hash probe must not round an integer or raise on conversion overflow. */
+int pa_big_exact_f64(PyAdamasBig* a, double* out) {
+    int64_t bits = big_bitlen(a);
+    if (bits > DBL_MAX_EXP) return 0;
+    int64_t drop = bits - DBL_MANT_DIG;
+    if (drop > 0) {
+        for (int64_t i = 0; i < drop / 32; ++i)
+            if (a->d[i]) return 0;
+        if (a->d[drop / 32] & ((1u << (drop % 32)) - 1)) return 0;
+    }
+    *out = pa_big_to_f64(a);
+    return 1;
 }
 
 PyAdamasBig* pa_big_from_f64(double d) {
@@ -693,6 +708,16 @@ int64_t pa_big_cmp(PyAdamasBig* a, PyAdamasBig* b) {
     return sa < 0 ? -c : c;
 }
 
+/* Compare normalized magnitudes without allocating a temporary bigint. */
+int pa_big_cmp_i64(const PyAdamasBig* a, int64_t b) {
+    int sa = big_sign(a), sb = (b > 0) - (b < 0);
+    if (sa != sb) return sa < sb ? -1 : 1;
+    uint64_t mag = b < 0 ? 0 - (uint64_t)b : (uint64_t)b;
+    uint32_t limbs[] = {(uint32_t)mag, (uint32_t)(mag >> 32)};
+    int c = mag_cmp(a->d, big_n(a), limbs, limbs[1] ? 2 : limbs[0] ? 1 : 0);
+    return sa < 0 ? -c : c;
+}
+
 int64_t pa_big_eq(PyAdamasBig* a, PyAdamasBig* b) {
     return pa_big_cmp(a, b) == 0;
 }
@@ -728,7 +753,7 @@ PyAdamasBig* pa_big_not(PyAdamasBig* a) {
 
 /* Exact BigInt vs double comparison: -1/0/1, or -2 for NaN. */
 int64_t pa_big_cmp_f64(PyAdamasBig* a, double d) {
-    if (isnan(d)) return -2;
+    if (isnan(d)) return PA_NUM_UNORDERED;
     if (isinf(d)) return d > 0.0 ? -1 : 1;
     int sa = big_sign(a);
     int sd = d > 0 ? 1 : (d < 0 ? -1 : 0);

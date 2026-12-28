@@ -7,7 +7,7 @@ def pymod_call_bound(m: IrMod, f: IrFn, env: Env, n: Node, fr: PySymbolBinding) 
     si: int = fn_slot_find(f, nm)
     if si >= 0 or gi < 0:
         if si < 0:
-            unsup("from-import " + nm + " (绑定全局缺失)")
+            unsup("from-import " + nm + "  (binding global missing)")
         return pymod_call(m, f, env, n, fr.mod, fr.member, -si - 2)
     return pymod_call(m, f, env, n, fr.mod, fr.member, gi)
 
@@ -247,9 +247,11 @@ class PyImportContext:
     # Interface lives for the whole unit; name/annotation envs stack lexically.
     def __init__(self, srcpath: str, module: str) -> None:
         self.options: LowerOptions = LowerOptions()
+        self.boxed_optionals: bool = True
         self.registry: ClassRegistry = ClassRegistry()
         self.semantic: SemanticModel = SemanticModel()
         self.source: PyModuleSource = PyModuleSource(module, srcpath)
+        self.source_inputs: list[list[str]] = []
         self.typing_seeded: bool = False
         self.scopes: list[PyImportScope] = [PyImportScope()]
         self.annotations: list[PyAnnotationScope] = []
@@ -301,7 +303,7 @@ def pymod_ann_local_ty(imports_ctx: PyImportContext, nm: str) -> str:
     key: str = sp + ":" + nm
     if key in imports_ctx.annotation_classes:
         return pymodcls_type(mod, nm)
-    tree: Node = parse_source(read_source(sp))
+    tree: Node = parse_source(pymod_read_input(imports_ctx, scope.path, mod, sp))
     if tree.kind != "SEQ" or tree.head != "Module":
         return ""
     for st in tree.kids:
@@ -506,7 +508,7 @@ def ft_sig_from_fi(m: IrMod, fi: int) -> FtSig:
     sig: FtSig = FtSig()
     meta: list[int] = fn_meta(m, fi)
     if meta[2] == 1 or meta[3] == 1:
-        unsup("functools 包装需要固定签名（不支持 *args/**kwargs）")
+        unsup("functools wrapper needs a fixed signature (unsupported with *args/**kwargs)")
     params: list[str] = m.fn_info[fi - 1].params
     names: list[str] = fn_pnames_of(m, fi)
     for i in range(meta[0] + meta[1]):
@@ -833,7 +835,7 @@ def ft_lru_gen(m: IrMod, f: IrFn, env: Env, n: Node, nm: str, fi: int,
                fty: str, fv: int) -> int:
     # @lru_cache caches unboundedly by arg dict; maxsize/typed only evaluated.
     if m.fn_async[fi - 1] == 1 or m.fn_gen[fi - 1] == 1:
-        unsup("@lru_cache 不支持生成器/协程")
+        unsup("@lru_cache unsupported for generators/coroutines")
     meta: list[int] = fn_meta(m, fi)
     if meta[2] == 1 or meta[3] == 1:
         unsup("@lru_cache does not support functions with *args/**kwargs")

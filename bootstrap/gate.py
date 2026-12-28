@@ -1,11 +1,12 @@
 """Run native verification lanes on one frozen candidate; never promote a subset verdict."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import threading
 import subprocess
@@ -65,6 +66,7 @@ class Lane:
     jobs: int
     command: tuple
     report: str = ""
+    min_jobs: int = 0  # Nonzero only for pools with a resizable --jobs argument.
 
 
 def options(argv):
@@ -230,8 +232,8 @@ def tasks(args, directory):
         suite_opts = ("--opt", "2") if mode in ("smoke", "quick") else ("--opt", "0", "--opt", "2")
         yield Lane("compile_suite", suite_jobs, (py, "tools/compile_suite.py",
                    "--compiler", str(compiler), "--runtime", str(rt),
-                   "--jobs", str(suite_jobs), *suite_opts))
-        if mode in ("merge", "full") and n >= 4:
+                   "--jobs", str(suite_jobs), *suite_opts), min_jobs=(suite_jobs + 1) // 2)
+        if mode in ("merge", "full"):
             # Serial unit tests: a 4-slot claim bought no wall time.
             yield Lane("test_codegen", 1, (py, "bootstrap/test_codegen.py", compiler))
         if mode in ("merge", "full"):
@@ -271,6 +273,25 @@ def tasks(args, directory):
                      "bootstrap/test_module_init.py", "bootstrap/test_semantic_facts.py",
                      "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
             yield Lane(Path(test).stem, 1, (py, test))
+        # Keep the audit models in one lane and share module imports.
+        models = (
+            "bootstrap.test_toolchain",
+            "bootstrap.test_dev",
+            "bootstrap.test_exception_edges",
+            "bootstrap.test_fold_proofs",
+            "bootstrap.test_tuple_pool",
+            "bootstrap.test_rc_transfers",
+            "bootstrap.test_go_isolation",
+            "bootstrap.test_return_coverage",
+            "bootstrap.test_ffi_chunks",
+            "bootstrap.test_release_contract",
+            "bootstrap.test_checker_proofs",
+            "bootstrap.test_library_edges",
+            "bootstrap.test_native_presence",
+            "bootstrap.test_module_cache",
+            "tools.test_compile_suite", "tools.test_win_corpus",
+        )
+        yield Lane("test_audit_models", 1, (py, "-B", "-m", "unittest", *models))
     # Merge keeps the full CTest/oracle/layout coverage but trims the two
     # elastic corpus lanes to the checked-in REQUIRED+EXTRA core.  Light and
     # release retain the complete timing-sensitive corpus.
@@ -294,15 +315,29 @@ def tasks(args, directory):
 
 
 def schedule(lanes, budget, invoke, slots):
-    pending = list(lanes)
+    pending = [lane for lane in lanes if lane.jobs]
+    elastic = [lane for lane in lanes if not lane.jobs]
     active = {}
     with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
-        while pending or active:
+        while pending or elastic or active:
             for task in pending.copy():
-                if task.jobs <= budget and (task.jobs or not any(x.jobs for x in pending)):
+                if task.jobs <= budget:
                     budget -= task.jobs
                     active[pool.submit(invoke, task)] = task
                     pending.remove(task)
+            # Resize only the last blocker. Never displace fixed work or take
+            # back slots already lent to O0/O2. The pool stays this size.
+            if len(pending) == 1 and 0 < pending[0].min_jobs <= budget:
+                task = pending.pop()
+                cmd = list(task.command)
+                cmd[cmd.index("--jobs") + 1] = str(budget)
+                task = replace(task, jobs=budget, command=tuple(cmd))
+                active[pool.submit(invoke, task)] = task
+                budget = 0
+            if not pending:
+                for task in elastic:
+                    active[pool.submit(invoke, task)] = task
+                elastic.clear()
             if not pending and budget:
                 slots.release(budget)
                 budget = 0
@@ -313,75 +348,193 @@ def schedule(lanes, budget, invoke, slots):
                 task = active.pop(f)
                 budget += task.jobs
                 yield task, f.result()
+        # A final wait can collect every outstanding task at once.
+        if budget:
+            slots.release(budget)
 
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def check_report(task, report, candidate, runtime, mode):
+def expected_cases(task, mode):
+    """Derive the required corpus list from the lane request, not its report."""
+    command = [str(part) for part in task.command]
+    names = []
+    subset = None
+    index = 0
+    while index < len(command):
+        item = command[index]
+        if item in ("--case", "--subset"):
+            if index + 1 >= len(command):
+                raise ValueError(f"{item} without a value")
+            value = command[index + 1]
+            if item == "--case":
+                names.append(value)
+            else:
+                if subset is not None:
+                    raise ValueError("duplicate subset selection")
+                subset = value
+            index += 2
+            continue
+        index += 1
+    if names and subset is not None:
+        raise ValueError("program names and subsets are mutually exclusive")
+    if subset is not None and subset not in ("micro", "smoke"):
+        raise ValueError("unknown subset")
+    if names and mode != "case":
+        raise ValueError("case selection does not match gate mode")
+    if subset is not None and subset != mode:
+        raise ValueError("requested subset does not match gate mode")
+    if mode in ("micro", "smoke") and subset is None:
+        raise ValueError("missing subset selection for gate mode")
+    if mode == "case" and not names:
+        raise ValueError("missing explicit programs for case mode")
+    if names:
+        selected = standalone.select_cases(names=names)
+    elif subset is not None:
+        selected = standalone.select_cases(subset=subset)
+    else:
+        selected = standalone.select_cases(mode in ("light", "full"))
+    return [path.name for path in selected]
+
+
+def check_unit_chain(report, candidate, generations):
+    import parallel
+    stages = report.get("stages")
+    if not isinstance(stages, list) or len(stages) != generations:
+        raise ValueError("wrong generation count")
+    parent = candidate
+    evidence = []
+    for stage in stages:
+        if not isinstance(stage, dict) or stage.get("parent_sha256") != parent:
+            raise ValueError("broken generation chain")
+        records = stage.get("units")
+        if (not isinstance(records, list) or len(records) != parallel.units.UNIT_COUNT
+                or any(not isinstance(r, dict) or type(r.get("unit")) is not int for r in records)):
+            raise ValueError("incomplete unit set")
+        hashes = [stage.get("sha256")]
+        for record in records:
+            hashes.extend(record.get(key) for key in ("layout", "raw_sha256", "adapted_sha256", "sha256"))
+        if any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in hashes):
+            raise ValueError("missing or malformed generation digest")
+        parallel.validate_objects(records)
+        evidence.append(hashes)
+        parent = stage["sha256"]
+    if generations == 3 and evidence[1] != evidence[2]:
+        raise ValueError("stage2 and stage3 evidence differs")
+
+
+def check_report(task, report, candidate, runtime, mode, *, expected_files=None):
+    if not isinstance(report, dict):
+        raise ValueError("report must be an object")
     if task.name == "selfbuild":
-        import units
-        stages = report["stages"]
+        check_unit_chain(report, candidate, 1)
         if (report["kind"] != "single-selfbuild" or report["stage0_sha256"] != candidate
                 or report["rt_o_sha256"] != runtime or report["cache"] != {"enabled": 0, "hit": 0}
-                or len(stages) != 1 or stages[0]["parent_sha256"] != candidate
-                or [u["unit"] for u in stages[0]["units"]] != list(range(units.UNIT_COUNT))
-                or not stages[0]["sha256"] or not report["smoke_matches_cpython"]
+                or report["smoke_matches_cpython"] is not True
                 or report["verdict"] != {"result": "selfbuilt"} or "fixedpoint" in report):
             raise ValueError("incomplete single-generation evidence")
     elif task.name in ("units", "l5"):
+        if task.name == "units":
+            if report.get("kind") != "partitioned-fixedpoint":
+                raise ValueError("missing partitioned proof")
+            check_unit_chain(report, candidate, 3)
+        counts = report["equiv"]
+        if not isinstance(counts, dict) or any(type(value) is not int or value < 0 for value in (
+                counts["total"], counts["compared"], counts["diff"], counts["skip"], counts.get("rejected", 0))):
+            raise ValueError("invalid fixed-point comparison counts")
         if (report["stage0_sha256"] != candidate or report["rt_o_sha256"] != runtime or
-                report["verdict"]["result"] != "verified" or not report["fixedpoint"]["p1_p2_equal"]
-                or not report["fixedpoint"]["binaries_equal"] or not report["standalone"]["verified"]
-                or report["equiv"]["diff"] or report["equiv"]["skip"]
-                or report["equiv"]["compared"] + report["equiv"].get("rejected", 0) != report["equiv"]["total"]
-                or report["equiv"]["total"] < (48 if mode == "full" else 16)):
+                report["verdict"]["result"] != "verified" or report["fixedpoint"]["p1_p2_equal"] is not True
+                or report["fixedpoint"]["binaries_equal"] is not True or report["standalone"]["verified"] != 1
+                or counts["diff"] or counts["skip"]
+                or counts["compared"] + counts.get("rejected", 0) != counts["total"]
+                or counts["total"] < (48 if mode == "full" else 16)):
             raise ValueError("incomplete fixed-point evidence")
         from verify_units import examples
         rows = report["tables"]["equiv"]
         expected = [p.stem for p in examples(mode == "full")]
         required = {p.stem for p in examples(False)}
-        if ([r["name"] for r in rows] != expected or len(rows) != report["equiv"]["total"]
-                or sum(r["result"] == "equal" for r in rows) != report["equiv"]["compared"]
+        if ([r["name"] for r in rows] != expected or len(rows) != counts["total"]
+                or sum(r["result"] == "equal" for r in rows) != counts["compared"]
                 or any(r["result"] != "equal" and (r["name"] in required or
                        r["result"] != "verified_rejection") for r in rows)):
             raise ValueError("incomplete program or rejection comparison")
-        if (mode == "full" or os.getenv("CHECKALL_FIXEDPOINT_FRESH") == "1") and (
-                report["cache"]["enabled"] or report["cache"]["hit"]):
+        if task.name == "units":
+            if counts.get("asm_diff", 0) != 0:
+                raise ValueError("inconsistent partitioned assembly comparison")
+            for row in rows:
+                if row["result"] == "equal":
+                    if any(row.get(k) is not True for k in ("asm_equal", "out_equal", "rc_equal")):
+                        raise ValueError("missing partitioned program comparison")
+                elif not isinstance(row.get("detail"), str) or "pa_compiler: unsupported:" not in row["detail"]:
+                    raise ValueError("missing verified rejection evidence")
+        if (task.name == "units" or mode == "full" or os.getenv("CHECKALL_FIXEDPOINT_FRESH") == "1") and (
+                report["cache"]["enabled"] != 0 or report["cache"]["hit"] != 0):
             raise ValueError("cold proof used a cache")
     else:
-        if report["seed_sha256"] != candidate or report["rt_sha256"] != runtime or report["failures"]:
+        failures = report.get("failures")
+        if (report.get("seed_sha256") != candidate or report.get("rt_sha256") != runtime
+                or type(failures) is not int or failures != 0):
             raise ValueError("inconsistent candidate or failed cases")
+        expected_opt = int(task.name[1])
+        report_opt = report.get("opt")
+        if type(report_opt) is not int or report_opt != expected_opt:
+            raise ValueError("wrong optimization level")
         if "--linker" in task.command and report.get("linker") != "lld":
             raise ValueError("missing LLD selection in corpus report")
+        cases = report.get("cases")
+        if not isinstance(cases, list):
+            raise ValueError("corpus report cases must be a list")
+        names = []
+        for row in cases:
+            if not isinstance(row, dict):
+                raise ValueError("corpus report row must be an object")
+            name = row.get("file")
+            if not isinstance(name, str):
+                raise ValueError("corpus report row is missing a file name")
+            names.append(name)
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate corpus case")
+        if expected_files is None:
+            expected_files = expected_cases(task, mode)
+        if not names or names != expected_files:
+            raise ValueError("incomplete corpus")
+        for row in cases:
+            name = row["file"]
+            row_opt = row.get("opt")
+            if type(row_opt) is not int or row_opt != expected_opt:
+                raise ValueError(f"wrong optimization level for {name}")
+            lanes = ["native", "standalone"]
+            if expected_opt == 2 and name == "loop_jump_threading.py":
+                lanes.append("pipe")
+            for lane in lanes:
+                channel = row.get(lane)
+                if not isinstance(channel, dict):
+                    raise ValueError(f"missing {lane} result for {name}")
+                if (channel.get("state") != "ok" or type(channel.get("rc")) is not int
+                        or channel.get("rc") != 0):
+                    raise ValueError(f"failed case {name} ({lane})")
         if "--resident" in task.command:
-            resident = report["resident"]
+            resident = report.get("resident")
+            if not isinstance(resident, dict):
+                raise ValueError("missing resident compiler evidence")
             by_bundle = {}
             standalone_plain = 0
-            for row in report["cases"]:
+            for row in cases:
                 if "bundle" in row:
                     by_bundle.setdefault(row["bundle"], []).append(row)
-                elif not row["flags"]:
+                elif not row.get("flags"):
                     standalone_plain += 1
-            bundled_plain = sum(1 for members in by_bundle.values() if not any(r["flags"] for r in members))
+            bundled_plain = sum(1 for members in by_bundle.values()
+                                if not any(r.get("flags") for r in members))
             wanted = 2 * (bundled_plain + standalone_plain)
             got = resident.get("requests", 0)
-            if (wanted and not resident.get("starts")) or got < wanted or (
-                    not resident.get("fallbacks") and got != wanted):
+            starts = resident.get("starts", 0)
+            fallbacks = resident.get("fallbacks", 0)
+            if (any(type(n) is not int or n < 0 for n in (got, starts, fallbacks))
+                    or (wanted and not starts) or got < wanted or (not fallbacks and got != wanted)):
                 raise ValueError("missing or inconsistent resident compiler evidence")
-        if report["opt"] != int(task.name[1]):
-            raise ValueError("wrong optimization level")
-        if mode in ("merge", "light", "full"):
-            expected = [p.name for p in standalone.select_cases(mode != "merge")]
-            if [r["file"] for r in report["cases"]] != expected:
-                raise ValueError("incomplete corpus")
-            for row in report["cases"]:
-                lanes = ["native", "standalone"]
-                if report["opt"] == 2 and row["file"] == "loop_jump_threading.py":
-                    lanes.append("pipe")
-                if any(row[lane]["state"] != "ok" for lane in lanes):
-                    raise ValueError(f"failed case {row['file']}")
 
 
 def core_groups(allowed):
@@ -538,6 +691,8 @@ def verify(args, directory, lanes):
     timings["timing_cpu"] = timing_cpu
     timings["l5_cpus"] = sorted(masks.get("l5", ()))
     elastic = [lane.name for lane in lanes if lane.jobs == 0]
+    # Freeze both expectations before any worker can observe a changing corpus.
+    expected = {lane.name: expected_cases(lane, args.mode) for lane in lanes if not lane.jobs}
     slots = FairSlots(elastic) if len(elastic) > 1 else threading.Semaphore(0)
     # In large fresh dual proofs the single-process splice otherwise runs
     # against 19 compiler jobs. Only defer the memory-heavy lanes, not the
@@ -596,7 +751,8 @@ def verify(args, directory, lanes):
                     rc = subprocess.run(cmd, env=local, cwd=ROOT).returncode
             if task.report and not rc:
                 try:
-                    check_report(task, json.loads(path.read_bytes()), candidate, runtime, args.mode)
+                    check_report(task, json.loads(path.read_bytes()), candidate, runtime, args.mode,
+                                 expected_files=expected.get(task.name))
                 except (KeyError, TypeError, ValueError, OSError) as exc:
                     print(f"{task.name}: invalid report: {exc}", file=sys.stderr)
                     rc = 1

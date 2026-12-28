@@ -9,7 +9,7 @@
 #   load.slot AL / index.get AL[const D] / load.slot BL / load.slot j /
 #   index.get BL[j] / bin.mul(AL_v,BL_v) / bin.add(R_v,mul) /
 #   load.slot R / index.set R[j+C] = add / load.slot j / bin.add(j,1) /
-#   store.slot j / jump(cond)。
+#   store.slot j / jump(cond).
 
 def vec_str2_less(a: str, b: str) -> bool:
     # Byte-order comparison for template E list keys ("s" + slot index).
@@ -169,8 +169,8 @@ def vec_e_emit(st: EmitState, f: Func, cond_bi: int, jm: str, n_op: str,
 #   load.slot j / index.get A[j] / index.get B[j] / store.slot t1 / store.slot t2 /
 #   load.slot acc / load.slot t1 / load.slot t2 / bin.mul(t1,t2) /
 #   bin.add(acc,mul) / store.slot acc / load.slot j / bin.add(j,1) /
-#   store.slot j / jump(cond)；
-#   SEQ1=xmm0 / SEQ2=xmm1（has_int_mul）、IACC=xmm7、HSCR=xmm2、
+#   store.slot j / jump(cond);
+#   SEQ1=xmm0 / SEQ2=xmm1 (has_int_mul), IACC=xmm7, HSCR=xmm2,
 
 def vec_f_emit(st: EmitState, f: Func, cond_bi: int, jm: str, n_op: str, am: str,
                bm: list[str], km: list[str], prov: list[str]) -> None:
@@ -206,7 +206,7 @@ def vec_f_emit(st: EmitState, f: Func, cond_bi: int, jm: str, n_op: str, am: str
     emit1(st, "je", tail)
     emit2(st, "movq", am, "%xmm7")
     # AVX-512 8-lane (runtime dispatch; fallback to 4e).
-    emit(st, "\t# VECT AVX512 8-lane: int map/reduction, 运行时派发 pa_cpu_avx512")
+    emit(st, "\t# VECT AVX512 8-lane: int map/reduction, runtime dispatch pa_cpu_avx512")
     emit2(st, "cmpl", "$0", "pa_cpu_avx512(%rip)")
     emit1(st, "je", a4e)
     emit2(st, "leaq", "7(" + jm + ")", "%rax")
@@ -241,7 +241,7 @@ def vec_f_emit(st: EmitState, f: Func, cond_bi: int, jm: str, n_op: str, am: str
     emit1(st, "jmp", exit512)
     # AVX2 4-lane (4-way unrolled accumulators + tail group; fallback to SSE2).
     emit(st, a4e + ":")
-    emit(st, "\t# VECT AVX2 4-lane: int map/reduction, 运行时派发 pa_cpu_avx2")
+    emit(st, "\t# VECT AVX2 4-lane: int map/reduction, runtime dispatch pa_cpu_avx2")
     emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
     emit1(st, "je", vec)
     emit2(st, "leaq", "3(" + jm + ")", "%rax")

@@ -43,6 +43,29 @@ def fn_name(m: Module, f: Func) -> str:
             return nm[:pos]
     return nm
 
+def emit_func_blocks(st: EmitState, m: Module, f: Func, skip0: int) -> int:
+    # Peeling consumes the entry before this walk. Only reordered blocks
+    # use the loop-body alignment policy from the layout planner.
+    order: list[int] = f.layout_order
+    reordered: bool = len(order) == len(f.blocks)
+    last: int = -1
+    for k in range(len(f.blocks)):
+        bi: int = order[k] if reordered else k
+        if bi == 0 and skip0 == 1:
+            continue
+        alignment: int = 0
+        if reordered:
+            alignment = layout_alignment(f, order, k)
+        elif f.loop_header[bi] == 1:
+            alignment = 5
+        if alignment > 0:
+            emit(st, "\t.p2align " + str(alignment))
+        emit(st, block_label(f.idx, bi) + ":")
+        emit_block(st, m, f, f.blocks[bi], bi)
+        last = bi
+    return last
+
+
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
     # Finish target allocation, including compact frames, before emitting labels.
     o2_analyze(m, f)
@@ -202,12 +225,12 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     else:
         emit2(st, "cmpq", "pa_stack_floor(%rip)", "%rsp")
         emit1(st, "jae", "1f")
-        emit1(st, "call", "pa_recursion_guard")
+        emit_machine_call(st, "pa_recursion_guard")
         emit(st, "\t1:")
     if peel[0] == 1:
         o2_peel_body_entry(st, f, peel)
     # Emit blocks in layout order (IR order when unshuffled).
-    last_bi = lay_emit_func_blocks(st, m, f, peel[0])
+    last_bi = emit_func_blocks(st, m, f, peel[0])
     # Emit fallback epilogue if the last block is empty or lacks a terminator.
     last_b: Block = f.blocks[last_bi]
     if len(last_b.insts) == 0 or not block_terminated(last_b):
@@ -215,7 +238,7 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit_epilogue(st, f)
     if f.self_rec == 1:
         emit(st, cold + ":")
-        emit1(st, "call", "pa_recursion_guard")
+        emit_machine_call(st, "pa_recursion_guard")
         emit1(st, "jmp", ok)
     if len(st.index_misses) > 0:
         emit_index_misses(st, f)

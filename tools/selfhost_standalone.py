@@ -51,6 +51,8 @@ REQUIRED = (
     "nonneg_divmod_small.py",
     "float_dict_readback.py",
     "fp_spill_across_call.py",
+    "library_boundary_values.py",
+    "omitted_native_arguments.py",
     "float_slot_zero_entry.py",
     "loop_jump_threading.py",
     "type_tags_rc_containers.py",
@@ -260,6 +262,79 @@ REQUIRED = (
     "call_default_identity.py",
     "bound_method.py",
     "match_literal_edges.py",
+    # Audit regressions promoted into the core gate set.
+    "big_int_const_fold_exact.py",
+    "big_numeric_precision.py",
+    "bytes_splitlines_boundaries.py",
+    "container_eq_cycle.py",
+    "container_eq_deep.py",
+    "zip_strict_true.py",
+    "zip_star_unpack.py",
+    "enumerate_start.py",
+    "float_sum_order.py",
+    "str_builder_multibyte.py",
+    "list_reduce_boundaries.py",
+    "bytes_codec_matrix.py",
+    "bytes_codec_eval_order.py",
+    "star_argument_order.py",
+    "call_keyword_conflicts.py",
+    "call_binding_errors.py",
+    "container_alias_values.py",
+    "exc_binding_cleanup.py",
+    "generator_frame_binding.py",
+    "async_frame_binding.py",
+    "builtin_name_shadowing.py",
+    "class_object_value.py",
+    "exception_class_value_suppress.py",
+    "unary_dunder_ops.py",
+    "numeric_round_extremes.py",
+    "big_round_powmod.py",
+    "guarded_receiver.py",
+    "bound_method_values.py",
+    "str_translate.py",
+    "json_dumps_loads_options.py",
+    "set_update_and_subset_cmp.py",
+    "dynamic_container_indices.py",
+    "vthread_unwind_nested.py",
+    "asyncio_run_repeat.py",
+    "exception_value_roundtrip.py",
+    "runtime_parallel_caches.py",
+    "str_rsplit.py",
+    "container_numeric_precision.py",
+    "datetime_microsecond_roundtrip.py",
+    "datetime_pathlib_values.py",
+    "pathlib_rglob.py",
+    "pathlib_nonascii_text.py",
+    "datetime_replace_fields.py",
+    "datetime_year_bounds.py",
+    "desugar_scope_nested_shadow.py",
+    "dynamic_numeric_precision.py",
+    "float_complex_exact_payload.py",
+    "float_truth_branch.py",
+    "lambda_eval_order.py",
+    "match_guard_desugar.py",
+    "nullable_control_flow.py",
+    "nullable_scalar_storage.py",
+    "numeric_lookup_precision.py",
+    "posonly_kw_duplicate_name.py",
+    "rc_page_hint.py",
+    "regex_empty_retry.py",
+    "regex_negative_counts.py",
+    "regex_nested_lastgroup.py",
+    "regex_reentrant_purge.py",
+    "runtime_parallel_regex.py",
+    "runtime_parallel_sort.py",
+    "sort_merge_workspace.py",
+    "sort_nested_comparator.py",
+    "tuple_list_sort.py",
+    "sort_path_key.py",
+    "splitlines_keepends.py",
+    "splitlines_long_input.py",
+    "static_numeric_precision.py",
+    "stdlib_splitlines.py",
+    "str_const_branch_fpslot.py",
+    "str_splitlines_boundaries.py",
+    "try_else_assert_lazy.py",
 )
 
 
@@ -366,10 +441,12 @@ def plan_bundles(cases, opt, jobs, bundle_size):
     return standalone, bundles
 
 
-def run_bundle(task, opt, package, env, ref, timing_cpu, pool=None):
+def run_bundle(task, opt, package, env, ref, timing_cpu, pool=None, *, run_started=None):
     bid, members = task
     bindir = package / "bin"
     started = time.monotonic()
+    base_time = started if run_started is None else run_started
+    member_names = [src.name for src, _extra, _flags in members]
     use_pool = pool is not None and not any(flags for _src, _extra, flags in members)
     with tempfile.TemporaryDirectory(prefix=f"pa-bundle-{bid}-", dir=package) as td:
         bdir = Path(td)
@@ -383,8 +460,9 @@ def run_bundle(task, opt, package, env, ref, timing_cpu, pool=None):
             shutil.copyfile(src, bdir / (mod + ".py"))
             kw = "if" if i == 0 else "elif"
             lines.append(f"{kw} key == {json.dumps(src.name)}:\n    import {mod}\n")
+        entry_text = "".join(lines)
         main_py = bdir / "main.py"
-        main_py.write_text("".join(lines), encoding="utf-8")
+        main_py.write_text(entry_text, encoding="utf-8")
         lane_exes = {}
         extra0 = {"TZ": "CST-8", **members[0][1]}
         for lane in ("native", "standalone"):
@@ -405,7 +483,13 @@ def run_bundle(task, opt, package, env, ref, timing_cpu, pool=None):
             if timed or rc != 0 or not exe.is_file():
                 print(f"bundle {bid} {lane} compile failed rc={rc}; fallback {len(members)} cases",
                       flush=True)
-                return ("fallback", [src for src, _, _ in members])
+                detail = err if isinstance(err, str) else err.decode(errors="replace")
+                evidence = {"kind": "compile_fallback", "bundle": f"b{bid}",
+                            "entry": "main.py", "entry_source": entry_text,
+                            "members": member_names, "lane": lane, "rc": rc,
+                            "timed": bool(timed), "error": detail[:300],
+                            "at": round(time.monotonic() - base_time, 3)}
+                return ("fallback", [src for src, _, _ in members], evidence)
             lane_exes[lane] = exe
         rows = {}
         for idx, (src, extra, flags) in enumerate(members):
@@ -439,7 +523,22 @@ def run_bundle(task, opt, package, env, ref, timing_cpu, pool=None):
                     lane_rows[lane] = {"state": "ok", "rc": rrc, "detail": ""}
             row.update(lane_rows)
             if failed:
-                rows[src] = check_case(src, opt, package, env, ref, timing_cpu, pool)
+                retry = check_case(src, opt, package, env, ref, timing_cpu, pool)
+                retry_channels = {lane: dict(retry[lane]) for lane in
+                                  ("native", "standalone", "pipe") if lane in retry}
+                isolated_ok = bool(retry_channels) and all(
+                    channel["state"] == "ok" and channel["rc"] == 0
+                    for channel in retry_channels.values())
+                evidence = {"kind": "runtime_retry", "bundle": f"b{bid}",
+                            "entry": "main.py", "entry_source": entry_text,
+                            "members": member_names, "case": src.name,
+                            "first": {lane: dict(lane_rows[lane]) for lane in lane_rows},
+                            "retry": retry_channels,
+                            "classification": "isolated_pass" if isolated_ok else "reproduced_failure",
+                            "at": round(time.monotonic() - base_time, 3)}
+                retry["bundle"] = row["bundle"]
+                retry["bundle_evidence"] = evidence
+                rows[src] = retry
             else:
                 rows[src] = row
         elapsed = time.monotonic() - started
@@ -761,6 +860,10 @@ def main(argv=None, *, slots=None, timing_cpu=None):
             order = [src for src in order if src in standalone_set]
             bundle_tasks.sort(key=lambda task: -sum(cost(src) for src, _, _ in task[1]))
         queue = deque(order)
+        run_started = time.monotonic()
+        bundle_plan = [{"bundle": f"b{bid}", "entry": "main.py",
+                        "members": [src.name for src, _, _ in members]}
+                       for bid, members in bundle_tasks]
         print(f"O{args.opt} schedule={strategy} cases={len(cases)}"
               + (f" bundles={len(bundle_tasks)} standalone={len(standalone_cases)}" if use_bundle else ""),
               flush=True)
@@ -798,7 +901,8 @@ def main(argv=None, *, slots=None, timing_cpu=None):
                 slots.acquire()
             try:
                 result = run_bundle(task, args.opt, pkg, env, ref, timing_cpu,
-                                    supervisors if args.resident else None)
+                                    supervisors if args.resident else None,
+                                    run_started=run_started)
                 if isinstance(result, tuple) and result and result[0] == "fallback":
                     return result
                 return list(result.items())
@@ -808,6 +912,7 @@ def main(argv=None, *, slots=None, timing_cpu=None):
 
         completed = {}
         bundle_fallbacks = 0
+        bundle_events = []
         with resident_build.Supervisors(pkg) as supervisors, ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futures = {pool.submit(check_bundle, task) for task in bundle_tasks}
             for _ in standalone_cases:
@@ -818,22 +923,36 @@ def main(argv=None, *, slots=None, timing_cpu=None):
                     result = future.result()
                     if isinstance(result, tuple) and result and result[0] == "fallback":
                         bundle_fallbacks += 1
+                        if len(result) > 2 and isinstance(result[2], dict):
+                            bundle_events.append(result[2])
                         for src in result[1]:
                             futures.add(pool.submit(check_single, src))
                         continue
                     for src, row in result:
                         completed[src] = row
+                        evidence = row.get("bundle_evidence")
+                        if isinstance(evidence, dict):
+                            bundle_events.append(evidence)
                         audit(src, row)
     rows = [completed[src] for src in cases]
+    bundle_events.sort(key=lambda event: (str(event.get("bundle", "")),
+                                          str(event.get("case", "")),
+                                          str(event.get("kind", ""))))
+    bundle_retries = sum(1 for event in bundle_events if event.get("kind") == "runtime_retry")
+    bundle_divergences = sum(1 for event in bundle_events
+                             if event.get("classification") == "isolated_pass")
     report = dict(opt=args.opt, schedule=strategy, linker=args.linker or "default", cases=rows, failures=failures, fingerprint=fingerprint(),
                   seed_sha256=hashlib.sha256(args.seed.read_bytes()).hexdigest(),
                   rt_sha256=hashlib.sha256(args.rt_o.read_bytes()).hexdigest(),
-                  bundles=len(bundle_tasks))
+                  bundles=len(bundle_tasks), bundle_plan=bundle_plan, bundle_events=bundle_events,
+                  bundle_divergences=bundle_divergences)
     report["link_plan"] = "PYADAMAS_LINK_PLAN" in env
     if args.resident:
-        total_builds = 2 * (len(bundle_tasks) + len(standalone_cases))
+        total_builds = 2 * (len(bundle_tasks) + len(standalone_cases) + bundle_retries)
         report["resident"] = dict(supervisors.stats)
-        report["resident"]["fallbacks"] = bundle_fallbacks
+        report["resident"]["fallbacks"] = bundle_fallbacks + bundle_retries
+        report["resident"]["compile_fallbacks"] = bundle_fallbacks
+        report["resident"]["runtime_retries"] = bundle_retries
         report["resident"]["direct"] = max(0, total_builds - supervisors.stats["requests"])
     by_name = {row["file"]: row for row in rows}
     for lane in ("native", "standalone"):

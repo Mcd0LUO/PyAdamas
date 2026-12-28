@@ -1,6 +1,33 @@
 # Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 
+def pc_default_target() -> str:
+    raw = os.getenv("PYADAMAS_TARGET")
+    if raw != None:
+        # An explicit CLI option can still override an invalid environment.
+        return normalize_target_name(raw)
+    if os.name == "nt":
+        return TARGET_WIN64.name
+    return TARGET_SYSV.name
+
+
+def pc_bind_target(build: BuildContext, name: str) -> None:
+    spec: TargetSpec = target_spec(name)
+    build.set_target(spec.name)
+    build.lower.target.long_bits = spec.cdecl_long_bits
+    build.lower.target.os_name = spec.os_name
+    build.lower.target.zero_cost_eh = spec.zero_cost_eh
+    build.lower.target.runtime_profile = spec.runtime_profile
+
+
+def cli_finish_target(build: BuildContext, name: str) -> bool:
+    if name == "":
+        cli_err("invalid PYADAMAS_TARGET (expected " + target_names_text() + ")")
+        return False
+    pc_bind_target(build, name)
+    return True
+
+
 def cli_target_is_win64(target: str) -> int:
     return target_spec(target).abi.win64
 
@@ -56,14 +83,14 @@ def cli_target_find_rt(spec: TargetSpec) -> tuple[str, int]:
         if env_rt != "":
             if os.path.exists(env_rt):
                 return (env_rt, 0)
-            cli_err("target '" + spec.name + "' 缺少 " + spec.runtime_label +
+            cli_err("target '" + spec.name + "' missing " + spec.runtime_label +
                     " (missing runtime object): " + env_rt)
             return ("", 1)
         rt: str = cli_find_obj([spec.runtime_env_alt], spec.runtime_names)
         if rt == "" and len(spec.runtime_min_names) > 0:
             rt = cli_find_obj([], spec.runtime_min_names)
         if rt == "":
-            cli_err("target '" + spec.name + "' 缺少 " + spec.runtime_label +
+            cli_err("target '" + spec.name + "' missing " + spec.runtime_label +
                     " (missing runtime object); build " + spec.runtime_names[0] +
                     " or set " + spec.runtime_env)
             return ("", 1)
@@ -75,7 +102,7 @@ def cli_target_find_rt(spec: TargetSpec) -> tuple[str, int]:
         envs.append(spec.runtime_env_alt)
     rt = cli_find_obj(envs, spec.runtime_names)
     if rt == "":
-        cli_err("target '" + spec.name + "' 缺少 " + spec.runtime_label +
+        cli_err("target '" + spec.name + "' missing " + spec.runtime_label +
                 " (missing runtime object); set " + spec.runtime_env)
         return ("", 1)
     return (rt, 0)
@@ -117,15 +144,8 @@ def cli_batch_one_win(fields: list[str]) -> int:
     return cli_sys_rc(os.system(cli_win_wrap_cmd(cmd)))
 
 
-def cli_target_assemble(spec: TargetSpec, sp: str, op: str) -> int:
-    as_bin: str = cli_env(spec.as_env)
-    cmd: str = ""
-    if as_bin != "":
-        cmd = as_bin + " -o " + cli_shq(op) + " " + cli_shq(sp)
-    elif spec.as_default != "":
-        cmd = spec.as_default + " -o " + cli_shq(op) + " " + cli_shq(sp)
-    else:
-        cmd = cli_target_cc(spec) + " -c -o " + cli_shq(op) + " " + cli_shq(sp)
+def cli_target_assemble(spec: TargetSpec, sp: str, op: str, build: BuildContext) -> int:
+    cmd: str = build.tools.assembler() + " -o " + cli_shq(op) + " " + cli_shq(sp)
     w: int = os.system(cli_win_wrap_cmd(cmd))
     if w != 0:
         cli_err("target '" + spec.name + "' assembler failed" + CLI_NL + "       command: " + cmd)
@@ -136,8 +156,8 @@ def cli_target_assemble(spec: TargetSpec, sp: str, op: str) -> int:
 def cli_assemble_for(sp: str, op: str, build: BuildContext) -> int:
     spec: TargetSpec = target_spec(build.target)
     if spec.name == TARGET_SYSV.name:
-        return cli_assemble(sp, op)
-    return cli_target_assemble(spec, sp, op)
+        return cli_assemble(sp, op, build)
+    return cli_target_assemble(spec, sp, op, build)
 
 
 def cli_has_non_ascii(s: str) -> bool:
@@ -182,7 +202,7 @@ def cli_target_link(spec: TargetSpec, objs: list[str], out: str, rt: str,
         tail += " " + cli_shq(lib)
     if spec.link_stack != "":
         tail += " " + spec.link_stack
-    cmd: str = cli_target_cc(spec) + " -o " + cli_shq(link_out) + ob + rt_flag + libs + tail
+    cmd: str = build.tools.compiler() + " -o " + cli_shq(link_out) + ob + rt_flag + libs + tail
     w: int = os.system(cli_win_wrap_cmd(cmd))
     if w != 0:
         cli_err("target '" + spec.name + "' link failed" + CLI_NL + "       command: " + cmd)
@@ -199,10 +219,10 @@ def cli_link_for(objs: list[str], out: str, rt: str, asan: bool, td: str, build:
     return cli_target_link(spec, objs, out, rt, td, build)
 
 
-def cli_run_target(binpath: str, pargs: list[str], target: str) -> int:
-    spec: TargetSpec = target_spec(target)
-    if spec.runner != "" and (spec.runner != "wine" or os.name != "nt"):
-        cmd: str = spec.runner + " " + cli_shq(binpath)
+def cli_run_target(binpath: str, pargs: list[str], build: BuildContext) -> int:
+    runner: str = build.tools.runner()
+    if runner != "":
+        cmd: str = runner + " " + cli_shq(binpath)
         i: int = 0
         while i < len(pargs):
             cmd = cmd + " " + cli_shq(pargs[i])

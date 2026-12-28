@@ -1042,7 +1042,7 @@ void pa_gc_shutdown(void) {
     gc_phase = GC_PHASE_SWEEP;
     pa_rc_mode_refresh();
     /* Skip release pass if no untracked/leaf objects were ever allocated. */
-    if (__builtin_expect(gc_untracked_seen || !rc_fastpath_on, 1)) {
+    if (__builtin_expect(__atomic_load_n(&gc_untracked_seen, __ATOMIC_RELAXED) || !rc_fastpath_on, 1)) {
         for (PyAdamasRc* h = heap_head; h; h = h->next) {
             if (pa_rc_release_of(h)) pa_rc_release_of(h)((char*)h + PYADAMAS_RC_HDR);
         }

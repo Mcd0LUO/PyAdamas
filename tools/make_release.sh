@@ -32,11 +32,11 @@ with tempfile.TemporaryDirectory() as temp:
         stream.extractall(tmp, filter="data")
     driver = tmp / name / "bin/pyadamas"
     src = tmp / "example.py"
-    src.write_text("import math\nprint(math.sqrt(81.0))\n")
+    src.write_text("import math\nimport calendar\nfrom urllib.parse import quote\nprint(math.sqrt(81.0))\nprint(calendar.timegm((1970,1,1,0,0,0)))\nprint(quote(\"a b\"))\n")
     env = {k:v for k,v in os.environ.items() if not k.startswith(("PYADAMAS_", "BOOTSTRAP_"))}
     for level in ["-O0", "-O2"]:
         result = subprocess.check_output([driver, "run", level, src], cwd=tmp, env=env)
-        if result != b"9.0\n":
+        if result != b"9.0\n0\na%20b\n":
             raise SystemExit(f"release smoke failed: {result!r}")
     import shutil
     shutil.copyfile(archive, dest / archive.name)

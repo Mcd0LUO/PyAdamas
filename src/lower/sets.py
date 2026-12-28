@@ -127,9 +127,7 @@ def gen_set_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str,
                     lt: str, rt: str) -> int:
     a: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
     b: int = gen_expr(m, f, env, n.kids[1])
-    joined: str = set_pair_type(m.imports, lt, rt)
-    a = set_storage_arg(m, f, a, lt, joined)
-    b = set_storage_arg(m, f, b, rt, joined)
+    a, b = set_compare_operands(m, f, a, b, lt, rt)
     if op in ("==", "!="):
         v: int = e_call_rt(m, f, "pa_set_eq", IR_BOOL, [a, b])
         if op == "!=":

@@ -15,7 +15,7 @@ void pa_rc_temp(void* p) {
     if (rc_stats_on) stat_rc_temp++;
     if (!p) return;
     PyAdamasRc* h = (PyAdamasRc*)p - 1;
-    if (h->rc == PYADAMAS_RC_IMMORTAL) return;
+    if (pa_rc_count_snapshot(h) == PYADAMAS_RC_IMMORTAL) return;
     if (temp_len == temp_cap) {
         int64_t ncap = temp_cap ? temp_cap * 2 : 64;
         void** ns = (void**)realloc(temp_stack, sizeof(void*) * (size_t)ncap);
@@ -46,7 +46,7 @@ void pa_rc_temp_take(void* p) {
     if (!p) return;
     // Immortal values are never pushed onto temp_stack; skip scan.
     PyAdamasRc* hh = (PyAdamasRc*)p - 1;
-    if (hh->rc == PYADAMAS_RC_IMMORTAL) return;
+    if (pa_rc_count_snapshot(hh) == PYADAMAS_RC_IMMORTAL) return;
     // Fast path for top-of-stack push-then-take (common in container literals).
     if (temp_len > 0 && temp_stack[temp_len - 1] == p) {
         --temp_len;

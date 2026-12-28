@@ -30,9 +30,9 @@ PREFIX = b"@pa-phase "
 MARKS = {
     "main": {"args: list[str] = sys.argv": "driver"},
     "parse_source": {"return Parser(toks).parse()": "parse"},
-    "cli_do_build": {"rt = cli_find_rt(asan)": "driver"},
+    "cli_do_build": {"(rt, rt_rc) = build.tools.runtime(asan)": "driver"},
     "pc_compile_file": {
-        "src: str = read_source(srcpath)": "read",
+        "src: str = ctx.cache_source[0] if ctx.cache_source else read_source(srcpath)": "read",
         "mod: Node = pc_parse_source(src, ctx)": "lex",
         "desugar_module(mod, 0, srcpath)": "desugar",
         "lowered: IrMod = pc_lower_module(": "check",

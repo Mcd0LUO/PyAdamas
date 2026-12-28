@@ -294,7 +294,7 @@ def emit_dict_release(m: Module, st: EmitState, ci: int, symbol: str) -> None:
     emit2(st, "movq", str(m.cls_dict_off[ci]) + "(%rbx)", a0)
     emit2(st, "testq", a0, a0)
     emit1(st, "je", "1f")
-    emit1(st, "call", symbol)
+    emit_machine_call(st, symbol)
     emit(st, "1:")
 
 
@@ -363,7 +363,9 @@ def ty_norm_asm(t: str) -> str:
 
 def field_heap_of(m: Module, t: str) -> int:
     # Field type -> dtor/GC ownership kind (emitted only for known layouts).
-    tt: str = ty_norm_asm(ty_strip_optional(t))  # Optional[T] inherits T's heap kind
+    if m.types.boxed_optionals and boxed_optional(t):
+        return 1
+    tt: str = ty_norm_asm(ty_strip_optional(t))
     if tt == "int" or tt == "bool" or tt == "float" or is_fixed_ty_a(tt) == 1 or tt == "ptr" or tt.startswith("ptr["):
         # Float fields are raw 8-byte words at -O0 (movq), treated as non-heap in dtor/gcrel.
         return 0
@@ -395,7 +397,7 @@ def gen_gen_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit2(st, "leaq", entry_ref(m.plan, m.gen_resume[gi]) + "(%rip)", st.abi.arg_int[1])
     emit2(st, "leaq", ".Lgengcrel" + str(gi) + "(%rip)", st.abi.arg_int[2])
     emit2(st, "movq", "$" + str(m.gen_fk[gi]), st.abi.arg_int[3])
-    emit1(st, "call", "pa_gen_new")
+    emit_machine_call(st, "pa_gen_new")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
 
 def gen_gen_set(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
@@ -433,7 +435,7 @@ def gen_gen_suspend(st: EmitState, m: Module, f: Func, ins: Inst, is_await: int)
 
 def gen_gen_rethrow(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit2(st, "movq", "%r15", st.abi.arg_int[0])
-    emit1(st, "call", "pa_coro_rethrow")
+    emit_machine_call(st, "pa_coro_rethrow")
     emit(st, "\tud2")
 
 def gen_gen_done(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
@@ -457,7 +459,7 @@ def apply_gen_meta(m: Module) -> None:
         elif i < len(m.funcs) and m.gen_flags[i] == 2:
             m.funcs[i].is_gen_wrapper = 1
         i += 1
-    # gen_meta："<n_slots>|<resume_fidx>|<frame_kind>|<slot>:<kind>,..."。
+    # gen_meta: "<n_slots>|<resume_fidx>|<frame_kind>|<slot>:<kind>,...".
     i = 0
     while i < len(m.gen_meta):
         parts: list[str] = m.gen_meta[i].split("|")
@@ -565,7 +567,7 @@ def ext_place(sig: str) -> list[list[int]]:
         ret_size = rv[0]
         ret_mask = rv[1]
     hidden: int = 0
-    if ret_struct == 1 and ret_size > 16:
+    if ret_struct == 1 and (ret_size > 16 or ret_mask == C_SYSV_MEMORY):
         hidden = 1
     gi: int = 0
     if hidden == 1:
@@ -595,7 +597,7 @@ def ext_place(sig: str) -> list[list[int]]:
                     ni += 1
                 c += 1
             rec: list[int] = [1, size, mask, -1, chunks]
-            if size > 16 or gi + ni > len(ARG_REGS) or fi + nf > SYSV_FP_ARGS:
+            if size > 16 or mask == C_SYSV_MEMORY or gi + ni > len(ARG_REGS) or fi + nf > SYSV_FP_ARGS:
                 rec[3] = sp * 8
                 sp += chunks
                 c = 0
@@ -662,26 +664,35 @@ def ext_out_bytes(rt: str) -> int:
 
 
 def ext_load_chunk(st: EmitState, base: str, off: int, bytes: int) -> None:
-    # Load tail shorter than 8 bytes at its exact width.
-    if bytes >= 8:
+    # Build odd tails from the high end. A 16-bit write preserves the upper
+    # bits of r10, so no scratch register can clobber a staged argument.
+    if bytes == 8:
         emit2(st, "movq", str(off) + "(" + base + ")", "%r10")
-    elif bytes >= 4:
+    elif bytes == 4:
         emit2(st, "movl", str(off) + "(" + base + ")", "%r10d")
-    elif bytes >= 2:
+    elif bytes == 2:
         emit2(st, "movzwl", str(off) + "(" + base + ")", "%r10d")
-    else:
+    elif bytes == 1:
         emit2(st, "movzbl", str(off) + "(" + base + ")", "%r10d")
+    else:
+        ext_load_chunk(st, base, off + 2, bytes - 2)
+        emit2(st, "shlq", "$16", "%r10")
+        emit2(st, "movw", str(off) + "(" + base + ")", "%r10w")
 
 
 def ext_store_chunk(st: EmitState, base: str, off: int, bytes: int) -> None:
-    if bytes >= 8:
+    if bytes == 8:
         emit2(st, "movq", "%r10", str(off) + "(" + base + ")")
-    elif bytes >= 4:
+    elif bytes == 4:
         emit2(st, "movl", "%r10d", str(off) + "(" + base + ")")
-    elif bytes >= 2:
-        emit2(st, "movw", "%r10w", str(off) + "(" + base + ")")
-    else:
+    elif bytes == 1:
         emit2(st, "movb", "%r10b", str(off) + "(" + base + ")")
+    else:
+        emit2(st, "movw", "%r10w", str(off) + "(" + base + ")")
+        if bytes > 2:
+            emit2(st, "shrq", "$16", "%r10")
+            ext_store_chunk(st, base, off + 2, bytes - 2)
+
 
 def ext_arg_into(st: EmitState, f: Func, v: int, c: str, reg: str) -> None:
     # Load scalar arg into GPR; for s/b/l extract payload without dereferencing NULL.
@@ -733,10 +744,9 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     tmp_off: int = head[4] * 8
     xscr: str = "%xmm5" if st.abi.win64 == 1 else "%xmm15"
     if hidden == 1:
-        # MEMORY return >16B: allocate result before staging arg regs (pa_struct_new clobbers them),
-        # then pass as arg0.
+        # Allocate MEMORY results before staging arguments; pass the destination as arg0.
         emit2(st, "movq", "$" + str(ret_size), st.abi.arg_int[0])
-        emit1(st, "call", "pa_struct_new")
+        emit_machine_call(st, "pa_struct_new")
         emit2(st, "movq", "%rax", str(tmp_off) + "(%rsp)")
     # Load stack args first (using %r10/%xmm15 as scratch), then register args.
     i: int = 0
@@ -751,12 +761,9 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                     nb: int = rec[1] - off
                     if nb > 8:
                         nb = 8
-                    if rec[5 + 2 * c] == 1:
-                        emit2(st, "movsd", str(off) + "(%r11)", xscr)
-                        emit2(st, "movsd", xscr, str(rec[3] + off) + "(%rsp)")
-                    else:
-                        ext_load_chunk(st, "%r11", off, nb)
-                        emit2(st, "movq", "%r10", str(rec[3] + off) + "(%rsp)")
+                    # Stack slots are padded; read only the bytes present in the object.
+                    ext_load_chunk(st, "%r11", off, nb)
+                    emit2(st, "movq", "%r10", str(rec[3] + off) + "(%rsp)")
                     c += 1
             elif rec[1] == 1:
                 move_fp(st, xscr, src_mop(f, st, ins.uses[i]))
@@ -781,7 +788,7 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                     if nb > 8:
                         nb = 8
                     if rec[5 + 2 * c] == 1:
-                        emit2(st, "movsd", str(off) + "(%r11)", "%xmm" + str(rec[6 + 2 * c]))
+                        emit2(st, "movss" if nb == 4 else "movsd", str(off) + "(%r11)", "%xmm" + str(rec[6 + 2 * c]))
                     else:
                         ext_load_chunk(st, "%r11", off, nb)
                         emit2(st, "movq", "%r10", st.abi.arg_int[rec[6 + 2 * c]])
@@ -819,9 +826,9 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         emit1(st, "xorl", "%eax, %eax")
     if indirect:
         emit2(st, "movq", src_mop(f, st, ins.uses[nargs]), "%r11")
-        emit1(st, "call", "*%r11")
+        emit_machine_call(st, "*%r11")
     else:
-        emit1(st, "call", sym)
+        emit_machine_call(st, sym)
     if ins.dst < 0 or f.use_count[ins.dst] == 0:
         return
     ret: str = sig[0]
@@ -835,7 +842,7 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         if st.abi.win64 == 1:
             emit2(st, "movq", "%rax", str(tmp_off) + "(%rsp)")
             emit2(st, "movq", "$" + str(ret_size), st.abi.arg_int[0])
-            emit1(st, "call", "pa_struct_new")
+            emit_machine_call(st, "pa_struct_new")
             emit2(st, "movq", "%rax", "%r11")
             emit2(st, "movq", str(tmp_off) + "(%rsp)", "%r10")
             ext_store_chunk(st, "%r11", 0, ret_size)
@@ -862,7 +869,7 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 ic += 1
             c += 1
         emit2(st, "movq", "$" + str(ret_size), st.abi.arg_int[0])
-        emit1(st, "call", "pa_struct_new")
+        emit_machine_call(st, "pa_struct_new")
         emit2(st, "movq", "%rax", "%r11")
         c = 0
         ic = 0
@@ -874,7 +881,7 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
                 nb = 8
             if ((ret_mask >> c) & 1) == 1:
                 emit2(st, "movsd", str(tmp_off + 16 + fc * 8) + "(%rsp)", "%xmm0")
-                emit2(st, "movsd", "%xmm0", str(off) + "(%r11)")
+                emit2(st, "movss" if nb == 4 else "movsd", "%xmm0", str(off) + "(%r11)")
                 fc += 1
             else:
                 emit2(st, "movq", str(tmp_off + ic * 8) + "(%rsp)", "%r10")
@@ -888,14 +895,14 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if ret == "s":
         # Copy returned char* into PyAdamasStr (NULL -> "").
         emit2(st, "movq", "%rax", st.abi.arg_int[0])
-        emit1(st, "call", "pa_str_from_cstr")
+        emit_machine_call(st, "pa_str_from_cstr")
         if d != "%rax":
             emit2(st, "movq", "%rax", d)
         return
     if ret == "S":
         # Optional[str]: NULL -> None via pa_str_from_cstr_opt.
         emit2(st, "movq", "%rax", st.abi.arg_int[0])
-        emit1(st, "call", "pa_str_from_cstr_opt")
+        emit_machine_call(st, "pa_str_from_cstr_opt")
         if d != "%rax":
             emit2(st, "movq", "%rax", d)
         return
@@ -1036,7 +1043,7 @@ def emit_callback_trampolines(st: EmitState) -> None:
                     emit(st, "\tmovq " + CB_ARG64[s] + ", " + ARG_REGS[p])
             p -= 1
         emit(st, "\txorl %eax, %eax")
-        emit(st, "\tcall *(%r10)")
+        emit_machine_call(st, "*(%r10)")
         emit(st, "\taddq $" + str(call_sub) + ", %rsp")
         emit(st, "\t.cfi_def_cfa_offset 8")
         if ret == "f":

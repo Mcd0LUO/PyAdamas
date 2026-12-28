@@ -172,14 +172,14 @@ def cli_fnv_text(t: str) -> int:
 
 
 def cli_compiler_stamp() -> str:
-    # Compiler fingerprint (size + mtime + version) to invalidate cached .o files across rebuilds.
+    # Include the nullable-scalar layout even for equal-size, same-second compiler rebuilds.
     p: str = cli_exe_path()
     sz: int = 0
     mt: int = 0
     if os.path.isfile(p):
         sz = os.path.getsize(p)
         mt = int(os.path.getmtime(p))
-    return str(sz) + ":" + str(mt) + ":" + cli_compiler_version()
+    return "boxed-optionals:" + str(sz) + ":" + str(mt) + ":" + cli_compiler_version()
 
 
 def cli_mod_decode(enc: str) -> str:
@@ -250,59 +250,108 @@ def cli_modcache_dir() -> str:
     return cli_tmp_base() + "/pyadamas-sh-modcache"
 
 
-def cli_mod_deps_path(sp: str) -> str:
-    return os.path.dirname(sp) + "/deps"
+class ModuleCacheAttempt:
+    # Owned by one closure walk. A retry starts with no pending publications.
+    def __init__(self) -> None:
+        self.pending: dict[str, str] = {}
+        self.generation: dict[str, str] = {}
+        self.hashes: dict[str, str] = {}
+        self.inputs: dict[str, list[str]] = {}
 
 
-def cli_mod_deps_valid(sp: str) -> bool:
-    # Recompile if any transitive dependency source differs from when the cache entry was built.
-    p: str = cli_mod_deps_path(sp)
-    if not os.path.isfile(p):
-        return False
-    f = open(p, "r")
-    txt: str = f.read()
-    f.close()
-    if txt == "":
-        return True
-    lines: list[str] = txt.split(chr(10))
-    i: int = 0
-    while i < len(lines):
-        line: str = lines[i]
-        i += 1
-        if line == "":
-            continue
-        tab: int = line.find(chr(9))
-        if tab <= 0:
+def cli_mod_path(build: BuildContext, idir: str, name: str) -> str:
+    mapped: str = build.lower.module_map.get(name, "")
+    if mapped != "":
+        return os.path.realpath(mapped)
+    return cli_mod_resolve(idir, name, build.lower.stdlib)
+
+
+def cli_mod_row(kind: str, importer: str, name: str, path: str, digest: str) -> str:
+    return kind + chr(9) + importer + chr(9) + name + chr(9) + path + chr(9) + digest
+
+
+def cli_mod_deps_valid(rows: list[str], build: BuildContext, checked: dict[str, str]) -> bool:
+    # Interface lookups and object discovery have distinct search policies.
+    for row in rows:
+        fields: list[str] = row.split(chr(9))
+        if len(fields) != 5 or row.find(chr(10)) >= 0 or row.find(chr(13)) >= 0:
             return False
-        want: str = line[0:tab]
-        src: str = line[tab + 1:len(line)]
-        if not os.path.isfile(src):
+        importer: str = fields[1]
+        name: str = fields[2]
+        path: str = fields[3]
+        if fields[0] == "I":
+            imports: PyImportContext = PyImportContext(importer, "")
+            imports.options = build.lower
+            found: str = pymod_lookup_source(imports, importer, name)
+            if found == "":
+                if path != "" or fields[4] != "-":
+                    return False
+                continue
+            if os.path.realpath(found) != path:
+                return False
+        elif fields[0] == "D":
+            if cli_mod_path(build, os.path.dirname(importer), name) != path:
+                return False
+        else:
             return False
-        if cli_hex64(cli_fnv_text(read_source(src))) != want:
+        if not cli_mod_digest_valid(path, fields[4], checked):
             return False
     return True
 
 
-def cli_mod_deps_write(sp: str, rows: list[str]) -> None:
-    cd: str = os.path.dirname(sp)
-    body: str = ""
-    i: int = 0
-    while i < len(rows):
-        body += rows[i] + chr(10)
-        i += 1
-    p: str = cd + "/deps"
-    if os.path.isfile(p):
-        f0 = open(p, "r")
-        old: str = f0.read()
-        f0.close()
-        if old == body:
-            return
-    tmp: str = cd + "/deps.tmp." + str(os.getpid())
+def cli_mod_digest_valid(path: str, want: str, checked: dict[str, str]) -> bool:
+    if path not in checked:
+        if not os.path.isfile(path):
+            return False
+        checked[path] = cli_hex64(cli_fnv_text(read_source(path)))
+    return checked[path] == want
+
+
+def cli_mod_probe(cd: str, name: str, build: BuildContext, attempt: ModuleCacheAttempt) -> str:
+    # Read the pointer exactly once. Generations are immutable, even after replacement.
+    p: str = cd + "/current"
+    if not os.path.isfile(p):
+        return ""
+    try:
+        f = open(p, "r")
+        body: str = f.read()
+        f.close()
+    except OSError:
+        return ""
+    rows: list[str] = body.split(chr(10))
+    if len(rows) < 2:
+        return ""
+    count: str = rows.pop()
+    if count != "complete:" + str(len(rows) - 1):
+        return ""
+    generation: str = rows[0]
+    if generation == "":
+        return ""
+    for c in generation:
+        if c not in "0123456789-":
+            return ""
+    d: str = cd + "-g" + generation
+    if not os.path.isfile(d + "/mod.s") or not os.path.isfile(d + "/mod.o"):
+        return ""
+    deps: list[str] = rows[1:len(rows)]
+    checked: dict[str, str] = {}
+    if not cli_mod_deps_valid(deps, build, checked):
+        return ""
+    attempt.inputs[name] = deps
+    return d
+
+
+def cli_mod_deps_write(cd: str, generation: str, rows: list[str]) -> None:
+    body: str = generation + chr(10)
+    for row in rows:
+        body += row + chr(10)
+    body += "complete:" + str(len(rows))
+    tmp: str = cd + "-g" + generation + "/manifest.tmp"
     try:
         f = open(tmp, "w")
         f.write(body)
         f.close()
-        os.rename(tmp, p)
+        os.replace(tmp, cd + "/current")
     except OSError:
         cli_rm(tmp)
 
@@ -331,36 +380,35 @@ def cli_mod_deps_closure(nm: str, edges: dict[str, list[str]]) -> list[str]:
     return seen
 
 
-def cli_mod_deps_publish(names: list[str], edges: dict[str, list[str]],
-                         srcmap: dict[str, str], mod_dir: dict[str, str]) -> None:
-    hashes: dict[str, str] = {}
-    i: int = 0
-    while i < len(names):
-        nm: str = names[i]
-        i += 1
-        cd: str = mod_dir.get(nm, "")
-        if cd == "":
+def cli_mod_deps_publish(names: list[str], edges: dict[str, list[str]], srcmap: dict[str, str],
+                         attempt: ModuleCacheAttempt, build: BuildContext) -> bool:
+    # Validate the entire walk before exposing anything. Never re-sign a hit.
+    checked: dict[str, str] = {}
+    for nm in names:
+        if nm not in edges or nm not in srcmap or nm not in attempt.inputs:
+            return False
+        if not cli_mod_digest_valid(srcmap[nm], attempt.hashes.get(nm, ""), checked):
+            return False
+        if not cli_mod_deps_valid(attempt.inputs[nm], build, checked):
+            return False
+        for dep in edges[nm]:
+            if dep not in names or cli_mod_path(build, os.path.dirname(srcmap[nm]), dep) != srcmap.get(dep, ""):
+                return False
+    for root in names:
+        if root not in attempt.pending:
             continue
-        closure: list[str] = cli_mod_deps_closure(nm, edges)
-        rows: list[str] = []
-        j: int = 0
-        while j < len(closure):
-            dep: str = closure[j]
-            j += 1
-            src: str = srcmap.get(dep, "")
-            if src == "":
-                continue
-            hx: str = hashes.get(src, "")
-            if hx == "":
-                hx = cli_hex64(cli_fnv_text(read_source(src)))
-                hashes[src] = hx
-            rows.append(hx + chr(9) + src)
-        cli_mod_deps_write(cd + "/mod.s", rows)
+        rows: list[str] = attempt.inputs[root]
+        closure: list[str] = cli_mod_deps_closure(root, edges)
+        closure.append(root)
+        for parent in closure:
+            for child in edges[parent]:
+                rows.append(cli_mod_row("D", srcmap[parent], child, srcmap[child], attempt.hashes[child]))
+        cli_mod_deps_write(attempt.pending[root], attempt.generation[root], rows)
+    return True
 
 
-def cli_compile_module(src: str, out_s: str, modname: str, build: BuildContext) -> int:
+def cli_compile_module(src: str, out_s: str, ctx: ModuleContext) -> int:
     rc: int = 0
-    ctx: ModuleContext = ModuleContext(build, modname)
     try:
         rc = pc_compile_file(ctx, src, out_s, False)
     except ValueError as e:
@@ -381,7 +429,7 @@ def cli_mod_compile_lto(name: str, srcpath: str, build: BuildContext) -> tuple[s
     lto_register_file(sp)
     lto_register_file(sp + ".ir")
     lto_register_file(op)
-    rc: int = cli_compile_module(srcpath, sp, name, build)
+    rc: int = cli_compile_module(srcpath, sp, ModuleContext(build, name))
     if rc != 0:
         cli_rm(sp)
         cli_rm(sp + ".ir")
@@ -396,21 +444,18 @@ def cli_mod_compile_lto(name: str, srcpath: str, build: BuildContext) -> tuple[s
     return (op, sp, 0)
 
 
-def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, str, int]:
-    # Compile one module -> (.o, .s, rc); rc: 0 ok, 2 frontend rejected, 1 assembly failed.
-    # Cache key mixes module name, compiler fingerprint, and source content hash.
-    f = open(srcpath, "r")
-    txt: str = f.read()
-    f.close()
+def cli_mod_compile(name: str, srcpath: str, build: BuildContext, attempt: ModuleCacheAttempt) -> tuple[str, str, int]:
     if lto_build_ok(build) != 0:
         return cli_mod_compile_lto(name, srcpath, build)
+    txt: str = read_source(srcpath)
+    attempt.hashes[name] = cli_hex64(cli_fnv_text(txt))
     # Source path, opt level, lowering options (including stdlib dir), tag decision, and toolchain affect cache key.
     settings: str = srcpath + chr(31) + build.level + chr(31) + str(build.tags)
     settings += chr(31) + build.passes + chr(31) + str(build.opt2)
     # Dynamic receiver ABI: invalidate modules compiled before scalar unboxing.
     settings += chr(31) + "dynamic-abi:1"
     settings += chr(31) + cli_env("PYADAMAS_VERIFY_IR") + chr(31) + cli_env("PYADAMAS_SCALAR_SSA")
-    settings += chr(31) + build.target
+    settings += chr(31) + build.tools.object_key()
     settings += chr(31) + str(build.lower.exit_elide) + chr(31) + str(build.lower.list_suffix)
     settings += chr(31) + build.lower.stdlib
     if build.pkg_stamp != "":
@@ -422,8 +467,7 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
         settings += chr(31) + str(os.getenv("PYADAMAS_NO_RA") == None) + chr(31) + cli_env("PYADAMAS_RA_CALLER")
     for opt in ["TYPE_TAGS", "LANG_GAPS", "IDX_FAST", "FWD_TEMP", "SLOT_FWD",
                 "FWD_GLOBAL", "CALL_LEA", "INT_TESTFUSE", "STG_FWD", "LEN_CMP",
-                "RA_SLOTALIAS", "EXIT_DEC_ELIDE", "STR_INT_INLINE", "I2S_RANGE",
-                "AS", "CC", "CC_FLAGS", "CROSS_CC", "WIN64_AS", "WIN64_RT"]:
+                "RA_SLOTALIAS", "EXIT_DEC_ELIDE", "STR_INT_INLINE", "I2S_RANGE"]:
         settings += chr(31) + cli_env("PYADAMAS_" + opt)
     # Restore C link dependencies even on cache hit; changes in declarations must recompile.
     if txt.find("cimport") >= 0:
@@ -432,11 +476,12 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
         except ValueError as e:
             pc_module_failure(build, srcpath, srcpath + ": " + str(e))
             return ("", "", 2)
-    key: str = cli_hex64(cli_fnv_text(name + chr(31) + cli_compiler_stamp() + chr(31) + settings + chr(31) + txt))
+    key: str = cli_hex64(cli_fnv_text(name + chr(31) + cli_compiler_stamp() + chr(31) + settings + chr(31) + attempt.hashes[name]))
     cd: str = cli_modcache_dir() + "/" + mangle_component(name) + "-" + key
-    sp: str = cd + "/mod.s"
-    op: str = cd + "/mod.o"
-    if os.path.isfile(sp) and os.path.isfile(op) and cli_mod_deps_valid(sp):
+    hit: str = cli_mod_probe(cd, name, build, attempt)
+    sp: str = hit + "/mod.s"
+    op: str = hit + "/mod.o"
+    if hit != "":
         return (op, sp, 0)
     try:
         os.makedirs(cd, True)
@@ -446,7 +491,8 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
     if not os.path.isdir(cd):
         cli_err("cannot create module cache directory: " + cd)
         return ("", "", 1)
-    # One producer per cache key. Linux locks the directory inode (O_DIRECTORY | O_CLOEXEC);
+    # Serialize compilation, not closure walks (which can visit keys in opposite orders).
+    # Linux locks the directory inode (O_DIRECTORY | O_CLOEXEC);
     # Windows CRT open() rejects directories, so lock a sibling .lock file via LockFileEx.
     # Kernel releases either lock on exit/crash. Unsupported filesystems fall back to temp files.
     fd: int = -1
@@ -459,19 +505,42 @@ def cli_mod_compile(name: str, srcpath: str, build: BuildContext) -> tuple[str, 
         fd = pa_jobs.open_directory(cd, 589824)
     if fd >= 0:
         if pa_jobs.lock_directory(fd, 2) == 0:
-            if os.path.isfile(sp) and os.path.isfile(op) and cli_mod_deps_valid(sp):
+            hit = cli_mod_probe(cd, name, build, attempt)
+            if hit != "":
+                sp = hit + "/mod.s"
+                op = hit + "/mod.o"
                 pa_jobs.release(fd)
                 return (op, sp, 0)
-    result: tuple[str, str, int] = cli_mod_publish(name, srcpath, cd, sp, op, build)
+    result: tuple[str, str, int] = cli_mod_publish(name, srcpath, cd, txt, build, attempt)
     if fd >= 0:
         pa_jobs.release(fd)
     return result
 
 
-def cli_mod_publish(name: str, srcpath: str, cd: str, sp: str, op: str, build: BuildContext) -> tuple[str, str, int]:
-    ts: str = cd + "/mod.tmp." + str(os.getpid()) + ".s"
-    to: str = cd + "/mod.tmp." + str(os.getpid()) + ".o"
-    rc: int = cli_compile_module(srcpath, ts, name, build)
+def cli_mod_publish(name: str, srcpath: str, cd: str, txt: str, build: BuildContext,
+                    attempt: ModuleCacheAttempt) -> tuple[str, str, int]:
+    # Exclusive sibling directories preserve the flat */mod.o layout for cache tools.
+    generation: str = ""
+    d: str = ""
+    i: int = 0
+    while i < 1000:
+        generation = str(os.getpid()) + "-" + str(i)
+        d = cd + "-g" + generation
+        try:
+            os.makedirs(d, False)
+        except OSError:
+            i += 1
+            continue
+        break
+    if i == 1000:
+        cli_err("cannot allocate module cache generation: " + cd)
+        return ("", "", 1)
+    ts: str = d + "/mod.tmp." + str(os.getpid()) + ".s"
+    to: str = d + "/mod.o"
+    sp: str = d + "/mod.s"
+    ctx: ModuleContext = ModuleContext(build, name)
+    ctx.cache_source.append(txt)
+    rc: int = cli_compile_module(srcpath, ts, ctx)
     if rc != 0:
         cli_rm(ts)
         cli_rm(ts + ".ir")
@@ -483,19 +552,22 @@ def cli_mod_publish(name: str, srcpath: str, cd: str, sp: str, op: str, build: B
         cli_rm(to)
         return ("", "", 1)
     cli_rm(ts + ".ir")
-    # Write .s before .o (readers require both; atomic rename makes concurrent identical writes safe).
     try:
         os.rename(ts, sp)
     except OSError:
-        return (to, ts, 0)
-    try:
-        os.rename(to, op)
-    except OSError:
-        return (to, sp, 0)
-    # Publish an empty deps placeholder under the lock so concurrent builds do not recompile
-    # the same module before real dependencies are written.
-    cli_mod_deps_write(sp, [])
-    return (op, sp, 0)
+        return ("", "", 1)
+    rows: list[str] = []
+    for item in ctx.cache_inputs:
+        digest: str = "-"
+        if item[2] != "":
+            digest = cli_hex64(cli_fnv_text(item[3]))
+        row: str = cli_mod_row("I", item[0], item[1], item[2], digest)
+        if row not in rows:
+            rows.append(row)
+    attempt.inputs[name] = rows
+    attempt.pending[name] = cd
+    attempt.generation[name] = generation
+    return (to, sp, 0)
 
 
 def cli_mod_cycle_walk(nm: str, edges: dict[str, list[str]], state: dict[str, int],
@@ -549,25 +621,23 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
     objs: list[str] = []
     edges: dict[str, list[str]] = {}
     srcmap: dict[str, str] = {}
-    mod_dir: dict[str, str] = {}
+    attempt: ModuleCacheAttempt = ModuleCacheAttempt()
     qi: int = 0
     while qi < len(pend_name):
         name: str = pend_name[qi]
         idir: str = pend_dir[qi]
         qi += 1
         if name in done:
+            if srcmap[name] != cli_mod_path(build, idir, name):
+                pc_module_failure(build, idir, "conflicting module sources for " + name)
+                return ([], 3)
             continue
         done.append(name)
         if len(done) > CLI_MOD_MAX:
             pc_module_failure(build, idir, "module chain too large (" + str(len(done)) + " modules; limit " +
                     str(CLI_MOD_MAX) + ")")
             return ([], 3)
-        srcpath: str = ""
-        mapped: str = build.lower.module_map.get(name, "")
-        if mapped != "":
-            srcpath = os.path.realpath(mapped)
-        if srcpath == "":
-            srcpath = cli_mod_resolve(idir, name, build.lower.stdlib)
+        srcpath: str = cli_mod_path(build, idir, name)
         if srcpath == "":
             pc_module_failure(build, idir, "cannot find module source for '" + name + "'" + CLI_NL +
                     "       searched the importer directory, package roots and the stdlib" + CLI_NL +
@@ -584,7 +654,7 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
         if build.tags == 0 and tt_env() < 0 and read_source(srcpath).find("isinstance") >= 0:
             return ([], 4)
         srcmap[name] = srcpath
-        mo: tuple[str, str, int] = cli_mod_compile(name, srcpath, build)
+        mo: tuple[str, str, int] = cli_mod_compile(name, srcpath, build, attempt)
         if mo[2] != 0:
             if mo[2] == 2:
                 if build.json_errors:
@@ -594,8 +664,6 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
                 return ([], 3)
             return ([], 1)
         objs.append(mo[0])
-        if os.path.basename(mo[1]) == "mod.s":
-            mod_dir[name] = os.path.dirname(mo[1])
         # Recurse on the module's own imports relative to the module's directory.
         fs = open(mo[1], "r")
         mtxt: str = fs.read()
@@ -606,9 +674,8 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
         di: int = 0
         while di < len(deps):
             d: str = deps[di]
-            if d not in done:
-                pend_name.append(d)
-                pend_dir.append(ndir)
+            pend_name.append(d)
+            pend_dir.append(ndir)
             di += 1
     # Reject cyclic imports at build time instead of exposing partially initialized globals.
     state: dict[str, int] = {}
@@ -629,6 +696,8 @@ def cli_module_objects(entry_s: str, entry_dir: str, build: BuildContext) -> tup
                 pc_module_failure(build, srcmap.get(cyc[0], ""), msg)
                 return ([], 3)
         qi += 1
-    if lto_build_ok(build) == 0 and len(mod_dir) > 0:
-        cli_mod_deps_publish(done, edges, srcmap, mod_dir)
+    if lto_build_ok(build) == 0 and len(attempt.pending) > 0:
+        if not cli_mod_deps_publish(done, edges, srcmap, attempt, build):
+            pc_module_failure(build, entry_dir, "module inputs changed during compilation; retry the build")
+            return ([], 3)
     return (objs, 0)

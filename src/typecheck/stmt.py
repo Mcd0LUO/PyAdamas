@@ -105,6 +105,10 @@ def _Checker_find_func(self: Checker, name: str) -> FuncSig:
 def _Checker_check_module(self: Checker, mod: Node) -> None:
     sc0: list[Var] = []
     self.scopes.append(sc0)
+    # Resolve forward class names before collecting any signatures.
+    for st in mod.kids:
+        if st.kind == 'CLASSDEF':
+            self.class_names.append(harg(st.head))
     self.collect_module(mod.kids)
     self.collect_targets(mod.kids)
     for cn in self.class_names:
@@ -138,7 +142,8 @@ def _Checker_collect_module(self: Checker, stmts: list[Node]) -> None:
                     self.scan_globals(gb.kids)
         elif k == 'CLASSDEF':
             nm2: str = harg(st.head)
-            self.class_names.append(nm2)
+            if not str_list_has(self.class_names, nm2):
+                self.class_names.append(nm2)
             self.bind_scope(nm2, t_unknown())
         elif k == 'STRUCTDEF':
             nm3: str = harg(st.head)
@@ -521,7 +526,7 @@ def _Checker_check_c_arg(self: Checker, pname: str, pt: Ty, at: Ty, line: int) -
         return
     if at.k == 'class' or at.k == 'classobj':
         return
-    if assignable(pt, at) == 0:
+    if tc_assignable(self.classes, pt, at) == 0:
         self.fail(line, "argument " + q(pname) + " expects " + q(ty_name(pt)) + ", got " + q(ty_name(at)))
 
 
@@ -876,6 +881,8 @@ def _Checker_fix_ann(self: Checker, t: Ty, n: Node) -> Ty:
             if str_list_has(self.struct_names, nm):
                 return t_struct(nm)
         return t
+    if t.k == 'union':
+        return self.conv_ann(n)
     if t.k == 'list' or t.k == 'set':
         if len(t.elems) > 0 and n.kind == 'BIN' and n.head == 'Subscript' and len(n.kids) > 1:
             t.elems[0] = self.fix_ann(t.elems[0], n.kids[1])
@@ -962,8 +969,9 @@ def _Checker_collect_targets(self: Checker, stmts: list[Node]) -> None:
         elif k == 'WITH' or k == 'MATCH':
             for g6 in st.groups:
                 self.collect_targets(g6.kids)
-            for wnm in st.labels:
-                self.bind_scope(wnm, t_unknown())
+            if k == 'WITH':
+                for wnm in st.labels:
+                    self.bind_scope(wnm, t_unknown())
         elif k == 'TRY':
             for ste in st.elsebody:
                 self.collect_targets([ste])
@@ -1011,5 +1019,3 @@ def _Checker_target_names(self: Checker, n: Node, out: list[str]) -> None:
         if len(n.kids) > 0:
             self.target_names(n.kids[0], out)
         return
-
-

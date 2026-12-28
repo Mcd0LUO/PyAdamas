@@ -87,6 +87,14 @@ def read_fields(path):
     return fields, blocks
 
 
+def require_binding(confirmation, profile):
+    if confirmation.get("binding") != "full":
+        die("compiler did not confirm full PGO profile binding")
+    for key in ("source", "opt", "target"):
+        if confirmation.get(key) != profile[key]:
+            die("compiler PGO " + key + " does not match profile")
+
+
 def read_confirm(path):
     lines = Path(path).read_text().splitlines()
     if not lines or lines[0] != "PYADAMAS-PGO-CONFIRM 1":
@@ -302,6 +310,7 @@ def build(args):
             die("compiler consumed PGO profile but no branch matched (layout unchanged)")
         if status != "used":
             die("unexpected compiler PGO confirmation status: " + status)
+        require_binding(cfields, fields)
         if cfields.get("cfg") != fields["cfg"] or cfields.get("profile_cfg") != fields["cfg"]:
             die("compiler PGO CFG does not match profile")
         try:

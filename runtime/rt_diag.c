@@ -74,7 +74,7 @@ void pa_diag_snapshot(const char* when) {
     if (tab)
         for (size_t i = 0; i < DIAG_MAX; ++i)
             if (tab[i].state == DIAG_LIVE) { ++n; bytes += tab[i].size; }
-    fprintf(stderr, "[diag] 快照 %s: 存活 %lld 个 / %lld 字节\n",
+    fprintf(stderr, "[diag] snapshot %s: %lld live / %lld bytes\n",
             when, (long long)n, (long long)bytes);
 }
 
@@ -305,7 +305,7 @@ void pa_diag_rc_free(void* p, int32_t kind) {
         /* May be filtered out by MIN/KIND, or a free of an untracked pointer. */
         DiagSlot* d = diag_find(p, 1);
         if (d && d->state == DIAG_DEAD) {
-            fprintf(stderr, "[rc#%lld] DOUBLE-FREE %s at %p（已在此前释放）\n",
+            fprintf(stderr, "[rc#%lld] DOUBLE-FREE %s at %p(already freed earlier)\n",
                     (long long)d->id, diag_kind_name(d->kind), p);
         }
         return;
@@ -329,7 +329,7 @@ void pa_diag_check_use(void* p, const char* what) {
     if (s && s->state == DIAG_DEAD) {
         char alloc_sym[128];
         diag_sym(s->alloc_pc, alloc_sym, sizeof alloc_sym);
-        fprintf(stderr, "[rc#%lld] USE-AFTER-FREE %s %s at %p（分配于 %s）\n",
+        fprintf(stderr, "[rc#%lld] USE-AFTER-FREE %s %s at %p(allocated at %s)\n",
                 (long long)s->id, what, diag_kind_name(s->kind), p, alloc_sym);
     }
 }
@@ -379,7 +379,7 @@ void pa_diag_temp(const char* what, void* p, int64_t depth) {
         }
         fprintf(stderr, "[rc#%lld] temp-pop  %s depth=%lld%s\n",
                 (long long)id, diag_kind_name(s->kind), (long long)depth,
-                id != s->id ? "  [地址已复用，按 push 时的序号归属]" : "");
+                id != s->id ? "  [address reused; attributed by push order]" : "");
     }
 }
 
@@ -433,7 +433,7 @@ void pa_exc_trace_free(PyAdamasException* e) {
         }
     }
     if (id == 0) {
-        fprintf(stderr, "[exc#?] free of UNTRACKED %-16s at %p（重复释放？）\n",
+        fprintf(stderr, "[exc#?] free of UNTRACKED %-16s at %p(double free?)\n",
                 e->type ? e->type : "?", (void*)e);
         return;
     }
@@ -453,38 +453,38 @@ static void diag_report(void) {
             }
 
     if (diag_overflow)
-        fprintf(stderr, "[diag] RC 表溢出 %lld 次，以下结果不完整\n",
+        fprintf(stderr, "[diag] RC table overflowed %lld times; results below are incomplete\n",
                 (long long)diag_overflow);
     if (diag_exc_overflow)
-        fprintf(stderr, "[diag] 异常表溢出 %lld 次，以下结果不完整\n",
+        fprintf(stderr, "[diag] exception table overflowed %lld times; results below are incomplete\n",
                 (long long)diag_exc_overflow);
 
     if (nlive == 0 && diag_exc_nlive == 0) {
-        fprintf(stderr, "[diag] 无未释放对象\n");
+        fprintf(stderr, "[diag] no unreleased objects\n");
         return;
     }
 
     if (nlive > 0) {
-        fprintf(stderr, "[diag] 未释放 RC 对象 %lld 个，共 %lld 字节：\n",
+        fprintf(stderr, "[diag] %lld unreleased RC objects, %lld bytes total:\n",
                 (long long)nlive, (long long)bytes);
         DiagSlot* tab = diag_tab_get();
         for (size_t i = 0; tab && i < DIAG_MAX; ++i) {
             DiagSlot* s = &tab[i];
             if (s->state != DIAG_LIVE) continue;
-            fprintf(stderr, "  [rc#%lld] %-6s %lldB at %p\n        分配于 %s\n",
+            fprintf(stderr, "  [rc#%lld] %-6s %lldB at %p\n        allocated at %s\n",
                     (long long)s->id, diag_kind_name(s->kind),
                     (long long)s->size, s->ptr, s->alloc_site);
         }
     }
     if (diag_exc_nlive > 0) {
-        fprintf(stderr, "[diag] 未释放异常对象 %lld 个：\n",
+        fprintf(stderr, "[diag] %lld unreleased exception objects:\n",
                 (long long)diag_exc_nlive);
         DiagExcSlot* x = diag_exc_get();
         for (int64_t i = 0; x && i < diag_exc_nlive; ++i) {
             PyAdamasException* e = x[i].e;
             char sym[128];
             diag_sym(x[i].alloc_pc, sym, sizeof sym);
-            fprintf(stderr, "  [exc#%lld] %-16s \"%s\"  at %p  分配于 %s\n",
+            fprintf(stderr, "  [exc#%lld] %-16s \"%s\"  at %p  allocated at %s\n",
                     (long long)x[i].id, e->type ? e->type : "?",
                     e->message ? e->message : "", (void*)e, sym);
         }

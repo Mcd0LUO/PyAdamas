@@ -73,7 +73,7 @@ print("kind", KIND, "pairs", PAIRS, "rounds", ROUNDS, "size", SIZE, "workers", W
 
 if KIND == "pp":
     buf = b"x" * SIZE
-    conns = []
+    conns: list[list[int]] = []
     for i in range(PAIRS):
         ab = net.socketpair()
         conns.append([ab[0], ab[1]])
@@ -106,7 +106,7 @@ elif KIND == "stream":
     print("ns", t1 - t0)
 elif KIND == "udp":
     buf = b"x" * SIZE
-    conns = []
+    conns: list[list[int]] = []
     for i in range(PAIRS):
         srv = net.socket_dgram()
         net.bind(srv, "127.0.0.1", 0)
@@ -132,7 +132,7 @@ elif KIND == "udp":
     print("ns", t1 - t0)
 elif KIND == "fanin":
     buf = b"x" * SIZE
-    conns = []
+    conns: list[list[int]] = []
     for i in range(WORKERS):
         ab = net.socketpair()
         conns.append([ab[0], ab[1]])

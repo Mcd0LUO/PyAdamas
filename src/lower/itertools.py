@@ -2,11 +2,9 @@
 
 
 def natcls_pat_sub(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
-    if natcls_kw_count(n) != 0:
-        unsup("re.Pattern." + attr + "() 不收关键字实参")
-    args: list[Node] = maybe_grp(n, "args:")
+    args: list[Node] = re_mod_args(n, "re.Pattern", attr)
     if len(args) < 2 or len(args) > 3:
-        unsup("re.Pattern." + attr + "() 需要 2~3 个实参")
+        unsup("re.Pattern." + attr + "() needs 2-3 arguments")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     tv: int = -1
     cnt: int = -1
@@ -20,7 +18,7 @@ def natcls_pat_sub(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -
             cty: str = expr_type(m, env, args[2])
             cnt = coerce(m, f, gen_expr(m, f, env, args[2]), cty, IR_INT)
     if rty0 != IR_STR and (attr != "sub" or not rty0.startswith("func(")):
-        unsup("re.Pattern." + attr + "() repl 非 str/函数")
+        unsup("re.Pattern." + attr + "() repl is neither str nor a function")
     rv: int = gen_expr(m, f, env, args[0])
     if attr != "sub":
         # Pattern.subn evaluates repl, text, then count.
@@ -45,11 +43,9 @@ def natcls_pat_sub(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -
 
 
 def natcls_pat_split(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    if natcls_kw_count(n) != 0:
-        unsup("re.Pattern.split() 不收关键字实参")
-    args: list[Node] = maybe_grp(n, "args:")
+    args: list[Node] = re_mod_args(n, "re.Pattern", "split")
     if len(args) < 1 or len(args) > 2:
-        unsup("re.Pattern.split() 需要 1~2 个实参")
+        unsup("re.Pattern.split() needs 1-2 arguments")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     tty: str = expr_type(m, env, args[0])
     tv: int = gen_expr(m, f, env, args[0])
@@ -64,7 +60,7 @@ def natcls_pat_split(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     return v
 def natcls_match_group(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     if natcls_kw_count(n) != 0:
-        unsup("re.Match.group() 不收关键字实参")
+        unsup("re.Match.group() takes no keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) > 1:
         # re.Match.group(1, 2, ...) builds a list of fresh capture strings (rc=1)
@@ -291,7 +287,7 @@ def it_has_fill(n: Node) -> bool:
         if gl.startswith("keyword ") and gl != "args:":
             if gl == "keyword fillvalue:":
                 return True
-            unsup("itertools 关键字 " + gl[8:len(gl) - 1])
+            unsup("itertools keyword " + gl[8:len(gl) - 1])
         ig += 1
     return False
 
@@ -305,7 +301,7 @@ def it_fill_node(n: Node) -> Node:
             if len(kv) == 1:
                 return kv[0]
         ig += 1
-    unsup("itertools.zip_longest() fillvalue 形态")
+    unsup("itertools.zip_longest() fillvalue form")
     return n
 
 
@@ -370,7 +366,7 @@ def it_call_ret_inner(m: IrMod, env: Env, n: Node, member: str) -> str:
         if len(args) != 2:
             return "list[unknown]"
         return "list[" + expr_type(m, env, args[0]) + "]"
-    unsup("itertools." + member + " 未建模")
+    unsup("itertools." + member + " not modeled")
     return ""
 
 
@@ -413,7 +409,7 @@ def it_fromiter_ret(m: IrMod, env: Env, n: Node) -> str:
 def it_fromiter_gen(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
-        unsup("itertools.chain.from_iterable() 实参数")
+        unsup("itertools.chain.from_iterable() argument count")
     out: list[str] = ["unknown"]
     outer: int = seq_as_list_lower(m, f, env, args[0], out)
     v: int = e_call_rt(m, f, "pa_iter_chain_from_iterable", "list[unknown]", [outer])
@@ -501,7 +497,7 @@ def it_pack_seqs(m: IrMod, f: IrFn, env: Env, args: list[Node]) -> int:
     while i < len(args):
         at: str = expr_type(m, env, args[i])
         if ty_is_list_ty(at) == 0 and at != "unknown":
-            unsup("itertools 实参必须是 list（" + at + "）")
+            unsup("itertools argument must be a list (" + at + ")")
         av: int = gen_expr(m, f, env, args[i])
         h0: int = e_const_int(m, f, 0)
         e_call_rt_void(m, f, "pa_list_append", [seqs, av, h0])
@@ -512,7 +508,7 @@ def it_pack_seqs(m: IrMod, f: IrFn, env: Env, args: list[Node]) -> int:
 def it_arg_list(m: IrMod, env: Env, an: Node, what: str) -> int:
     at: str = expr_type(m, env, an)
     if ty_is_list_ty(at) == 0 and at != "unknown":
-        unsup("itertools." + what + " 实参必须是 list（" + at + "）")
+        unsup("itertools." + what + " argument must be a list (" + at + ")")
     return 1
 
 
@@ -528,7 +524,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     ret: str = it_call_ret(m, env, n, member)
     if member == "chain":
         if len(args) < 2:
-            unsup("itertools.chain() 需要至少 2 个实参")
+            unsup("itertools.chain() needs at least 2 arguments")
         # pa_itertools_chain reads raw list headers, so generators/non-list iterators
         # cannot be passed directly; unknown/other args keep dynamic materialization.
         i: int = 0
@@ -549,7 +545,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         return acc
     if member == "islice":
         if len(args) != 2 and len(args) != 3:
-            unsup("itertools.islice() 实参数")
+            unsup("itertools.islice() argument count")
         out: list[str] = ["unknown"]
         xs: int = seq_as_list_lower(m, f, env, args[0], out)
         start: int = e_const_int(m, f, 0)
@@ -580,7 +576,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         return v
     if member == "repeat":
         if len(args) != 2:
-            unsup("itertools.repeat() 实参数")
+            unsup("itertools.repeat() argument count")
         v0: int = gen_expr(m, f, env, args[0])
         n0: int = coerce(m, f, gen_expr(m, f, env, args[1]),
                          expr_type(m, env, args[1]), IR_INT)
@@ -615,10 +611,10 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     if member in ("permutations", "combinations", "combinations_with_replacement"):
         if member == "permutations":
             if len(args) != 1 and len(args) != 2:
-                unsup("itertools.permutations() 实参数")
+                unsup("itertools.permutations() argument count")
         else:
             if len(args) != 2:
-                unsup("itertools." + member + "() 实参数")
+                unsup("itertools." + member + "() argument count")
         it_arg_list(m, env, args[0], member)
         pool: int = gen_expr(m, f, env, args[0])
         rv: int = e_const_int(m, f, -1)
@@ -640,7 +636,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         return v3
     if member == "zip_longest":
         if not args:
-            unsup("itertools.zip_longest() 需要实参")
+            unsup("itertools.zip_longest() needs arguments")
         seqs2: int = it_pack_seqs(m, f, env, args)
         cols: list[str] = []
         i = 0
@@ -671,7 +667,7 @@ def it_gen_inner(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         return v5
     if member == "accumulate":
         if len(args) != 1:
-            unsup("itertools.accumulate() 实参数")
+            unsup("itertools.accumulate() argument count")
         it_arg_list(m, env, args[0], member)
         et2: str = it_elem_of(m.imports, expr_type(m, env, args[0]))
         fl: int = 0

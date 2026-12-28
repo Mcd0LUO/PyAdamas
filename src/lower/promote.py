@@ -397,7 +397,7 @@ def bind_coerce_ty(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # Two-step arg conversion: promote differing container domains, then coerce.
     # Preserve None placeholders used for default/clearing paths.
     if from_ty != IR_NONE:
-        decl_cross_guard(from_ty, to_ty, "argument")
+        declared_value_guard(m, from_ty, to_ty, "argument")
     if bad_elem_container(m.imports, from_ty, to_ty) == 1:
         pc: int = promote_container(m, f, v, from_ty, to_ty)
         if pc < 0:

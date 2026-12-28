@@ -408,8 +408,7 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         st1: int = slice_bound(m, f, env, sl0, "lower:")
         en1: int = slice_bound(m, f, env, sl0, "upper:")
         sp1: int = slice_bound(m, f, env, sl0, "step:")
-        src0: int = v
-        check_list_bulk_write(m, f, env, tg.kids[0], base_ty, vty, v)
+        src0: int = prepare_list_bulk_write(m, f, env, tg.kids[0], base_ty, vty, v)
         if vty == IR_STR:
             src0 = e_call_rt(m, f, "pa_str_to_list", "list[str]", [v])
             rc_temp_push(m, f, src0)
@@ -501,7 +500,7 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
     if mod_w != "":
         ci_w: int = pymod_const_idx(m.imports, mod_w, attr)
         if ci_w < 0:
-            unsup("import " + mod_w + " member " + attr + " assignment (模块成员表未建模)")
+            unsup("import " + mod_w + " member " + attr + " assignment (module member table not modeled)")
         ty_w: str = m.imports.constants[ci_w].ty
         v = coerce(m, f, v, vty, ty_w)
         pymod_access(m, f, tg.kids[0], mod_w, attr, ty_w, v)
@@ -589,7 +588,7 @@ def gen_assign_local(m: IrMod, f: IrFn, env: Env, nm: str, s: int, v: int, vty: 
     if ann_ok == 1 and (slot_ty == "unknown" or slot_ty == "") and vty != IR_NONE:
         vi: int = env.find(nm)
         if vi >= 0:
-            decl_cross_guard(vty, env.tys[vi], "variable '" + nm + "'")
+            declared_value_guard(m, vty, env.tys[vi], "variable '" + nm + "'")
     v = coerce_declared(m, f, v, vty, slot_ty, 1 if env_ann_has(env, nm) else 0, ann_ok)
     # Coercion can change domain (unbox/box); track slot fallback and RC using
     # the resulting vreg's actual static type, not the declared/AST type.
@@ -675,7 +674,7 @@ def gen_assign_global(m: IrMod, f: IrFn, env: Env, nm: str, v: int, vty: str) ->
                     gdecl_ty = env.tys[vi]
             if not (m.globals_t[gi] == "unknown" and vty == IR_NONE):
                 check_dynamic_list_alias(vty, gdecl_ty)
-                decl_cross_guard(vty, gdecl_ty, "global '" + nm + "'")
+                declared_value_guard(m, vty, gdecl_ty, "global '" + nm + "'")
         v = coerce_receiver(m, f, v, vty, m.globals_t[gi])
     else:
         v = coerce(m, f, v, vty, m.globals_t[gi])

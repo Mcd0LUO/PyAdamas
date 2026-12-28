@@ -8,7 +8,7 @@ MSCHED_BLOCK_OPS: list[str] = ["load.slot", "const.int", "mov",
 
 
 def msched_node_ok(f: Func, mi: MachineInst) -> bool:
-    if mi.dst < 0 or mi.dst >= f.nv or f.def_count[mi.dst] != 1:
+    if not machine_unique_def(f, mi.dst):
         return False
     if mi.typ != "int" and mi.typ != "bool":
         return False
@@ -77,26 +77,28 @@ def msched_block_ok(f: Func, rows: list[MachineInst]) -> bool:
 
 
 def msched_has_run(f: Func) -> int:
+    # Selection projects every source instruction. A later EH or generator
+    # barrier invalidates the whole function, even after finding a run.
+    found: int = 0
     for rows in f.machine.blocks:
         run: int = 0
         last_line: int = -1
         last_origin: int = -2
         for mi in rows:
-            same: int = 1
-            if run > 0 and (mi.source.line != last_line or mi.source.origin != last_origin):
-                same = 0
-            if msched_node_ok(f, mi) and same == 1:
-                run += 1
-                if run >= 2:
-                    return 1
-            else:
-                if msched_node_ok(f, mi):
-                    run = 1
-                else:
-                    run = 0
-            last_line = mi.source.line
-            last_origin = mi.source.origin
-    return 0
+            ins: Inst = mi.source
+            if ins.op in ("eh.begin", "eh.end", "eh.landing.pad", "setjmp") or ins.op.startswith("gen."):
+                return 0
+            if found == 1:
+                continue
+            if not msched_node_ok(f, mi):
+                run = 0
+                continue
+            if run > 0 and ins.line == last_line and ins.origin == last_origin:
+                found = 1
+            run = 1
+            last_line = ins.line
+            last_origin = ins.origin
+    return found
 
 
 def msched_add_edge(succ: list[list[int]], pred: list[list[int]], i: int, j: int) -> None:
@@ -297,10 +299,6 @@ def machine_schedule(m: Module, f: Func) -> int:
         hf = m.handler_flags[f.idx]
     if hf != 0:
         return 0
-    for bb in f.blocks:
-        for ins in bb.insts:
-            if ins.op in ("eh.begin", "eh.end", "eh.landing.pad", "setjmp") or ins.op.startswith("gen."):
-                return 0
     if msched_has_run(f) == 0:
         return 0
     depth: list[int] = block_loop_depth(f)

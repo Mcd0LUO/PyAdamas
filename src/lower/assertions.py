@@ -115,6 +115,9 @@ def infer_assert_narrow_glob(m: IrMod, cond: Node, env: Env) -> None:
     cur: str = m.globals_t[gi]
     if ty_opt_inner(cur) == "":
         return
+    # A proof about one read cannot change the representation of earlier or later stores.
+    if numeric_optional(m, cur):
+        return
     # Keep gen env type as Optional so is None does not fold; load.global uses narrowed decl type.
     if op == "is not":
         m.globals_t[gi] = ty_opt_strip(cur)
@@ -153,10 +156,10 @@ def gen_assert(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     mv: int = -1
     if mg:
         mt: str = expr_type(m, env, mg[0])
-        mv = gen_expr(m, f, env, mg[0])
-        if mt != IR_STR:
-            # General str() conversion is unmodeled here; fail closed.
+        if raise_msg_bad_ty(m.imports, mt):
             unsup("assert msg type " + mt)
+        mv = gen_expr(m, f, env, mg[0])
+        mv = convert_to_str(m, f, mv, mt)
     else:
         mv = e_const_str(m, f, intern_str(m, "assertion failed"))
     cls: int = e_const_str(m, f, intern_str(m, "AssertionError"))
