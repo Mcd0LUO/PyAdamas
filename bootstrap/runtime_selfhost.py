@@ -2,6 +2,7 @@
 import ast
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -22,8 +23,17 @@ NATIVE = ROOT / "build/native"
 COMPILER = NATIVE / "pyadamas"
 REFERENCE = NATIVE / "rt.o"
 OUT = ROOT / "build/runtime-selfhost"
-KERNELS = {"rt_bit_length": "pa_int_bit_length", "rt_bit_count": "pa_int_bit_count"}
+KERNELS = {
+    "rt_bit_length": "pa_int_bit_length",
+    "rt_bit_count": "pa_int_bit_count",
+    "rt_abs": "pa_abs_i64",
+    "rt_pow": "pa_pow_i64",
+    "rt_gcd": "pa_math_gcd",
+    "rt_lcm": "pa_math_lcm",
+}
 GUARD = {"pa_stack_floor", "pa_recursion_guard"}
+DIV_GUARDS = {"rt_gcd": {"pa_panic_div0"},
+              "rt_lcm": {"pa_panic_div0", "pa_panic_overflow"}}
 
 
 def run(*args, data=None, runtime=REFERENCE):
@@ -38,21 +48,41 @@ def sha(path):
 
 
 def check_contract():
+    # The math imports use MOD_FUNCS, not the logical call.rt catalog.
+    native = ast.parse((ROOT / "src/lower/native.py").read_text())
+    imports = next(ast.literal_eval(n.value) for n in native.body if isinstance(n, ast.AnnAssign)
+                   and isinstance(n.target, ast.Name) and n.target.id == "MOD_FUNCS")
     rows = {}
     for public in KERNELS.values():
         sig = runtime_entry(public).signature
-        if sig != "ii":
+        if public in ("pa_math_gcd", "pa_math_lcm"):
+            member = public.removeprefix("pa_math_")
+            if imports.count(f"math|{member}|{public}|int,int|int|,") != 1:
+                raise ValueError(f"missing native integer ABI for {public}")
+            sig = "iii"
+        elif public == "pa_pow_i64":
+            # A backend machine call, checked by the typed C probe and both callers.
+            sig = "iii"
+        if sig not in ("ii", "iii"):
             raise ValueError(f"unexpected ABI for {public}: {sig}")
         rows[public] = (sig[0], sig[1:])
     signatures.check_signatures(ROOT, rows)
-    functions = ast.parse(SOURCE.read_text()).body
+    check_source(SOURCE.read_text(), rows)
+
+
+def check_source(source, rows):
+    functions = ast.parse(source).body
     if [getattr(f, "name", None) for f in functions] != list(KERNELS):
         raise ValueError("unexpected module definition or initialization")
     for f in functions:
-        if (not isinstance(f, ast.FunctionDef) or f.decorator_list
-                or ast.unparse(f.args) != "value: int" or not f.returns
+        if (not isinstance(f, ast.FunctionDef) or f.decorator_list or not f.returns
                 or ast.unparse(f.returns) != "int" or any(isinstance(n, ast.Call) for n in ast.walk(f))):
             raise ValueError(f"not an integer leaf: {f.name}")
+        args = f.args
+        if (args.defaults or args.vararg or args.kwarg or args.kwonlyargs or args.posonlyargs
+                or len(args.args) != len(rows[KERNELS[f.name]][1])
+                or any(not a.annotation or ast.unparse(a.annotation) != "int" for a in args.args)):
+            raise ValueError(f"unexpected integer arguments: {f.name}")
 
 
 def symbols(path, *flags):
@@ -74,7 +104,7 @@ def select_function(rows, name):
     return matches[0]
 
 
-def leaf_assembly(text, symbol):
+def leaf_assembly(text, symbol, name=None):
     # Use the ELF type and size pair, not function numbering or debug comments.
     begin = f"\t.type {symbol}, @function\n"
     end = f"\t.size {symbol}, .-{symbol}\n"
@@ -84,16 +114,17 @@ def leaf_assembly(text, symbol):
     if not separator or not body.startswith(symbol + ":\n") or "\t.type " in body:
         raise ValueError(f"invalid ELF body: {symbol}")
     for call in re.findall(r"^\s*callq?\s+([^\s]+)", body, re.MULTILINE):
-        if call != "pa_recursion_guard":
+        if call not in ({"pa_recursion_guard"} | DIV_GUARDS.get(name, set())):
             raise ValueError(f"not a leaf: {symbol} calls {call}")
     files = [line for line in text.splitlines() if line.startswith("\t.file ")]
     return "\n".join([*files, ".text", ".p2align 5", begin + body + end,
                        '.section .note.GNU-stack,"",@progbits', ""])
 
 
-def check_dependencies(undefined):
-    if undefined - GUARD:
-        raise ValueError(f"unexpected leaf dependencies: {sorted(undefined - GUARD)}")
+def check_dependencies(undefined, name=None):
+    allowed = GUARD | DIV_GUARDS.get(name, set())
+    if undefined - allowed:
+        raise ValueError(f"unexpected leaf dependencies: {sorted(undefined - allowed)}")
 
 
 def build(work):
@@ -102,13 +133,13 @@ def build(work):
     run("cc", "-c", asm, "-o", obj)
     rows = symbols(obj, "--defined-only")
     exports = symbols(REFERENCE, "-g", "--defined-only")
-    leaves, rename, aliases = [], [], {}
+    leaves, aliases = [], {}
     for name, public in KERNELS.items():
         one_symbol(exports, public, ("T",))
         symbol = select_function(rows, name)
         leaf = work / (name + ".o")
-        run("cc", "-c", "-x", "assembler", "-", "-o", leaf, data=leaf_assembly(asm.read_text(), symbol))
-        check_dependencies({row[0] for row in symbols(leaf, "-u")})
+        run("cc", "-c", "-x", "assembler", "-", "-o", leaf, data=leaf_assembly(asm.read_text(), symbol, name))
+        check_dependencies({row[0] for row in symbols(leaf, "-u")}, name)
         # Keep a private marker at the exact same address to prove final binding.
         marker = "pilot_" + name
         offset = one_symbol(symbols(leaf), symbol, ("t",))
@@ -116,10 +147,10 @@ def build(work):
         run("objcopy", "--redefine-sym", f"{symbol}={public}", "--globalize-symbol", public, leaf)
         aliases[public] = marker
         leaves.append(leaf)
-        rename.extend(["--redefine-sym", f"{public}=reference_{public}"])
+    # Renaming would redirect internal C references (e.g. dynamic power) back
+    # to C. Weak definitions in this copy let ld bind those to the strong kernels.
     base = work / "reference.o"
-    run("objcopy", *rename, REFERENCE, base)
-    run("objcopy", *(f"--localize-symbol=reference_{p}" for p in aliases), base)
+    run("objcopy", *(f"--weaken-symbol={p}" for p in aliases), REFERENCE, base)
     candidate = work / "rt.o"
     run("ld", "-r", "-o", candidate, base, *leaves)
     if sorted(r[:2] for r in exports) != sorted(r[:2] for r in symbols(candidate, "-g", "--defined-only")):
@@ -148,36 +179,78 @@ def test_values():
     return sorted(values)
 
 
-def expected(values):
-    return "".join(f"{n.bit_length()} {n.bit_count()}\n" for n in values)
+def test_pairs():
+    values = test_values()
+    edges = [-(1 << 63), -(1 << 63) + 1, -65536, -7, -2, -1, 0, 1, 2, 3, 63, 64, 65535, (1 << 63) - 1]
+    rng = random.Random(0xC0DE)
+    others = values.copy()
+    rng.shuffle(others)
+    return sorted(set(zip(values, others)) | {(a, b) for a in edges for b in edges})
 
 
-def verify_calls(exe, aliases, candidate):
+def signed(word):
+    return (word + (1 << 63)) % (1 << 64) - (1 << 63)
+
+
+def expected(pairs):
+    lines = []
+    for a, b in pairs:
+        # Match the native word contract, not Python arbitrary precision or negative powers.
+        power = 0 if b < 0 else pow(a, b, 1 << 64)
+        row = (a.bit_length(), a.bit_count(), abs(a), power, math.gcd(a, b), math.lcm(a, b))
+        lines.append(" ".join(str(signed(n)) for n in row))
+    return "\n".join(lines) + "\n"
+
+
+def literal(n):
+    return str(n) if n != -(1 << 63) else "-9223372036854775807 - 1"
+
+
+def verify_calls(exe, aliases, candidate, *, probe=False):
     if candidate:
         check_binding(exe, aliases)
     elif any(row[0] in aliases.values() for row in symbols(exe)):
         raise ValueError("reference unexpectedly bound to the pilot")
+    # Only count the direct consumer, never an unrelated call inside rt.o.
     code = run("objdump", "-d", exe)
-    for public in aliases:
-        if not re.search(rf"\bcallq?\s+[0-9a-f]+ <{public}>", code):
+    callers = {name: set() for name in aliases}
+    origin = ""
+    for line in code.splitlines():
+        if line.endswith(">:"):
+            origin = line.partition("<")[2][:-2]
+        elif "call" in line:
+            match = re.search(r"\bcallq?\s+[0-9a-f]+ <(\w+)>", line)
+            if match and match[1] in callers:
+                callers[match[1]].add(origin)
+    for public, names in callers.items():
+        direct = "main" in names if probe else any(n.startswith("pyadamas_fn_") for n in names)
+        if not direct:
             raise ValueError(f"no direct call to {public} in {exe.name}")
+    return {n for n in callers["pa_pow_i64"] if n != "main"}
 
 
 def verify(work, candidate, aliases):
-    values = test_values()
-    stdin = "".join(f"{x}\n" for x in values)
-    examples = [0, -1, 255, -65536, -(1 << 63), (1 << 63) - 1]
+    values = test_pairs()
+    stdin = "".join(f"{a} {b}\n" for a, b in values)
+    examples = [(0, 0), (-1, 63), (255, 8), (-65536, 3), (-(1 << 63), 2),
+                ((1 << 63) - 1, 7), (12, -3), (-(1 << 63), -1), (36, 48)]
     caller = work / "caller.py"
-    lines = ["def show(value: int) -> None:", "    print(value.bit_length(), value.bit_count())", "", ""]
-    for number in examples:
-        arg = str(number) if number != -(1 << 63) else "-9223372036854775807 - 1"
-        lines.append(f"show({arg})")
+    lines = ["import math", "", "", "def show(value: int, other: int) -> None:",
+             "    print(value.bit_length(), value.bit_count(), abs(value), value ** other, "
+             "math.gcd(value, other), math.lcm(value, other))", "", ""]
+    for a, b in examples:
+        lines.append(f"show({literal(a)}, {literal(b)})")
     caller.write_text("\n".join(lines) + "\n")
+    reference_power_calls = set()
     for label, runtime in (("reference", REFERENCE), ("candidate", candidate)):
         exe = work / label
         run("cc", "-std=gnu11", "-Iruntime", "bootstrap/runtime_selfhost_probe.c", runtime,
             "-lm", "-pthread", "-ldl", "-o", exe)
-        verify_calls(exe, aliases, runtime == candidate)
+        internal = verify_calls(exe, aliases, runtime == candidate, probe=True)
+        if runtime == REFERENCE:
+            reference_power_calls = internal
+        elif internal != reference_power_calls:
+            raise ValueError("internal C calls to pa_pow_i64 changed target")
         if run(exe, data=stdin) != expected(values):
             raise ValueError(f"{label}: C ABI differential failed")
         for opt in ("-O0", "-O2"):
@@ -187,6 +260,7 @@ def verify(work, candidate, aliases):
             if run(program) != expected(examples):
                 raise ValueError(f"{label} {opt}: native differential failed")
     return {"abi_inputs_per_runtime": len(values), "native_inputs_per_build": len(examples),
+            "internal_power_callers": sorted(reference_power_calls),
             "caller_flags": ["-O0", "-O2"], "runtimes": ["reference", "candidate"]}
 
 

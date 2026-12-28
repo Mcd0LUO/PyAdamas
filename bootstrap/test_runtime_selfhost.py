@@ -41,7 +41,31 @@ class RuntimePilot(unittest.TestCase):
     def test_signed_domain(self):
         values = pilot.test_values()
         self.assertEqual((values[0], values[-1]), (-(1 << 63), (1 << 63) - 1))
-        self.assertEqual(pilot.expected([values[0], 0, -3]), "64 1\n0 0\n2 2\n")
+        self.assertEqual(pilot.expected([(0, 0), (-3, 2), (2, -1)]),
+                         "0 0 0 1 0 0\n2 2 3 9 1 6\n2 1 2 0 1 2\n")
+        smallest = -(1 << 63)
+        self.assertIn((smallest, -1), pilot.test_pairs())
+        self.assertEqual(pilot.signed(abs(smallest)), smallest)
+
+    def test_integer_contract_rejects_wrong_arity(self):
+        source = pilot.SOURCE.read_text()
+        rows = {public: ("i", "ii" if name in ("rt_gcd", "rt_lcm", "rt_pow") else "i")
+                for name, public in pilot.KERNELS.items()}
+        with self.assertRaisesRegex(ValueError, "unexpected integer arguments"):
+            pilot.check_source(source.replace("rt_gcd(a: int, b: int)", "rt_gcd(a: int)"), rows)
+
+    def test_division_guards_are_scoped(self):
+        pilot.check_dependencies({"pa_panic_div0"}, "rt_gcd")
+        pilot.check_dependencies({"pa_panic_div0", "pa_panic_overflow"}, "rt_lcm")
+        for name in ("rt_abs", "rt_pow", "rt_bit_count"):
+            with self.assertRaises(ValueError):
+                pilot.check_dependencies({"pa_panic_div0"}, name)
+
+    def test_internal_call_does_not_prove_external_binding(self):
+        code = "0010 <other>:\n  11: call 50 <pa_pow_i64>\n"
+        with patch.object(pilot, "run", return_value=code), patch.object(pilot, "symbols", return_value=[]):
+            with self.assertRaisesRegex(ValueError, "no direct call"):
+                pilot.verify_calls(pilot.REFERENCE, {"pa_pow_i64": "pilot_rt_pow"}, False, probe=True)
 
 
 if __name__ == "__main__":

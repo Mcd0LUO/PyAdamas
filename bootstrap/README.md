@@ -20,18 +20,24 @@ PYADAMAS_RT_O="$PWD/build/runtime-selfhost/rt.o" PYADAMAS_NO_PROGCACHE=1 build/n
 build/runtime-selfhost/demo
 ```
 
-R0 uses the current C runtime as the reference. The compiler catalog, active C
-declarations and definitions must agree on two signed `int64_t(int64_t)`
-entries: `pa_int_bit_length` (zero maps to zero) and `pa_int_bit_count`
-(population count of the magnitude). Neither transfers ownership. R1 compiles
-[the integer kernels](../runtime/selfhost/int_bits.py) at `-O2`, isolates the
-named ELF functions, and retains the native stack-floor check and recursion
-guard. No module initialization or heap services are imported. Other runtime
-services, object layouts, and exception machinery remain C. This is not a
-standalone runtime or a compiler fixed-point proof.
+R0 uses the current C runtime as the reference. All arguments and results
+are signed 64-bit words, with no ownership transfers. The [integer kernels](../runtime/selfhost/int_bits.py)
+implement bit length and population count of the magnitude, wrapping absolute
+value, integer power, GCD and LCM. The native integer-power helper returns zero
+for negative exponents. CPython reference results are reduced to signed words,
+including the magnitude of `INT64_MIN` and overflowing products.
 
-The [pilot](runtime_selfhost.py) renames and localizes the two C definitions
-in a copy, checks the combined public exports and unresolved imports, then
+The ABI checks cover the logical call catalog, native math import table, and
+typed C declarations and definitions. Power is a backend call, not a logical
+catalog entry. R1 compiles the kernels at `-O2` and isolates the named ELF
+functions. Only stack protection and the compiler-generated division guards
+for GCD/LCM are permitted. Other runtime services and object layouts remain C.
+This is not a standalone runtime or a compiler fixed-point proof.
+
+The [pilot](runtime_selfhost.py) weakens only the six C definitions in a copy.
+Strong definitions from the generated objects win at link time, including
+symbolic calls from C. This does not rewrite already inlined C code. It checks
+the public exports and unresolved imports, then
 compares both runtimes with CPython on signed boundaries and deterministic
 samples. A direct C probe and compiled `-O0` / `-O2` callers check the public
 calls and candidate marker addresses. Only use the result after a successful
