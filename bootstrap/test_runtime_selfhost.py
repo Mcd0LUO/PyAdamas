@@ -136,6 +136,62 @@ class RuntimePilot(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "kernel_rt_range_sum"):
                 pilot.verify_calls(pilot.REFERENCE, {}, True)
 
+    def test_reduction_words_and_floats_are_borrowed(self):
+        rows = {name: (sig[0], sig[1:]) for name, sig, _, _ in pilot.REDUCE_ABI.values()}
+        source = pilot.REDUCE_SOURCE.read_text()
+        pilot.check_source(source, rows, pilot.REDUCE_KERNELS)
+        for before, after in (("total += data[i]", "data[0] = total"),
+                              ("x = data[i]", "data[i] = x"),
+                              ("best = data[0]", "data[0] = best")):
+            with self.subTest(after=after), self.assertRaisesRegex(ValueError, "read-only"):
+                pilot.check_source(source.replace(before, after, 1), rows, pilot.REDUCE_KERNELS)
+        with self.assertRaisesRegex(ValueError, "escaped"):
+            pilot.check_source(source.replace("t = data[i]", "t = data", 1), rows, pilot.REDUCE_KERNELS)
+
+    def test_read_write_words_are_indexed_only(self):
+        rows = {name: (sig[0], sig[1:]) for name, sig, _, _ in pilot.REDUCE_ABI.values()}
+        source = pilot.REDUCE_SOURCE.read_text()
+        for before, after in (("data[i] = data[j]", "data[0:1] = data[j]"),
+                              ("t = data[i]", "t = data[0:1]"),
+                              ("data[j] = t", "del data[j]")):
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                pilot.check_source(source.replace(before, after, 1), rows, pilot.REDUCE_KERNELS)
+
+    def test_minmax_direct_calls_are_o2_only(self):
+        code = ("0010 <pyadamas_fn_1check_1>:\n  11: call 50 <pa_list_sum_i64>\n"
+                "  12: call 50 <pa_pow_i64>\n")
+        aliases = {"pa_list_sum_i64": "pilot_rt_sum_i64", "pa_list_min_i64": "pilot_rt_min_i64",
+                   "pa_pow_i64": "pilot_rt_pow"}
+        with patch.object(pilot, "run", return_value=code), patch.object(pilot, "check_binding"):
+            pilot.verify_calls(pilot.REFERENCE, aliases, False, opt="-O0")
+            with self.assertRaisesRegex(ValueError, "no direct call to pa_list_min_i64"):
+                pilot.verify_calls(pilot.REFERENCE, aliases, False, opt="-O2")
+
+    def test_formatting_writers_and_u64_contract(self):
+        rows = {public: (sig[0], sig[1:]) for _, _, publics in pilot.FORMAT_ABI.values()
+                for public, sig in publics}
+        source = pilot.FORMAT_SOURCE.read_text()
+        pilot.check_source(source, rows, pilot.FORMAT_KERNELS)
+        for before, after in (("out[pos] = 48 + x", "out[pos] = out[0]"),
+                              ("out[pos] = 48 + x", "alias = out"),
+                              ("out[pos] = 48 + x", "return out[0]")):
+            with self.subTest(after=after), self.assertRaises(ValueError):
+                pilot.check_source(source.replace(before, after, 1), rows, pilot.FORMAT_KERNELS)
+        with self.assertRaisesRegex(ValueError, "unexpected scalar arguments"):
+            pilot.check_source(source.replace("value: u64", "value: int", 1), rows, pilot.FORMAT_KERNELS)
+
+    def test_probe_only_and_o2_only_direct_calls(self):
+        code = "0010 <pyadamas_fn_1check_1>:\n  11: call 50 <pa_pow_i64>\n"
+        probe_only = {"pa_i64_to_buf": "pilot_pa_i64_to_buf", "pa_pow_i64": "pilot_rt_pow"}
+        o2_only = {"pa_str_concat_i64": "pilot_pa_str_concat_i64", "pa_pow_i64": "pilot_rt_pow"}
+        with patch.object(pilot, "run", return_value=code), patch.object(pilot, "check_binding"):
+            pilot.verify_calls(pilot.REFERENCE, probe_only, False, opt="-O2")
+            with self.assertRaisesRegex(ValueError, "no direct call to pa_i64_to_buf"):
+                pilot.verify_calls(pilot.REFERENCE, probe_only, False, probe=True)
+            pilot.verify_calls(pilot.REFERENCE, o2_only, False, opt="-O0")
+            with self.assertRaisesRegex(ValueError, "no direct call to pa_str_concat_i64"):
+                pilot.verify_calls(pilot.REFERENCE, o2_only, False, opt="-O2")
+
     def test_reject_ambiguous_or_offset_fallback(self):
         public = "pa_str_method"
         row = "0000 g F .text.pa_str_method 0020 pa_str_method"
@@ -166,9 +222,25 @@ class RuntimePilot(unittest.TestCase):
         mask = ".Lscanmask8:\n\t.quad 0x02\n\t.popsection\n"
         body = "leaq .Lscanmask8(%rip), %rax"
         self.assertIn(".Lscanmask8:", pilot.pointer_metadata(section * 2 + mask, body))
+        self.assertEqual(pilot.pointer_metadata(section * 2, "leaq .Lstr0(%rip), %rax"),
+                         section)
         for invalid in ("", mask * 2, mask.replace("mask8", "mask9")):
             with self.assertRaisesRegex(ValueError, "scan mask"):
                 pilot.pointer_metadata(section * 2 + invalid, body)
+
+    def test_u32_and_float_read_write_pointers(self):
+        source = ("def rt_test(state: ptr[u32], data: ptr[float], n: int) -> int:\n"
+                  "    state[0] = state[1]\n"
+                  "    data[0] = data[1]\n"
+                  "    return n\n")
+        rows = {"pa_test": ("i", "xri")}
+        pilot.check_source(source, rows, {"rt_test": "pa_test"})
+        for bad in ("state[0:1] = 0", "data[0:1] = 0.0", "alias = state", "alias = data"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                pilot.check_source(source.replace("return n", bad + "\n    return n"), rows,
+                                   {"rt_test": "pa_test"})
+        with self.assertRaisesRegex(ValueError, "unexpected scalar arguments"):
+            pilot.check_source(source.replace("ptr[u32]", "ptr[uint32]"), rows, {"rt_test": "pa_test"})
 
     def test_reject_wrong_binding(self):
         rows = [["entry", "T", "20"], ["pilot", "t", "30"]]

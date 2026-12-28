@@ -84,27 +84,483 @@ CONTAINER_ABI = {
     "rt_range_all": ("pa_range_all", "ip", "iii"),
 }
 CONTAINER_KERNELS = {k: entry[0] for k, entry in CONTAINER_ABI.items()}
+REDUCE_SOURCE = SOURCE.with_name("reductions.py")
+REDUCE_BRIDGE = ROOT / "bootstrap/runtime_selfhost_reductions.c"
+# Public ABI followed by the kernel result and argument classes.
+REDUCE_ABI = {
+    "rt_sum_i64": ("pa_list_sum_i64", "ipi", "i", "qii"),
+    "rt_sum_f64": ("pa_list_sum_f64", "fpf", "f", "gif"),
+    "rt_min_i64": ("pa_list_min_i64", "ip", "i", "qi"),
+    "rt_max_i64": ("pa_list_max_i64", "ip", "i", "qi"),
+    "rt_reverse_inplace": ("pa_list_reverse", "vp", "i", "mi"),
+    "rt_range_sum_f64": ("pa_range_sum_f64", "fpf", "f", "iiif"),
+}
+REDUCE_KERNELS = {k: entry[0] for k, entry in REDUCE_ABI.items()}
+FORMAT_SOURCE = SOURCE.with_name("formatting.py")
+FORMAT_BRIDGE = ROOT / "bootstrap/runtime_selfhost_formatting.c"
+# Kernel signature followed by each public ABI pair it serves.
+FORMAT_ABI = {
+    "rt_u64_dec": ("i", "uiwi", (
+        ("pa_i64_to_buf", "ipi"),
+        ("pa_u64_to_buf", "ipi"),
+        ("pa_str_from_i64", "pi"),
+        ("pa_str_from_u64", "pi"),
+        ("pa_str_concat_i64", "ppi"),
+    )),
+    "rt_u64_base": ("i", "uiwi", (
+        ("pa_int_to_base", "pii"),
+        ("pa_uint_to_base", "pii"),
+    )),
+    "rt_round_mag": ("u", "ui", (
+        ("pa_round_i64", "iii"),
+    )),
+}
+FORMAT_KERNELS = {k: entry[2][0][0] for k, entry in FORMAT_ABI.items()}
+# Public entries without a logical call catalog row.
+FORMAT_UNCATALOGED = {"pa_i64_to_buf": "ipi", "pa_u64_to_buf": "ipi", "pa_str_from_u64": "pi"}
+P2_PACKAGES = {
+    "stdlib_bytes": {
+        "source": SOURCE.with_name("stdlib_bytes.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_stdlib_bytes.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_stdlib_bytes.py",
+        "kernels": {
+            "rt_repeat_bytes": ("i", "piiwi", (("pa_str_repeat", "ppi"), ("pa_bytes_repeat", "ppi"))),
+            "rt_b64encode": ("i", "piiwi", (("pa_b64encode", "ppi"),)),
+            "rt_b64decode": ("i", "piwi", (("pa_b64decode", "pp"),)),
+            "rt_bytes_fromhex": ("i", "piwi", (("pa_bytes_fromhex", "pp"),)),
+            "rt_int_from_bytes": ("u", "pii", (("pa_int_from_bytes", "ipi"),)),
+            "rt_int_to_bytes": ("i", "uiiwi", (("pa_int_to_bytes", "piii"),)),
+        },
+        "fallbacks": ("pa_str_repeat", "pa_bytes_repeat", "pa_b64encode", "pa_b64decode",
+                      "pa_bytes_fromhex", "pa_int_from_bytes", "pa_int_to_bytes"),
+        "uncataloged": {},
+        "guards": {"rt_repeat_bytes": {"pa_panic_div0", "pa_panic_overflow"}},
+    },
+    "path_str": {
+        "source": SOURCE.with_name("path_str.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_path_str.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_path_str.py",
+        "kernels": {
+            "rt_path_isabs": ("i", "pi", (("pa_os_path_isabs", "ip"),)),
+            "rt_path_last_slash": ("i", "pi", (
+                ("pa_os_path_basename", "pp"), ("pa_os_path_dirname", "pp"), ("pa_os_path_split", "pp"))),
+            "rt_path_head_len": ("i", "pi", (
+                ("pa_os_path_dirname", "pp"), ("pa_os_path_split", "pp"))),
+            "rt_path_splitext_cut": ("i", "pi", (("pa_os_path_splitext", "pp"),)),
+            "rt_path_common_len": ("i", "pipii", (("pa_os_path_commonprefix", "pp"),)),
+            "rt_path_utf8_lead": ("i", "pii", (("pa_os_path_commonprefix", "pp"),)),
+            "rt_path_norm_scan": ("i", "pimi", (("pa_os_path_normpath", "pp"),)),
+            "rt_path_norm_write": ("i", "piqiwi", (("pa_os_path_normpath", "pp"),)),
+            "rt_path_pure_cut": ("i", "pioi", (
+                ("pa_path_name", "pp"), ("pa_path_suffix", "pp"), ("pa_path_stem", "pp"))),
+        },
+        "fallbacks": ("pa_os_path_isabs", "pa_os_path_basename", "pa_os_path_dirname",
+                      "pa_os_path_split", "pa_os_path_splitext", "pa_os_path_normpath",
+                      "pa_os_path_commonprefix", "pa_path_name", "pa_path_suffix", "pa_path_stem"),
+        "uncataloged": {
+            "pa_os_path_isabs": "ip", "pa_os_path_basename": "pp", "pa_os_path_dirname": "pp",
+            "pa_os_path_split": "pp", "pa_os_path_splitext": "pp", "pa_os_path_normpath": "pp",
+            "pa_os_path_commonprefix": "pp",
+        },
+        "guards": {},
+    },
+    "fmt_repr": {
+        "source": SOURCE.with_name("fmt_repr.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_fmt_repr.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_fmt_repr.py",
+        "kernels": {
+            "rt_repr_str": ("i", "piwi", (("pa_repr_str", "pp"),)),
+            "rt_fmt_parse_spec": ("i", "piioi", (
+                ("pa_fmt_i64", "pip"), ("pa_fmt_u64", "pip"), ("pa_fmt_bool", "pip"))),
+            "rt_fmt_uint_group": ("i", "uiiiwi", (
+                ("pa_fmt_i64", "pip"), ("pa_fmt_u64", "pip"))),
+            "rt_fmt_pad_write": ("i", "pipqwi", (
+                ("pa_fmt_i64", "pip"), ("pa_fmt_u64", "pip"), ("pa_fmt_bool", "pip"))),
+        },
+        "fallbacks": ("pa_repr_str", "pa_fmt_i64", "pa_fmt_u64", "pa_fmt_bool"),
+        "uncataloged": {},
+        "guards": {
+            "rt_fmt_uint_group": {"pa_panic_div0", "pa_panic_overflow"},
+            "rt_fmt_pad_write": {"pa_panic_div0", "pa_panic_overflow"},
+        },
+    },
+    "datetime": {
+        "source": SOURCE.with_name("datetime.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_datetime.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_datetime.py",
+        "kernels": {
+            "rt_dt_validate": ("i", "qi", (
+                ("pa_date_new", "piii"), ("pa_datetime_new", "piiiiii"),
+                ("pa_datetime_new_fields", "pp"), ("pa_datetime_replace", "ppp"),
+                ("pa_datetime_add_delta", "pppi"))),
+            "rt_dt_weekday": ("i", "iii", (("pa_datetime_field", "ipi"),)),
+            "rt_words_cmp": ("i", "qqi", (
+                ("pa_datetime_cmp", "ipp"), ("pa_timedelta_cmp", "ipp"))),
+            "rt_dt_diff": ("i", "qqoi", (("pa_datetime_diff", "ppp"),)),
+            "rt_dt_add_delta": ("i", "qqiioi", (("pa_datetime_add_delta", "pppi"),)),
+            "rt_td_normalize": ("i", "iiioi", (
+                ("pa_timedelta_new", "piii"), ("pa_timedelta_add", "ppp"),
+                ("pa_timedelta_sub", "ppp"), ("pa_timedelta_mul", "ppi"),
+                ("pa_timedelta_neg", "pp"))),
+            "rt_td_total_seconds": ("f", "iii", (("pa_timedelta_total_seconds", "fp"),)),
+        },
+        "fallbacks": ("pa_date_new", "pa_datetime_new", "pa_datetime_new_fields",
+                      "pa_datetime_field", "pa_datetime_cmp", "pa_datetime_diff",
+                      "pa_datetime_add_delta", "pa_datetime_replace", "pa_timedelta_new",
+                      "pa_timedelta_cmp", "pa_timedelta_add", "pa_timedelta_sub",
+                      "pa_timedelta_mul", "pa_timedelta_neg", "pa_timedelta_total_seconds"),
+        "uncataloged": {},
+        "guards": {"rt_dt_diff": {"pa_panic_div0", "pa_panic_overflow"}},
+    },
+    "random": {
+        "source": SOURCE.with_name("random.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_random.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_random.py",
+        "kernels": {
+            "rt_mt_seed_i64": ("i", "xi", (
+                ("pa_random_new_i64", "pi"), ("pa_random_seed_i64", "vpi"),
+                ("pa_random_new", "pi"), ("pa_random_seed", "vpi"))),
+            "rt_mt_next_double": ("f", "xioi", (
+                ("pa_random_next", "fp"), ("pa_random_uniform", "fpff"))),
+            "rt_mt_getrandbits": ("u", "xiioi", (("pa_random_getrandbits", "ipi"),)),
+            "rt_mt_randbelow": ("u", "xiuoi", (
+                ("pa_random_randint", "ipii"), ("pa_random_randrange", "ipiii"),
+                ("pa_random_choice", "ipp"))),
+            "rt_mt_shuffle": ("i", "mixioi", (("pa_random_shuffle", "vpp"),)),
+            "rt_uniform_from": ("f", "fff", (("pa_random_uniform", "fpff"),)),
+        },
+        "fallbacks": ("pa_random_new_i64", "pa_random_seed_i64", "pa_random_new",
+                      "pa_random_seed", "pa_random_next", "pa_random_getrandbits",
+                      "pa_random_randint", "pa_random_randrange", "pa_random_choice",
+                      "pa_random_shuffle", "pa_random_uniform"),
+        "uncataloged": {
+            "pa_random_new_i64": "pi", "pa_random_seed_i64": "vpi", "pa_random_new": "pi",
+            "pa_random_seed": "vpi", "pa_random_next": "fp", "pa_random_getrandbits": "ipi",
+            "pa_random_randint": "ipii", "pa_random_randrange": "ipiii",
+            "pa_random_choice": "ipp", "pa_random_shuffle": "vpp",
+            "pa_random_uniform": "fpff",
+        },
+        "guards": {
+            "rt_mt_getrandbits": {"pa_panic_div0", "pa_panic_overflow"},
+            "rt_mt_randbelow": {"pa_panic_div0", "pa_panic_overflow"},
+            "rt_mt_shuffle": {"pa_panic_div0", "pa_panic_overflow"},
+        },
+    },
+    "buffer_complex": {
+        "source": SOURCE.with_name("buffer_complex.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_buffer_complex.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_buffer_complex.py",
+        "kernels": {
+            "rt_buffer_get_i64": ("i", "qi", (("pa_buffer_get_i64", "ipi"),)),
+            "rt_buffer_set_i64": ("i", "mii", (("pa_buffer_set_i64", "vpii"),)),
+            "rt_buffer_get_f64": ("f", "gi", (("pa_buffer_get_f64", "fpi"),)),
+            "rt_buffer_set_f64": ("i", "rif", (("pa_buffer_set_f64", "vpif"),)),
+            "rt_complex_component": ("f", "iffffi", (
+                ("pa_complex_add", "ppp"), ("pa_complex_sub", "ppp"),
+                ("pa_complex_mul", "ppp"), ("pa_complex_div", "ppp"),
+                ("pa_complex_neg", "pp"), ("pa_complex_conj", "pp"))),
+            "rt_complex_eq": ("i", "ffff", (("pa_complex_eq", "ipp"),)),
+            "rt_complex_truth": ("i", "ff", (("pa_complex_truth", "ip"),)),
+        },
+        "fallbacks": ("pa_buffer_get_i64", "pa_buffer_set_i64", "pa_buffer_get_f64",
+                      "pa_buffer_set_f64", "pa_complex_add", "pa_complex_sub",
+                      "pa_complex_mul", "pa_complex_div", "pa_complex_neg",
+                      "pa_complex_conj", "pa_complex_eq", "pa_complex_truth"),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "json_escape": {
+        "source": SOURCE.with_name("json_escape.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_json_escape.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_json_escape.py",
+        "kernels": {"rt_json_escape": ("i", "piiwi", ())},
+        "fallbacks": (),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "math_isclose": {
+        "source": SOURCE.with_name("math_isclose.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_math_isclose.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_math_isclose.py",
+        "kernels": {"rt_math_isclose": ("i", "ffff", (("pa_math_isclose", "iffff"),))},
+        "fallbacks": ("pa_math_isclose",),
+        "uncataloged": {"pa_math_isclose": "iffff"},
+        "guards": {},
+    },
+    "list_slice": {
+        "source": SOURCE.with_name("list_slice.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_list_slice.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_list_slice.py",
+        "kernels": {
+            "rt_copy_words": ("i", "qioi", (("pa_list_copy", "pp"), ("pa_list_extend", "vpp"))),
+            "rt_repeat_words": ("i", "qiioi", (("pa_list_repeat", "ppi"),)),
+            "rt_repeat_inplace_words": ("i", "mii", (("pa_list_inplace_repeat", "vpi"),)),
+            "rt_slice_bounds": ("i", "iiiioi", (("pa_list_slice", "ppiii"),)),
+            "rt_slice_copy_words": ("i", "qiiioi", (("pa_list_slice", "ppiii"),)),
+            "rt_shift_right_words": ("i", "mii", (("pa_list_insert", "vpiii"),)),
+            "rt_shift_left_words": ("i", "mii", (("pa_list_del_index", "vpi"),)),
+        },
+        "fallbacks": ("pa_list_repeat", "pa_list_copy", "pa_list_slice", "pa_list_extend",
+                      "pa_list_insert", "pa_list_del_index", "pa_list_inplace_repeat"),
+        "uncataloged": {},
+        "guards": {
+            "rt_repeat_words": {"pa_panic_div0", "pa_panic_overflow"},
+            "rt_slice_bounds": {"pa_panic_div0", "pa_panic_overflow"},
+        },
+    },
+    "str_extra": {
+        "source": SOURCE.with_name("str_extra.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_str_extra.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_str_extra.py",
+        "kernels": {
+            "rt_zfill": ("i", "piiiwi", (("pa_str_method", "ipiiii"),)),
+            "rt_justify": ("i", "piipiiiwi", (("pa_str_method", "ipiiii"),)),
+            "rt_affix_eq": ("i", "pipii", (("pa_str_method", "ipiiii"),)),
+            "rt_expandtabs": ("i", "piiwi", (("pa_str_method", "ipiiii"),)),
+            "rt_line_break": ("i", "piioi", (("pa_str_method", "ipiiii"),)),
+            "rt_rfind_bytes": ("i", "pipi", (("pa_str_method", "ipiiii"),)),
+            "rt_rsplit_space_step": ("i", "pioi", (("pa_str_method", "ipiiii"),)),
+        },
+        "fallbacks": ("pa_str_method",),
+        "uncataloged": {},
+        "guards": {
+            "rt_justify": {"pa_panic_div0", "pa_panic_overflow"},
+            "rt_expandtabs": {"pa_panic_div0", "pa_panic_overflow"},
+        },
+    },
+    "str_parse": {
+        "source": SOURCE.with_name("str_parse.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_str_parse.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_str_parse.py",
+        "kernels": {
+            "rt_parse_i64": ("i", "piioi", (("pa_str_to_i64", "ipi"),)),
+            "rt_parse_f64_clinger": ("i", "piri", (("pa_str_to_f64", "fp"),)),
+        },
+        "fallbacks": ("pa_str_to_i64", "pa_str_to_f64"),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "sort_scalar": {
+        "source": SOURCE.with_name("sort_scalar.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_sort_scalar.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_sort_scalar.py",
+        "kernels": {
+            "rt_sort_i64": ("i", "mi", (("pa_list_sort", "vpip"), ("pa_list_sort_by_inplace", "vppip"))),
+            "rt_sort_u64": ("i", "mi", (("pa_list_sort", "vpip"), ("pa_list_sort_by_inplace", "vppip"))),
+            "rt_minmax_i64": ("i", "qii", (("pa_minmax_by_keys", "ippipi"),)),
+        },
+        "fallbacks": ("pa_list_sort", "pa_list_sort_by_inplace", "pa_minmax_by_keys"),
+        "uncataloged": {},
+        "guards": {
+            "rt_sort_i64": {"pa_panic_div0", "pa_panic_overflow"},
+            "rt_sort_u64": {"pa_panic_div0", "pa_panic_overflow"},
+        },
+    },
+    "list_compare_extra": {
+        "source": SOURCE.with_name("list_compare_extra.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_list_compare_extra.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_list_compare_extra.py",
+        "kernels": {
+            "rt_eq_words": ("i", "qqi", (("pa_list_eq", "ippp"),)),
+            "rt_contains_words": ("i", "qii", (("pa_list_contains", "ipii"),)),
+        },
+        "fallbacks": ("pa_list_eq", "pa_list_contains"),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "dict_int": {
+        "source": SOURCE.with_name("dict_int.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_dict_int.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_dict_int.py",
+        "kernels": {
+            "rt_mix64": ("u", "u", (
+                ("pa_dict_contains", "ipi"), ("pa_dict_get", "ipi"), ("pa_dict_get_or", "ipii"))),
+            "rt_dict_lookup_i64": ("i", "xqiii", (
+                ("pa_dict_contains", "ipi"), ("pa_dict_get", "ipi"), ("pa_dict_get_or", "ipii"))),
+        },
+        "fallbacks": ("pa_dict_contains", "pa_dict_get", "pa_dict_get_or"),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "bigint_core": {
+        "source": SOURCE.with_name("bigint_core.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_bigint_core.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_bigint_core.py",
+        "kernels": {
+            "rt_mag_cmp": ("i", "zizi", (("pa_big_cmp", "ipp"), ("pa_big_add", "ppp"), ("pa_big_sub", "ppp"))),
+            "rt_mag_add": ("i", "xzizi", (("pa_big_add", "ppp"), ("pa_big_sub", "ppp"))),
+            "rt_mag_sub": ("i", "xzizi", (("pa_big_add", "ppp"), ("pa_big_sub", "ppp"))),
+            "rt_mag_mul": ("i", "xzizi", (("pa_big_mul", "ppp"),)),
+            "rt_big_strip": ("i", "zi", (("pa_big_add", "ppp"), ("pa_big_sub", "ppp"), ("pa_big_mul", "ppp"))),
+        },
+        "fallbacks": ("pa_big_cmp", "pa_big_add", "pa_big_sub", "pa_big_mul", "pa_big_neg", "pa_big_abs"),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "bigint_ops": {
+        "source": SOURCE.with_name("bigint_ops.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_bigint_ops.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_bigint_ops.py",
+        "kernels": {
+            "rt_big_bitlen": ("i", "zi", (
+                ("pa_big_lshift", "ppp"), ("pa_big_rshift", "ppp"), ("pa_big_to_base", "ppi"))),
+            "rt_mag_div1": ("u", "xziu", (
+                ("pa_big_floordiv", "ppp"), ("pa_big_mod", "ppp"), ("pa_big_str", "pp"))),
+            "rt_mag_bitop": ("i", "xziiziii", (
+                ("pa_big_and", "ppp"), ("pa_big_or", "ppp"), ("pa_big_xor", "ppp"))),
+            "rt_mag_lshift": ("i", "xziii", (("pa_big_lshift", "ppp"),)),
+            "rt_mag_rshift": ("i", "xziii", (("pa_big_rshift", "ppp"),)),
+            "rt_big_to_base_digits": ("i", "ziiiwi", (("pa_big_to_base", "ppi"),)),
+        },
+        "fallbacks": (
+            "pa_big_floordiv", "pa_big_mod", "pa_big_and", "pa_big_or", "pa_big_xor",
+            "pa_big_lshift", "pa_big_rshift", "pa_big_str", "pa_big_to_base",
+        ),
+        "uncataloged": {},
+        "guards": {"rt_mag_div1": {"pa_panic_div0", "pa_panic_overflow"}},
+    },
+    "dict_set_extra": {
+        "source": SOURCE.with_name("dict_set_extra.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_dict_set_extra.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_dict_set_extra.py",
+        "kernels": {
+            "rt_dict_probe_tag": ("i", "xiui", (
+                ("pa_dict_get_str", "ipi"), ("pa_dict_contains_str", "ipi"),
+                ("pa_dict_try_get_str", "ipip"), ("pa_dict_get_or_str", "ipii"),
+                ("pa_dict_get_opt_str", "ipi"), ("pa_dict_set_str", "vpii"),
+                ("pa_dict_bump_str", "vpiii"), ("pa_strmap_get", "ipi"),
+                ("pa_strmap_get_or", "ipii"), ("pa_strmap_contains", "ipi"),
+                ("pa_strmap_set", "vpii"), ("pa_strmap_bump", "vpiii"),
+                ("pa_set_eq", "ipp"), ("pa_set_cmp", "ippi"))),
+            "rt_dict_str_eq": ("i", "ppi", (
+                ("pa_dict_get_str", "ipi"), ("pa_dict_contains_str", "ipi"),
+                ("pa_dict_try_get_str", "ipip"), ("pa_dict_get_or_str", "ipii"),
+                ("pa_dict_get_opt_str", "ipi"), ("pa_dict_set_str", "vpii"),
+                ("pa_dict_bump_str", "vpiii"), ("pa_strmap_get", "ipi"),
+                ("pa_strmap_get_or", "ipii"), ("pa_strmap_contains", "ipi"),
+                ("pa_strmap_set", "vpii"), ("pa_strmap_bump", "vpiii"),
+                ("pa_set_eq", "ipp"), ("pa_set_cmp", "ippi"))),
+            "rt_hash_f64_core": ("i", "u", (("pa_hash_f64", "if"),)),
+            "rt_dict_order_walk": ("i", "qiiixi", (
+                ("pa_dict_key_at", "ipi"), ("pa_dict_val_at", "ipi"))),
+        },
+        "fallbacks": (
+            "pa_dict_get_str", "pa_dict_contains_str", "pa_dict_try_get_str",
+            "pa_dict_get_or_str", "pa_dict_get_opt_str", "pa_dict_set_str",
+            "pa_dict_bump_str", "pa_strmap_get", "pa_strmap_get_or",
+            "pa_strmap_contains", "pa_strmap_set", "pa_strmap_bump",
+            "pa_hash_f64", "pa_dict_key_at", "pa_dict_val_at",
+            "pa_set_eq", "pa_set_cmp",
+        ),
+        "uncataloged": {
+            "pa_dict_get_str": "ipi", "pa_dict_contains_str": "ipi",
+            "pa_dict_get_or_str": "ipii", "pa_dict_get_opt_str": "ipi",
+            "pa_dict_set_str": "vpii", "pa_dict_bump_str": "vpiii",
+            "pa_dict_val_at": "ipi",
+        },
+        "guards": {},
+    },
+    "class_dyn": {
+        "source": SOURCE.with_name("class_dyn.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_class_dyn.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_class_dyn.py",
+        "kernels": {
+            "rt_qualname_tail": ("i", "pi", (
+                ("pa_class_name", "pp"), ("pa_class_name_any", "pi"),
+                ("pa_class_repr", "pp"), ("pa_instance_type_name", "pi"),
+                ("pa_instance_default_str", "pp"))),
+            "rt_own_has_slot": ("i", "qi", (("pa_super_lookup", "pppip"),)),
+            "rt_bytes_eq_dyn": ("i", "ppi", (
+                ("pa_is_named_class", "ipp"), ("pa_super_lookup", "pppip"))),
+            "rt_dyn_cache_slot": ("i", "qi", (
+                ("pa_dyn_slot_cached", "ippp"), ("pa_dyn_fn_cached", "pppp"))),
+            "rt_dyn_check_small_ints": ("i", "qi", (("pa_dyn_check", "vpii"),)),
+            "rt_dyn_dict_small_ints": ("i", "qi", (("pa_dyn_check_dict", "vpiiii"),)),
+        },
+        "fallbacks": (
+            "pa_class_name", "pa_class_name_any", "pa_class_repr",
+            "pa_instance_type_name", "pa_instance_default_str",
+            "pa_is_named_class", "pa_super_lookup",
+            "pa_dyn_slot_cached", "pa_dyn_fn_cached",
+            "pa_dyn_check", "pa_dyn_check_dict",
+        ),
+        "uncataloged": {
+            "pa_class_name": "pp", "pa_instance_type_name": "pi",
+            "pa_instance_default_str": "pp", "pa_super_lookup": "pppip",
+            "pa_dyn_slot_cached": "ippp", "pa_dyn_fn_cached": "pppp",
+        },
+        "guards": {},
+    },
+}
+P2_ABI = {}
+P2_SOURCES = {}
+P2_BRIDGES = []
+P2_ORACLES = {}
+P2_FALLBACKS = []
+P2_UNCATALOGED = {}
+P2_GUARDS = {}
+P2_PUBLICS = []
+for _p2_name, _p2 in P2_PACKAGES.items():
+    P2_SOURCES[_p2["source"]] = {}
+    P2_BRIDGES.append(_p2["bridge"])
+    P2_ORACLES[_p2_name] = _p2["oracle"]
+    P2_FALLBACKS.extend(_p2["fallbacks"])
+    P2_UNCATALOGED.update(_p2["uncataloged"])
+    for _kernel, _entry in _p2["kernels"].items():
+        if _kernel in P2_ABI:
+            raise ValueError(f"duplicate P2 kernel: {_kernel}")
+        P2_ABI[_kernel] = _entry
+        _publics = _entry[2]
+        P2_SOURCES[_p2["source"]][_kernel] = _publics[0][0] if _publics else None
+        P2_PUBLICS.extend(p for p, _ in _publics)
+    for _kernel, _guards in _p2["guards"].items():
+        P2_GUARDS.setdefault(_kernel, set()).update(_guards)
+P2_PUBLIC_ALIASES = set(P2_PUBLICS) | set(P2_FALLBACKS)
+# Buffer helpers are only called from C, not directly from generated functions.
+PROBE_ONLY_ALIASES = {"pa_i64_to_buf", "pa_u64_to_buf"}
+# Lowering emits these integer min/max calls only at O2; O2 fusion emits concat_i64.
+O2_ONLY_ALIASES = {"pa_list_min_i64", "pa_list_max_i64", "pa_str_concat_i64"}
 # Additional private kernels share both existing method entry points.
 SHARED_METHOD_KERNELS = ("rt_case", "rt_trim", "rt_replace", "rt_kmp", "rt_run_end")
 METHOD_KERNELS = (*SHARED_METHOD_KERNELS, "rt_cp_index")
-FALLBACKS = ("pa_bytes_method", "pa_str_method", "pa_str_concat", "pa_str_slice", "pa_bytes_slice",
-             "pa_list_index", "pa_list_count", "pa_list_reversed")
+FALLBACKS = tuple(dict.fromkeys((
+    "pa_bytes_method", "pa_str_method", "pa_str_concat", "pa_str_slice", "pa_bytes_slice",
+    "pa_list_index", "pa_list_count", "pa_list_reversed",
+    "pa_list_sum_i64", "pa_list_sum_f64", "pa_list_min_i64", "pa_list_max_i64",
+    "pa_list_reverse", "pa_range_sum_f64",
+    "pa_str_from_i64", "pa_str_from_u64", "pa_int_to_base", "pa_uint_to_base",
+    *P2_FALLBACKS)))
 POINTER_KERNELS = {"rt_fnv"} | {k for k, (_, _, args) in TEXT_ABI.items() if "p" in args}
 POINTER_KERNELS.update(k for k, (_, _, args) in CONTAINER_ABI.items() if "q" in args or "o" in args)
+POINTER_KERNELS.update(k for k, (_, _, _, args) in REDUCE_ABI.items() if any(c in args for c in "qgm"))
+POINTER_KERNELS.update(k for k, (_, args, _) in FORMAT_ABI.items() if any(c in args for c in "qgmw"))
+POINTER_KERNELS.update(k for k, (_, args, _) in P2_ABI.items() if any(c in args for c in "pqwsogmxrz"))
 SOURCES = {SOURCE: KERNELS, MATH_SOURCE: MATH_KERNELS, HASH_SOURCE: HASH_KERNELS,
-           TEXT_SOURCE: TEXT_KERNELS, CONTAINER_SOURCE: CONTAINER_KERNELS}
+           TEXT_SOURCE: TEXT_KERNELS, CONTAINER_SOURCE: CONTAINER_KERNELS,
+           REDUCE_SOURCE: REDUCE_KERNELS, FORMAT_SOURCE: FORMAT_KERNELS}
+SOURCES.update(P2_SOURCES)
 WRAPPED = {"rt_factorial": "pa_math_factorial", "rt_isqrt": "pa_math_isqrt", **HASH_KERNELS,
-           **TEXT_KERNELS, **CONTAINER_KERNELS}
+           **TEXT_KERNELS, **CONTAINER_KERNELS, **REDUCE_KERNELS, **FORMAT_KERNELS}
+for _kernel, _entry in P2_ABI.items():
+    _publics = _entry[2]
+    WRAPPED[_kernel] = _publics[0][0] if _publics else "pilot_json_escape_str"
 GUARD = {"pa_stack_floor", "pa_recursion_guard"}
-CALL_GUARDS = {"rt_gcd": {"pa_panic_div0"},
+CALL_GUARDS = {**{name: {"pa_raise"} for name in POINTER_KERNELS},
+               "rt_gcd": {"pa_panic_div0"},
                "rt_lcm": {"pa_panic_div0", "pa_panic_overflow"},
                "rt_range_contains": {"pa_panic_div0"},
-               **{name: {"pa_raise"} for name in POINTER_KERNELS}}
+               "rt_u64_dec": {"pa_raise", "pa_panic_div0"},
+               "rt_u64_base": {"pa_raise", "pa_panic_div0"},
+               "rt_round_mag": {"pa_panic_div0"}}
+for _kernel, _guards in P2_GUARDS.items():
+    CALL_GUARDS.setdefault(_kernel, set()).update(_guards)
 
 
-def run(*args, data=None, runtime=REFERENCE):
+def run(*args, data=None, runtime=REFERENCE, env_extra=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYADAMAS_", "BOOTSTRAP_"))}
     env.update(LC_ALL="C", PYADAMAS_RT_O=str(runtime), PYADAMAS_NO_PROGCACHE="1")
+    if env_extra:
+        env.update(env_extra)
     return subprocess.run(args, cwd=ROOT, env=env, text=True, input=data,
                           stdout=subprocess.PIPE, check=True, timeout=60).stdout
 
@@ -120,7 +576,9 @@ def check_contract():
                    and isinstance(n.target, ast.Name) and n.target.id == "MOD_FUNCS")
     classes = {"int": "i", "bool": "i", "float": "f"}
     rows = {}
-    for kernels in SOURCES.values():
+    for source, kernels in SOURCES.items():
+        if source is FORMAT_SOURCE or source in P2_SOURCES:
+            continue
         for name, public in kernels.items():
             if name in TEXT_ABI:
                 sig = TEXT_ABI[name][1]
@@ -130,6 +588,10 @@ def check_contract():
                 sig = CONTAINER_ABI[name][1]
                 if runtime_entry(public).signature != sig:
                     raise ValueError(f"unexpected container ABI for {public}")
+            elif name in REDUCE_ABI:
+                sig = REDUCE_ABI[name][1]
+                if runtime_entry(public).signature != sig:
+                    raise ValueError(f"unexpected reduction ABI for {public}")
             elif public.startswith("pa_math_"):
                 member = public.removeprefix("pa_math_")
                 prefix = f"math|{member}|{public}|"
@@ -147,8 +609,37 @@ def check_contract():
                         name in SHARED_METHOD_KERNELS and runtime_entry("pa_bytes_method").signature != sig):
                     raise ValueError(f"incompatible shared method ABI: {name}")
                 continue
-            if (name not in TEXT_ABI and name not in CONTAINER_ABI and sig not in ("ii", "iii", "ff", "if")) or public in rows:
+            if (name not in TEXT_ABI and name not in CONTAINER_ABI and name not in REDUCE_ABI
+                    and sig not in ("ii", "iii", "ff", "if")) or public in rows:
                 raise ValueError(f"duplicate or unexpected ABI for {public}: {sig}")
+            rows[public] = (sig[0], sig[1:])
+    for name, (_, _, publics) in FORMAT_ABI.items():
+        for public, sig in publics:
+            expected = FORMAT_UNCATALOGED.get(public)
+            if expected is None:
+                expected = runtime_entry(public).signature
+            if expected != sig:
+                raise ValueError(f"unexpected formatting ABI for {public}")
+            if public in rows:
+                raise ValueError(f"duplicate formatting ABI for {public}")
+            rows[public] = (sig[0], sig[1:])
+    p2_seen = {}
+    for name, (_, _, publics) in P2_ABI.items():
+        for public, sig in publics:
+            expected = P2_UNCATALOGED.get(public)
+            if expected is None:
+                expected = runtime_entry(public).signature
+            if expected != sig:
+                raise ValueError(f"unexpected P2 ABI for {public}")
+            if public in p2_seen:
+                if p2_seen[public] != sig:
+                    raise ValueError(f"incompatible P2 ABI for {public}")
+                continue
+            p2_seen[public] = sig
+            if public in rows:
+                if rows[public] == (sig[0], sig[1:]):
+                    continue
+                raise ValueError(f"duplicate P2 ABI for {public}")
             rows[public] = (sig[0], sig[1:])
     if runtime_entry("pa_bytes_concat").signature != "ppp":
         raise ValueError("unexpected bytes concat ABI")
@@ -164,11 +655,17 @@ def check_borrowed_bytes(f, params):
         raise ValueError("expected one output pointer followed by capacity")
     if "o" in params and (params.count("o") != 1 or not params.endswith("oi")):
         raise ValueError("expected one word output pointer followed by capacity")
+    if "m" in params and params.count("m") != 1:
+        raise ValueError("expected one read-write word pointer")
+    if "x" in params and params.count("x") != 1:
+        raise ValueError("expected one read-write u32 pointer")
+    if "r" in params and params.count("r") != 1:
+        raise ValueError("expected one read-write float pointer")
     stores = {node.targets[0] for node in ast.walk(f)
               if isinstance(node, ast.Assign) and len(node.targets) == 1}
     if "s" in params and (f.name != "rt_kmp" or params != "pipiisi"):
         raise ValueError("unexpected mutable scratch storage")
-    pointers = {a.arg: t for a, t in zip(f.args.args, params) if t in "pqwso"}
+    pointers = {a.arg: t for a, t in zip(f.args.args, params) if t in "pqwsogmxrz"}
     writes = 0
     word_writes = 0
     for node in ast.walk(f):
@@ -185,6 +682,9 @@ def check_borrowed_bytes(f, params):
             elif mode == "s":
                 if isinstance(node.slice, ast.Slice) or (node not in stores and not isinstance(node.ctx, ast.Load)):
                     raise ValueError("scratch permits only indexed word loads and stores")
+            elif mode in ("m", "x", "r"):
+                if isinstance(node.slice, ast.Slice) or not isinstance(node.ctx, (ast.Load, ast.Store)):
+                    raise ValueError("read-write words permit only indexed loads and stores")
             elif not isinstance(node.ctx, ast.Load):
                 raise ValueError("borrowed bytes are read-only")
         for child in ast.iter_child_nodes(node):
@@ -201,18 +701,26 @@ def check_source(source, rows, kernels=KERNELS):
     functions = ast.parse(source).body
     if [getattr(f, "name", None) for f in functions] != list(kernels):
         raise ValueError("unexpected module definition or initialization")
-    types = {"i": "int", "f": "float", "p": "ptr[u8]", "w": "ptr[u8]", "s": "ptr[int]",
-             "q": "ptr[int]", "o": "ptr[int]"}
+    types = {"i": "int", "f": "float", "u": "u64", "p": "ptr[u8]", "w": "ptr[u8]", "s": "ptr[int]",
+             "q": "ptr[int]", "o": "ptr[int]", "g": "ptr[float]", "m": "ptr[int]",
+             "x": "ptr[u32]", "r": "ptr[float]", "z": "ptr[u32]"}
     for f in functions:
-        result, params = rows[kernels[f.name]]
         if f.name in TEXT_ABI:
             result, params = "i", TEXT_ABI[f.name][2]
         elif f.name in CONTAINER_ABI:
             result, params = "i", CONTAINER_ABI[f.name][2]
-        elif f.name == "rt_fnv":
-            if (result, params) != ("i", "ii"):
-                raise ValueError("invalid hash dispatch ABI")
-            params = "pi"  # The C adapter converts kind/value to borrowed data/size.
+        elif f.name in REDUCE_ABI:
+            result, params = REDUCE_ABI[f.name][2], REDUCE_ABI[f.name][3]
+        elif f.name in FORMAT_ABI:
+            result, params = FORMAT_ABI[f.name][0], FORMAT_ABI[f.name][1]
+        elif f.name in P2_ABI:
+            result, params = P2_ABI[f.name][0], P2_ABI[f.name][1]
+        else:
+            result, params = rows[kernels[f.name]]
+            if f.name == "rt_fnv":
+                if (result, params) != ("i", "ii"):
+                    raise ValueError("invalid hash dispatch ABI")
+                params = "pi"  # The C adapter converts kind/value to borrowed data/size.
         if (not isinstance(f, ast.FunctionDef) or f.decorator_list or not f.returns
                 or ast.unparse(f.returns) != types[result] or any(isinstance(n, ast.Call) for n in ast.walk(f))):
             raise ValueError(f"not a scalar leaf: {f.name}")
@@ -222,7 +730,7 @@ def check_source(source, rows, kernels=KERNELS):
                 or any(not a.annotation or ast.unparse(a.annotation) != types[t]
                        for a, t in zip(args.args, params))):
             raise ValueError(f"unexpected scalar arguments: {f.name}")
-        if any(c in params for c in "pqwso"):
+        if any(c in params for c in "pqwsogmxrz"):
             check_borrowed_bytes(f, params)
 
 
@@ -256,8 +764,10 @@ def pointer_metadata(text, body):
            for line in literals[len(section):].splitlines() if line):
         raise ValueError("unexpected pointer literal data")
     masks = re.findall(r"([.]Lscanmask[0-9]+)\(%rip\)", body)
-    if len(masks) != 1:
-        raise ValueError("expected one pointer scan mask")
+    if len(masks) > 1:
+        raise ValueError("expected at most one pointer scan mask")
+    if not masks:
+        return literals
     label = masks[0]
     blocks = re.findall(rf"^{re.escape(label)}:\n((?:\t[.]quad 0x[0-9a-fA-F]+\n)+)\t[.]popsection$",
                         text, re.MULTILINE)
@@ -299,7 +809,8 @@ def compile_leaves(work, source, kernels, exports):
     rows = symbols(obj, "--defined-only")
     text = asm.read_text()
     for name, public in kernels.items():
-        one_symbol(exports, public, ("T",))
+        if public is not None:
+            one_symbol(exports, public, ("T",))
         symbol = select_function(rows, name)
         leaf = work / (name + ".o")
         run("cc", "-c", "-x", "assembler", "-", "-o", leaf, data=leaf_assembly(text, symbol, name))
@@ -336,12 +847,23 @@ def build(work):
     aliases = {}
     for source, kernels in SOURCES.items():
         leaves.extend(compile_leaves(work, source, kernels, exports))
+        if source is FORMAT_SOURCE or source in P2_SOURCES:
+            continue
         aliases.update({public: "pilot_" + name for name, public in kernels.items() if name not in METHOD_KERNELS})
+    for name, (_, _, publics) in FORMAT_ABI.items():
+        for public, _ in publics:
+            one_symbol(exports, public, ("T",))
+            aliases[public] = "pilot_" + public
+    for public in dict.fromkeys((*P2_PUBLICS, *P2_FALLBACKS)):
+        one_symbol(exports, public, ("T",))
+        if public not in aliases:
+            aliases[public] = "pilot_" + public
     one_symbol(exports, "pa_bytes_concat", ("T",))
     aliases["pa_bytes_concat"] = "pilot_rt_bytes_concat"
     bridge = work / "bridge.o"
     adapters = []
-    for source in (BRIDGE, HASH_BRIDGE, TEXT_BRIDGE, CONTAINER_BRIDGE):
+    for source in (BRIDGE, HASH_BRIDGE, TEXT_BRIDGE, CONTAINER_BRIDGE, REDUCE_BRIDGE,
+                   FORMAT_BRIDGE, *P2_BRIDGES):
         obj = work / (source.stem + ".o")
         run("cc", "-std=gnu11", "-Iruntime", "-O2", "-fno-optimize-sibling-calls",
             "-c", source, "-o", obj)
@@ -350,10 +872,26 @@ def build(work):
     imports = {row[0] for row in symbols(bridge, "-u")}
     required = {"pa_raise_c", "dict_hash_value", "panic_c", "slice_bounds", "str_alloc_raw",
                 "str_cp_to_byte", "str_seal_n", "pa_rc_temp", "pa_rc_temp_take", "pa_env_str_fused", "pa_rc_inc"} | {"kernel_" + name for name in WRAPPED}
-    required.update({"pa_rt_join_flat", "pa_list_new", "pa_list_append", "pa_rc_mark", "pa_rc_cleanup", "str_new", "str_new_bytes"})
-    required.update("original_" + p for p in FALLBACKS)
-    if imports - {"memcpy", "__stack_chk_fail"} != required:
-        raise ValueError(f"unexpected bridge dependencies: {imports}")
+    required.update({"pa_rt_join_flat", "pa_list_new", "pa_list_append", "pa_rc_mark", "pa_rc_cleanup",
+                     "str_new", "str_new_bytes", "pa_list_drop_bits", "pa_cpu_avx2",
+                     "pa_str_int_cache_limit", "pa_nanbox_int_tag",
+                     "pa_gc_phase_fast", "pa_rc_atomic_enabled", "pa_rc_dec_slow", "pa_rc_inc_slow",
+                     "pa_rc_stats_on_fast", "str_seal", "pa_fmt_f64",
+                     "dt_destroy", "td_destroy", "rc_alloc", "pa_complex_new",
+                     "list_buf_grow", "pa_list_store_kind", "str_cp_at",
+                     "pa_rc_inc_unknown", "mix64", "pa_gc_incr_mark_fast",
+                     "pa_probe_reuse_on", "pa_rc_dec_unknown", "pa_any_stats_on",
+                     "pa_exc_is_registered", "pa_nanbox_on", "pa_stat_unknown_is_heap",
+                     "pa_str_none", "pa_unknown_is_heap_slow", "rc_index_has",
+                     "rc_index_off", "pa_big_from_i64", "pa_big_from_u64",
+                     "pa_big_to_i64", "pa_char_str", "str_new_ascii"})
+    allowed = required | {"memcpy", "memset", "malloc", "realloc", "free", "getenv",
+                          "snprintf", "strlen", "__stack_chk_fail",
+                          "_GLOBAL_OFFSET_TABLE_"} | {
+        "original_" + p for p in FALLBACKS}
+    if required - imports or imports - allowed:
+        raise ValueError(f"unexpected bridge dependencies: missing={sorted(required - imports)} "
+                         f"extra={sorted(imports - allowed)}")
     # Renaming would redirect internal C references (e.g. dynamic power) back
     # to C. Weak definitions in this copy let ld bind those to the strong kernels.
     base = work / "reference.o"
@@ -361,8 +899,14 @@ def build(work):
     candidate = work / "rt.o"
     run("ld", "-r", "-o", candidate, base, bridge, *leaves)
     private = ["kernel_" + name for name in sorted(WRAPPED)]
-    private.extend("pilot_" + name for name in sorted(WRAPPED) if name not in METHOD_KERNELS)
+    private.extend("pilot_" + name for name in sorted(WRAPPED)
+                   if name not in METHOD_KERNELS and name not in FORMAT_ABI and name not in P2_ABI)
     private.append("pilot_rt_bytes_concat")
+    private.append("pilot_json_escape_str")
+    private.append("pilot_str_method_extra")
+    private.extend("pilot_" + public for _, _, publics in FORMAT_ABI.values() for public, _ in publics)
+    private.extend("pilot_" + public for public in dict.fromkeys((*P2_PUBLICS, *P2_FALLBACKS))
+                   if aliases.get(public) == "pilot_" + public)
     private.extend("original_" + p for p in FALLBACKS)
     run("objcopy", *(f"--localize-symbol={s}" for s in private), candidate)
     if sorted(r[:2] for r in exports) != sorted(r[:2] for r in symbols(candidate, "-g", "--defined-only")):
@@ -441,7 +985,7 @@ def probe_vectors(pairs):
     return "".join(inputs), "".join(outputs)
 
 
-def verify_calls(exe, aliases, candidate, *, probe=False):
+def verify_calls(exe, aliases, candidate, *, probe=False, opt=None):
     if candidate:
         check_binding(exe, aliases)
     elif any(row[0] in aliases.values() for row in symbols(exe)):
@@ -450,8 +994,13 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
     code = run("objdump", "-d", exe)
     callers = {name: set() for name in aliases}
     callers["pa_chr"] = set()
-    kernels = {("kernel_" + name, public) for name, public in WRAPPED.items()} if candidate else set()
+    kernels = {("kernel_" + name, public) for name, public in WRAPPED.items()
+               if name not in FORMAT_ABI and name not in P2_ABI} if candidate else set()
+    loose_kernels = {"kernel_" + name for name in P2_ABI} if candidate else set()
     if candidate:
+        for name, (_, _, publics) in FORMAT_ABI.items():
+            for public, _ in publics:
+                kernels.add(("kernel_" + name, public))
         kernels.add(("kernel_rt_concat", "pa_bytes_concat"))
         kernels.update(("kernel_" + name, "pa_bytes_method") for name in SHARED_METHOD_KERNELS)
         # The long search and tokenization leaves are shared via private C helpers.
@@ -475,9 +1024,14 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
                 callers[match[1]].add(origin)
             if match:
                 kernels.discard((match[1], origin))
-    if kernels:
-        raise ValueError(f"missing calls from C boundary to kernels: {kernels}")
+                loose_kernels.discard(match[1])
+    if kernels or loose_kernels:
+        raise ValueError(f"missing calls from C boundary to kernels: {kernels or loose_kernels}")
     for public in aliases:
+        if public in P2_PUBLIC_ALIASES:
+            continue
+        if not probe and (public in PROBE_ONLY_ALIASES or (opt == "-O0" and public in O2_ONLY_ALIASES)):
+            continue
         names = callers[public]
         direct = "main" in names if probe else any(n.startswith("pyadamas_fn_") for n in names)
         if not probe and public == "str_cp_encode":
@@ -535,6 +1089,8 @@ def verify_writers(work, candidate):
     writers = ["kernel_" + k for k, (_, _, args) in TEXT_ABI.items() if "w" in args]
     writers.extend(("kernel_rt_trim", "kernel_rt_kmp", "kernel_rt_run_end"))
     writers.extend("kernel_" + name for name in CONTAINER_ABI)
+    writers.extend("kernel_" + name for name in REDUCE_ABI)
+    writers.extend("kernel_" + name for name in FORMAT_ABI)
     run("objcopy", *("--globalize-symbol=" + k for k in writers), candidate, probe_obj)
     run("cc", "-std=gnu11", "bootstrap/runtime_selfhost_write_probe.c", probe_obj,
         "-lm", "-pthread", "-ldl", "-o", exe)
@@ -559,6 +1115,14 @@ def verify(work, candidate, aliases):
     container_oracle = run(sys.executable, "-B", containers)
     if not container_oracle:
         raise ValueError("empty container oracle")
+    reductions = ROOT / "bootstrap/runtime_selfhost_reductions.py"
+    reduction_oracle = run(sys.executable, "-B", reductions)
+    if not reduction_oracle:
+        raise ValueError("empty reduction oracle")
+    formatting = ROOT / "bootstrap/runtime_selfhost_formatting.py"
+    formatting_oracle = run(sys.executable, "-B", formatting)
+    if not formatting_oracle:
+        raise ValueError("empty formatting oracle")
     values = test_pairs()
     stdin, oracle = probe_vectors(values)
     hash_input, hash_oracle = hash_vectors()
@@ -577,7 +1141,8 @@ def verify(work, candidate, aliases):
              "math.gcd(value, other), math.lcm(value, other))", "", ""]
     for a, b in examples:
         lines.append(f"show({literal(a)}, {literal(b)})")
-    lines.extend(["check_hash()", "check_text()", "check_transforms()", "check_containers()", "check_math()"])
+    lines.extend(["check_hash()", "check_text()", "check_transforms()", "check_containers()",
+                  "check_reductions()", "check_formatting()", "check_math()"])
     caller.write_text("\n".join(lines) + "\n")
     reference_power_calls = set()
     native_outputs = {}
@@ -598,7 +1163,7 @@ def verify(work, candidate, aliases):
                 if got != want:
                     raise ValueError(f"{label} text row {i}: {got!r} != {want!r}")
             raise ValueError(f"{label}: text output format mismatch")
-        actual = run(exe, data=stdin)
+        actual = run(exe, data=stdin, env_extra={"PYADAMAS_AVX2": "0"})
         if actual != oracle:
             for i, (got, want) in enumerate(zip(actual.splitlines(), oracle.splitlines(), strict=True)):
                 if got != want:
@@ -621,12 +1186,23 @@ def verify(work, candidate, aliases):
             run(COMPILER, "build", opt, "-o", cont_exe, containers, runtime=runtime)
             if run(cont_exe) != container_oracle:
                 raise ValueError(f"{label} {opt}: container oracle mismatch")
+            red_exe = work / (label + opt + "-reductions")
+            run(COMPILER, "build", opt, "-o", red_exe, reductions, runtime=runtime)
+            for env_extra in (None, {"PYADAMAS_AVX2": "0"}):
+                if run(red_exe, env_extra=env_extra) != reduction_oracle:
+                    raise ValueError(f"{label} {opt}: reduction oracle mismatch")
+            fmt_exe = work / (label + opt + "-formatting")
+            run(COMPILER, "build", opt, "-o", fmt_exe, formatting, runtime=runtime)
+            if run(fmt_exe) != formatting_oracle:
+                raise ValueError(f"{label} {opt}: formatting oracle mismatch")
             program = work / (label + opt)
             run(COMPILER, "build", opt, "-o", program, caller, runtime=runtime)
-            verify_calls(program, aliases, runtime == candidate)
+            verify_calls(program, aliases, runtime == candidate, opt=opt)
             output = run(program)
             if runtime == REFERENCE:
                 native_outputs[opt] = output
+            elif run(program, env_extra={"PYADAMAS_AVX2": "0"}) != output:
+                raise ValueError(f"{label} {opt}: scalar reduction differential failed")
             if (not output.startswith(expected(examples)) or output != native_outputs[opt]
                     or output.count("factorial() not defined for negative values\n") != 2
                     or output.count("isqrt() argument must be nonnegative\n") != 2
@@ -640,6 +1216,10 @@ def verify(work, candidate, aliases):
             "replace_search_cases_per_build": len(replace_oracle.splitlines()),
             "sequence_cases_per_build": len(sequence_oracle.splitlines()),
             "container_cases_per_build": len(container_oracle.splitlines()),
+            "reduction_cases_per_build": len(reduction_oracle.splitlines()),
+            "reduction_envs": ["default", "scalar"],
+            "formatting_cases_per_build": len(formatting_oracle.splitlines()),
+            "runtime_packages": sorted(P2_PACKAGES),
             "native_text_inputs_per_build": 24,
             "guarded_hash_cases_per_runtime": hash_input.count("\n"),
             "text_cases_per_runtime": text_input.count("\n"),
@@ -660,7 +1240,13 @@ def main():
               "math_source": MATH_SOURCE, "exception_bridge": BRIDGE,
               "byte_source": HASH_SOURCE, "hash_bridge": HASH_BRIDGE,
               "text_source": TEXT_SOURCE, "text_bridge": TEXT_BRIDGE,
-              "container_source": CONTAINER_SOURCE, "container_bridge": CONTAINER_BRIDGE}
+              "container_source": CONTAINER_SOURCE, "container_bridge": CONTAINER_BRIDGE,
+              "reduction_source": REDUCE_SOURCE, "reduction_bridge": REDUCE_BRIDGE,
+              "formatting_source": FORMAT_SOURCE, "formatting_bridge": FORMAT_BRIDGE}
+    for pkg_name, pkg in P2_PACKAGES.items():
+        inputs[f"{pkg_name}_source"] = pkg["source"]
+        inputs[f"{pkg_name}_bridge"] = pkg["bridge"]
+        inputs[f"{pkg_name}_oracle"] = pkg["oracle"]
     hashes = {name: sha(path) for name, path in inputs.items()}
     check_contract()
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:

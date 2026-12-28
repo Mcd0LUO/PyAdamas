@@ -132,3 +132,55 @@ def check_containers() -> None:
     r = range(start, stop, step)
     print(4 in r, 5 in r, sum(r), sum(r, 3), any(r), all(r))
     print(any(range(start, 3)), all(range(1, stop)))
+
+
+def check_reductions() -> None:
+    ints = [5, -3, 12, 0, 7, 7, -1, 4, 9, 2]
+    print(sum(ints), sum(ints, 100), min(ints), max(ints))
+    ints.reverse()
+    print(ints)
+    floats = [1e16, 1.0, -1e16, 1.0, 0.5, 0.5, -0.25, 0.25, 2.0, -2.0]
+    print(sum(floats, 0.0), sum(floats, 1.5))
+    r = range(1, 100, 2)
+    print(sum(r), sum(r, 0.5), sum(range(0, 0), 0.0), sum(range(5, 0, -2), 1.0))
+
+
+def text_int(x: int) -> str:
+    return str(x)
+
+
+def text_u64(x: u64) -> str:
+    return str(x)
+
+
+def base_texts(x: int) -> None:
+    print(hex(x), oct(x), bin(x))
+
+
+def base_u64(x: u64) -> None:
+    print(hex(x), oct(x), bin(x))
+
+
+def rounded(x: int, n: int) -> int:
+    return round(x, n)
+
+
+def build_text(n: int) -> str:
+    out = ""
+    i = 0
+    while i < n:
+        out = out + str(i) + ","
+        i += 1
+    return out
+
+
+def check_formatting() -> None:
+    print(text_int(0), text_int(999), text_int(1000), text_int(-1234567890123456789))
+    print(text_int(-9223372036854775807 - 1), text_int(9223372036854775807))
+    base_texts(255)
+    base_texts(-255)
+    u: u64 = 18446744073709551615
+    print(u, text_u64(u), text_u64(999), text_u64(1000))
+    base_u64(u)
+    print(rounded(15, -1), rounded(25, -1), rounded(-15, -1), rounded(150, -2))
+    print(build_text(12))

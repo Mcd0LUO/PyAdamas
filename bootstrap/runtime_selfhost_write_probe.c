@@ -26,6 +26,36 @@ extern int64_t kernel_rt_range_contains(int64_t, int64_t, int64_t, int64_t, int6
 extern int64_t kernel_rt_range_sum(int64_t, int64_t, int64_t, int64_t);
 extern int64_t kernel_rt_range_any(int64_t, int64_t, int64_t);
 extern int64_t kernel_rt_range_all(int64_t, int64_t, int64_t);
+typedef const double* Floats;
+extern int64_t kernel_rt_sum_i64(Words, int64_t, int64_t);
+extern double kernel_rt_sum_f64(Floats, int64_t, double);
+extern int64_t kernel_rt_min_i64(Words, int64_t);
+extern int64_t kernel_rt_max_i64(Words, int64_t);
+extern int64_t kernel_rt_reverse_inplace(int64_t*, int64_t);
+extern double kernel_rt_range_sum_f64(int64_t, int64_t, int64_t, double);
+extern int64_t kernel_rt_u64_dec(uint64_t, int64_t, uint8_t*, int64_t);
+extern int64_t kernel_rt_u64_base(uint64_t, int64_t, uint8_t*, int64_t);
+extern uint64_t kernel_rt_round_mag(uint64_t, int64_t);
+
+static uint64_t fbits(double x) {
+    uint64_t word;
+    memcpy(&word, &x, sizeof word);
+    return word;
+}
+
+static double ref_sum_f64(const double* d, int64_t n, double start) {
+    double f = start, c = 0.0;
+    for (int64_t i = 0; i < n; ++i) {
+        double x = d[i];
+        double t = f + x;
+        double af = f < 0.0 ? -f : f;
+        double ax = x < 0.0 ? -x : x;
+        if (af >= ax) c += (f - t) + x;
+        else c += (x - t) + f;
+        f = t;
+    }
+    return c != 0.0 && c <= 1.7976931348623157e308 && c >= -1.7976931348623157e308 ? f + c : f;
+}
 
 int main(void) {
     long page = sysconf(_SC_PAGESIZE);
@@ -174,6 +204,97 @@ int main(void) {
     if (!kernel_rt_range_contains(1, 10, 2, 5, 5) || kernel_rt_range_contains(1, 10, 2, 5, 4) ||
         kernel_rt_range_sum(1, 2, 5, 3) != 28 || !kernel_rt_range_any(1, 2, 5) ||
         !kernel_rt_range_all(1, 2, 5) || kernel_rt_range_all(0, 2, 3)) return 46;
+    /* Guarded reductions read only their span; in-place reversal writes only its words. */
+    for (int64_t n = 0; n <= 32; ++n) {
+        Words src = (Words)(input + page) - n;
+        uint64_t want_sum = 7;
+        for (int64_t i = 0; i < n; ++i) want_sum += (uint64_t)src[i];
+        if (kernel_rt_sum_i64(src, n, 7) != (int64_t)want_sum) return 47;
+        if (n > 0) {
+            int64_t want_min = src[0], want_max = src[0];
+            for (int64_t i = 1; i < n; ++i) {
+                if (src[i] < want_min) want_min = src[i];
+                if (src[i] > want_max) want_max = src[i];
+            }
+            if (kernel_rt_min_i64(src, n) != want_min) return 48;
+            if (kernel_rt_max_i64(src, n) != want_max) return 49;
+        }
+        double* fsrc = (double*)(output + page) - n;
+        for (int64_t i = 0; i < n; ++i)
+            fsrc[i] = i % 4 == 0 ? 1e16 : i % 4 == 1 ? 1.0 : i % 4 == 2 ? -1e16 : -1.0;
+        double want_f = ref_sum_f64(fsrc, n, 0.5);
+        if (fbits(kernel_rt_sum_f64(fsrc, n, 0.5)) != fbits(want_f)) return 50;
+        for (int edge = 0; edge < 2; ++edge) {
+            int64_t* dst = edge ? (int64_t*)(output + page) - n : (int64_t*)output;
+            memset(output, 0xa5, page);
+            for (int64_t i = 0; i < n; ++i) dst[i] = i * 3 - 7;
+            if (kernel_rt_reverse_inplace(dst, n) != n) return 51;
+            for (int64_t i = 0; i < n; ++i)
+                if (dst[i] != (n - 1 - i) * 3 - 7) return 52;
+            for (long i = 0; i < page; ++i)
+                if ((output + i < (uint8_t*)dst || output + i >= (uint8_t*)(dst + n)) &&
+                    output[i] != 0xa5) return 53;
+            ++cases;
+        }
+    }
+    if (kernel_rt_min_i64((Words)(input + page), 0) != 0 ||
+        kernel_rt_max_i64((Words)(input + page), 0) != 0) return 54;
+    if (fbits(kernel_rt_range_sum_f64(1, 2, 5, 0.5)) != fbits(25.5) ||
+        fbits(kernel_rt_range_sum_f64(0, -3, 4, 2.25)) != fbits(-15.75) ||
+        fbits(kernel_rt_range_sum_f64(0, 1, 0, 5.25)) != fbits(5.25)) return 55;
+    /* Guarded formatting writes exact bytes and rejects short capacities. */
+    static const struct { uint64_t value; int64_t neg; const char* want; } dec_cases[] = {
+        {0, 0, "0"},
+        {UINT64_MAX, 0, "18446744073709551615"},
+        {9223372036854775808ULL, 1, "-9223372036854775808"},
+        {1234567890123456789ULL, 0, "1234567890123456789"},
+    };
+    for (size_t c = 0; c < sizeof dec_cases / sizeof dec_cases[0]; ++c) {
+        int64_t n = (int64_t)strlen(dec_cases[c].want);
+        if (kernel_rt_u64_dec(dec_cases[c].value, dec_cases[c].neg, NULL, -1) != n) return 56;
+        for (int edge = 0; edge < 2; ++edge) {
+            uint8_t* dst = edge ? output + page - n : output;
+            memset(output, 0xa5, page);
+            if (kernel_rt_u64_dec(dec_cases[c].value, dec_cases[c].neg, dst, n) != n) return 57;
+            if (memcmp(dst, dec_cases[c].want, (size_t)n)) return 58;
+            for (long i = 0; i < page; ++i)
+                if ((output + i < dst || output + i >= dst + n) && output[i] != 0xa5) return 59;
+            if (n > 0) {
+                memset(output, 0xa5, page);
+                if (kernel_rt_u64_dec(dec_cases[c].value, dec_cases[c].neg, dst, n - 1) != -1) return 60;
+                for (long i = 0; i < page; ++i) if (output[i] != 0xa5) return 61;
+            }
+            ++cases;
+        }
+    }
+    static const struct { uint64_t value; int64_t base; const char* want; } base_cases[] = {
+        {0, 2, "0"},
+        {255, 16, "ff"},
+        {8, 8, "10"},
+        {5, 2, "101"},
+        {UINT64_MAX, 16, "ffffffffffffffff"},
+    };
+    for (size_t c = 0; c < sizeof base_cases / sizeof base_cases[0]; ++c) {
+        int64_t n = (int64_t)strlen(base_cases[c].want);
+        if (kernel_rt_u64_base(base_cases[c].value, base_cases[c].base, NULL, -1) != n) return 62;
+        for (int edge = 0; edge < 2; ++edge) {
+            uint8_t* dst = edge ? output + page - n : output;
+            memset(output, 0xa5, page);
+            if (kernel_rt_u64_base(base_cases[c].value, base_cases[c].base, dst, n) != n) return 63;
+            if (memcmp(dst, base_cases[c].want, (size_t)n)) return 64;
+            for (long i = 0; i < page; ++i)
+                if ((output + i < dst || output + i >= dst + n) && output[i] != 0xa5) return 65;
+            if (n > 0) {
+                memset(output, 0xa5, page);
+                if (kernel_rt_u64_base(base_cases[c].value, base_cases[c].base, dst, n - 1) != -1) return 66;
+                for (long i = 0; i < page; ++i) if (output[i] != 0xa5) return 67;
+            }
+            ++cases;
+        }
+    }
+    if (kernel_rt_round_mag(15, 1) != 20 || kernel_rt_round_mag(25, 1) != 20 ||
+        kernel_rt_round_mag(149, 2) != 100 || kernel_rt_round_mag(150, 2) != 200 ||
+        kernel_rt_round_mag(9223372036854775808ULL, 19) != 10000000000000000000ULL) return 68;
     if (munmap(mem, 5 * page)) return 15;
     printf("%lu\n", cases);
     return 0;

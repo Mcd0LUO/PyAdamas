@@ -246,7 +246,12 @@ int64_t pa_bytes_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t start, 
 }
 MARK(pa_bytes_method, rt_match);
 
+extern int64_t pilot_str_method_extra(PyAdamasStr*, int64_t, int64_t, int64_t, int64_t);
+
 int64_t pa_str_method(PyAdamasStr* s, int64_t op, int64_t arg, int64_t start, int64_t end) {
+    if (op == 17 || (op >= 18 && op <= 20) || (op >= 29 && op <= 31) ||
+        op == 37 || op == 39 || op == 41 || (op >= 42 && op <= 43))
+        return pilot_str_method_extra(s, op, arg, start, end);
     if (op >= 8 && op <= 10) {
         int64_t parts = parts_method(s, op, arg, start, 0);
         if (parts) return parts;

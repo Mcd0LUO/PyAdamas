@@ -238,5 +238,87 @@ int main(int argc, char** argv) {
         pa_range_sum_i64(rng, 5) != 2505 || !pa_range_any(rng) || !pa_range_all(rng)) return 34;
     pa_gc_unpin(rng);
     pa_rc_dec(rng);
+    /* Reductions: small inputs keep C loops; the large list and range cross the kernel threshold. */
+    PyAdamasList* red = pa_list_new(16, 0);
+    if (!red) return 44;
+    pa_gc_pin(red);
+    static const int64_t red_values[16] = {
+        7, -3, 12, 0, 5, 5, -9, 8, 1, 100, -50, 4, 4, 2, 0, -1
+    };
+    for (int i = 0; i < 16; ++i) pa_list_append(red, red_values[i], 0);
+    if (pa_list_sum_i64(red, 10) != 95) return 35;
+    if (pa_list_min_i64(red) != -50) return 36;
+    if (pa_list_max_i64(red) != 100) return 37;
+    pa_list_reverse(red);
+    if (red->len != 16 || red->data[0] != -1 || red->data[1] != 0 || red->data[15] != 7) return 38;
+    pa_gc_unpin(red);
+    pa_rc_dec(red);
+    /* Neumaier compensation recovers both units lost in the 1e16 cancellation. */
+    PyAdamasList* floats = pa_list_new(12, 0);
+    if (!floats) return 44;
+    pa_gc_pin(floats);
+    static const double float_values[10] = {
+        1e16, 1.0, -1e16, 1.0, 0.5, 0.5, -0.25, 0.25, 2.0, -2.0
+    };
+    for (int i = 0; i < 10; ++i) pa_list_append(floats, (int64_t)bits(float_values[i]), 0);
+    if (bits(pa_list_sum_f64(floats, 0.0)) != bits(3.0)) return 39;
+    pa_gc_unpin(floats);
+    pa_rc_dec(floats);
+    /* Empty lists keep the native fast paths and return the accumulator. */
+    PyAdamasList* empty = pa_list_new(0, 0);
+    if (!empty) return 44;
+    pa_gc_pin(empty);
+    if (pa_list_sum_i64(empty, 42) != 42) return 40;
+    if (bits(pa_list_sum_f64(empty, 1.25)) != bits(1.25)) return 41;
+    pa_gc_unpin(empty);
+    pa_rc_dec(empty);
+    /* Range float sums preserve left-to-right addition with the cached length. */
+    rng = pa_range_new(1, 100, 2);
+    if (!rng) return 26;
+    pa_gc_pin(rng);
+    if (bits(pa_range_sum_f64(rng, 0.5)) != bits(2500.5)) return 42;
+    pa_gc_unpin(rng);
+    pa_rc_dec(rng);
+    rng = pa_range_new(0, 0, 1);
+    if (!rng) return 26;
+    pa_gc_pin(rng);
+    if (bits(pa_range_sum_f64(rng, 5.25)) != bits(5.25)) return 43;
+    pa_gc_unpin(rng);
+    pa_rc_dec(rng);
+    /* Decimal/base formatting and integer rounding preserve the public ABI. */
+    char numbuf[32];
+    if (pa_i64_to_buf(numbuf, INT64_MIN) != 20 ||
+        memcmp(numbuf, "-9223372036854775808", 20)) return 45;
+    if (pa_u64_to_buf(numbuf, UINT64_MAX) != 20 ||
+        memcmp(numbuf, "18446744073709551615", 20)) return 46;
+    if (pa_round_i64(15, -1) != 20 || pa_round_i64(25, -1) != 20 ||
+        pa_round_i64(-15, -1) != -20 || pa_round_i64(150, -2) != 200 ||
+        pa_round_i64(INT64_MAX, -2) != 9223372036854775800LL ||
+        pa_round_i64(INT64_MIN, -20) != 0 ||
+        pa_round_i64(INT64_MIN, -19) != 8446744073709551616LL) return 47;
+    PyAdamasStr* text = pa_str_from_i64(-1234567890123456789LL);
+    if (text->len != 20 || text->pub != 20 ||
+        memcmp(text->data, "-1234567890123456789", 20)) return 48;
+    pa_rc_dec(text);
+    text = pa_str_from_u64(UINT64_MAX);
+    if (text->len != 20 || text->pub != 20 ||
+        memcmp(text->data, "18446744073709551615", 20)) return 49;
+    pa_rc_dec(text);
+    text = pa_int_to_base(-255, 16);
+    if (text->len != 5 || memcmp(text->data, "-0xff", 5)) return 50;
+    pa_rc_dec(text);
+    text = pa_int_to_base(INT64_MIN, 2);
+    if (text->len != 67 ||
+        memcmp(text->data, "-0b1000000000000000000000000000000000000000000000000000000000000000", 67))
+        return 51;
+    pa_rc_dec(text);
+    text = pa_uint_to_base(UINT64_MAX, 16);
+    if (text->len != 18 || memcmp(text->data, "0xffffffffffffffff", 18)) return 52;
+    pa_rc_dec(text);
+    PyAdamasStr* prefix = str_new_ascii("v=", 2);
+    text = pa_str_concat_i64(prefix, -12345);
+    if (text->len != 8 || text->pub != 8 || memcmp(text->data, "v=-12345", 8)) return 53;
+    pa_rc_dec(text);
+    pa_rc_dec(prefix);
     return ferror(stdin) || !feof(stdin);
 }

@@ -142,6 +142,88 @@ writes only fresh list buffers and publishes their length after checking the
 kernel count. Containers below eight elements and ranges shorter than eight
 keep the tight C loops, so call setup does not dominate small inputs.
 
+### R4 list and range reductions
+
+The [reduction kernels](../runtime/selfhost/reductions.py) cover integer list
+sums, IEEE binary64 list sums with Neumaier compensation, integer min/max,
+in-place list reversal and float range sums. The
+[adapter](runtime_selfhost_reductions.c) validates storage and keeps ownership,
+allocation and exception paths in C. Lists below eight elements and ranges
+shorter than eight keep the tight C loops. The native AVX2 paths for integer
+sum, min and max stay in C; when AVX2 is unavailable or disabled, their scalar
+fallbacks enter the kernels. The [reduction fixture](runtime_selfhost_reductions.py)
+compares public results with CPython at both optimization levels and with AVX2
+enabled and disabled.
+
+The private `g` argument is a borrowed read-only `ptr[float]` span. The private
+`m` argument is a borrowed read-write `ptr[int]` span; the checker permits only
+indexed word loads and stores, so the kernel cannot escape or slice it. The
+integer min/max runtime calls are emitted only at `-O2`, so generated-code
+direct-call checks require them at `-O2` while the C probe requires them for
+both runtimes.
+
+### R5 formatting and rounding
+
+The [formatting kernels](../runtime/selfhost/formatting.py) implement unsigned
+decimal digits, lowercase base conversion and half-even integer rounding with
+`u64` arithmetic. The [adapter](runtime_selfhost_formatting.c) keeps string
+allocation, interning, small-int caching, nanbox untagging and base prefix
+writing in C. Decimal kernels measure with capacity `-1` before filling a fresh
+string payload; the [formatting fixture](runtime_selfhost_formatting.py)
+compares decimal text, base conversions, `round` and fused decimal
+concatenation with CPython at both optimization levels.
+
+`pa_i64_to_buf` and `pa_u64_to_buf` are internal buffer helpers reached through
+C callers such as `print` and the small-int cache, so the generated-code
+direct-call check skips them while the C probe calls them directly. O2 decimal
+concatenation fusion emits `pa_str_concat_i64` only at `-O2`, matching the
+same tier rule as integer min/max. The writer probe checks output guard pages,
+short capacities and exact byte counts for both formatting kernels.
+
+### P2 service kernels
+
+The P2 packages extend the pilot across service modules while keeping C
+ownership, allocation, error messages and platform calls:
+
+- `stdlib_bytes`: repeat, base64, hex decoding and integer/byte conversion.
+- `path_str`: pure POSIX path scans for `os.path` and `Path` getters; Windows
+  and filesystem operations keep their original C paths.
+- `fmt_repr`: string repr escaping, format-spec parsing and integer/bool
+  padding writers.
+- `datetime`: calendar validation, date/timedelta arithmetic and comparisons.
+- `random`: MT19937 seeding/transition, getrandbits, randbelow, uniform and
+  shuffle for `Random` instances; global `random.*` helpers and auto time
+  seeding keep the C path.
+- `buffer_complex`: 8-byte buffer accessors and scalar complex arithmetic.
+- `json_escape`: standalone JSON string escaping helper; it has no public
+  runtime replacement and is localized in the candidate object.
+- `math_isclose`: scalar `math.isclose` predicate and tolerance validation.
+
+The checker maps `x` to read-write `ptr[u32]` and `r` to read-write
+`ptr[float]`, in addition to the existing read-only `g` float pointer. Kernels that mask `u32`
+or `u64` values before shifts keep the C word semantics. Each package ships a
+standalone verification script `bootstrap/test_runtime_selfhost_<pkg>.py`;
+`bootstrap/runtime_selfhost.py` links all packages into the same candidate and
+checks exports, imports, symbol binding and bridge-to-kernel calls. Bridge
+`original_*` fallbacks are allowed to be unused, and random/math_isclose public
+signatures are registered through the package `UNCATALOGED` tables because they
+are native dispatch entries outside the logical call catalog.
+
+### P1 core-data packages
+
+The P1-1 packages extend the pilot into the core data path:
+
+- `list_slice`: list copy, repeat, slice, extend, insert, delete and in-place
+  repeat; ownership, kind-2 bitmaps and float conversions remain in C.
+- `str_extra`: remaining string methods (`zfill`, justification, affix removal,
+  tuple affix tests, `expandtabs`, `splitlines`, `rsplit`). Its wrapper is
+  chained from the existing `pa_str_method` bridge through the private
+  `pilot_str_method_extra` helper so both method batches share one public
+  dispatch entry.
+- `str_parse`: `int()` and Clinger fast-path `float()` parsing; invalid syntax
+  and non-Clinger paths fall back to the original C functions for exact error
+  messages and `strtod` behavior.
+
 ## Building
 
 ### Linux x86-64
