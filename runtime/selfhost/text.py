@@ -126,27 +126,93 @@ def rt_encode(cp: int) -> int:
     return (4 << 32) | lead | (second << 8) | (middle << 16) | (last << 24)
 
 
-# Small results stay in a word; C retains allocation, sealing and ownership.
-def rt_concat(a: ptr[u8], n: int, b: ptr[u8], m: int) -> int:
-    packed = 0
+# out is a fresh, disjoint payload. C owns the trailing NUL and publication.
+def rt_concat(a: ptr[u8], n: int, b: ptr[u8], m: int, out: ptr[u8], capacity: int) -> int:
+    if n < 0 or m < 0 or capacity < n or capacity - n < m:
+        return -1
     i = 0
     while i < n:
-        byte: int = a[i]
-        packed |= byte << (8 * i)
+        out[i] = a[i]
         i += 1
     j = 0
     while j < m:
-        second_byte: int = b[j]
-        packed |= second_byte << (8 * (n + j))
+        out[n + j] = b[j]
         j += 1
-    return packed
+    return n + m
 
 
-def rt_slice(data: ptr[u8], start: int, step: int, count: int) -> int:
-    packed = 0
+# start is a byte offset; step and count are in code points. A capacity of
+# -1 measures without writing. Both passes walk exactly the selected range.
+def rt_slice(data: ptr[u8], size: int, start: int, step: int, count: int, out: ptr[u8], capacity: int) -> int:
+    if count < 0 or count > size or step == 0 or capacity < -1:
+        return -1
+    pos = start
+    written = 0
+    remaining = count
+    while remaining > 0:
+        if pos < 0 or pos >= size:
+            return -1
+        end = pos + 1
+        while end < size and (data[end] & 192) == 128:
+            end += 1
+        width = end - pos
+        if width > 4:
+            return -1
+        if capacity >= 0:
+            if width > capacity - written:
+                return -1
+            i = 0
+            while i < width:
+                out[written + i] = data[pos + i]
+                i += 1
+        written += width
+        remaining -= 1
+        if remaining == 0:
+            break
+        if step > 0:
+            pos = end
+            skip = step - 1
+            while skip > 0 and pos < size:
+                pos += 1
+                while pos < size and (data[pos] & 192) == 128:
+                    pos += 1
+                skip -= 1
+        else:
+            back = step
+            while back < 0:
+                if pos == 0:
+                    return -1
+                pos -= 1
+                while pos > 0 and (data[pos] & 192) == 128:
+                    pos -= 1
+                back += 1
+    return written
+
+
+def rt_bytes_slice(data: ptr[u8], size: int, start: int, step: int, out: ptr[u8], count: int) -> int:
+    if count < 0 or count > size or step == 0:
+        return -1
     i = 0
+    at = start
     while i < count:
-        byte: int = data[start + step * i]
-        packed |= byte << (8 * i)
+        if at < 0 or at >= size:
+            return -1
+        out[i] = data[at]
         i += 1
-    return packed
+        if i < count:
+            at += step
+    return count
+
+
+def rt_hex(data: ptr[u8], size: int, out: ptr[u8], capacity: int) -> int:
+    if size < 0 or capacity < size or capacity - size < size:
+        return -1
+    i = 0
+    while i < size:
+        byte: int = data[i]
+        high = byte >> 4
+        low = byte & 15
+        out[i * 2] = high + (48 if high < 10 else 87)
+        out[i * 2 + 1] = low + (48 if low < 10 else 87)
+        i += 1
+    return size * 2

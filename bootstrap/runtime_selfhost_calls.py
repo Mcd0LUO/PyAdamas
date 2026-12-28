@@ -50,6 +50,10 @@ def text_pair(a: str, b: str) -> None:
 
 
 def byte_pair(data: bytes, sub: bytes) -> None:
+    print(data[::-1].hex(), data[1::2].hex(), data[1:3].hex())
+    joined = data
+    joined += sub
+    print(joined.hex())
     print(data.find(sub), data.rfind(sub), data.count(sub), data.startswith(sub), data.endswith(sub))
     print(data.find(sub, -4, -1), data.count(sub, 2, 6), data.isascii())
 
@@ -67,10 +71,13 @@ def check_text() -> None:
     text_pair("中文🙂", "🙂")
     text_pair("a\x00b", "a")
     text_pair("longer than eight", "eight")
+    text_pair("界a🙂中ß\x00β9Z你好", "🙂")
+    text_pair("abcdefghijklmno" + "pqrstuvwxyz", "!")
     byte_pair(b"", b"")
     byte_pair(b"aaaaaa", b"aa")
     byte_pair(b"a\x00b\xffa\x00", b"a\x00")
     byte_pair(b"ab", b"abc")
+    byte_pair(b"\x00\xff\x80bytes0123456789\x00", b"\xfe")
     codepoint(0)
     codepoint(127)
     codepoint(128)

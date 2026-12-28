@@ -56,11 +56,14 @@ TEXT_ABI = {
     "rt_classify": ("pa_str_method", "ipiiii", "pii"),
     "rt_decode": ("pa_ord", "ip", "pi"),
     "rt_encode": ("str_cp_encode", "iip", "i"),
-    "rt_concat": ("pa_str_concat", "ppp", "pipi"),
-    "rt_slice": ("pa_str_slice", "ppiii", "piii"),
+    # w: a single write-only byte pointer followed by its capacity.
+    "rt_concat": ("pa_str_concat", "ppp", "pipiwi"),
+    "rt_slice": ("pa_str_slice", "ppiii", "piiiiwi"),
+    "rt_bytes_slice": ("pa_bytes_slice", "ppiii", "piiiwi"),
+    "rt_hex": ("pa_bytes_hex", "pp", "piwi"),
 }
 TEXT_KERNELS = {k: entry[0] for k, entry in TEXT_ABI.items()}
-FALLBACKS = ("pa_bytes_method", "pa_str_method", "pa_str_concat", "pa_str_slice")
+FALLBACKS = ("pa_bytes_method", "pa_str_method", "pa_str_concat", "pa_str_slice", "pa_bytes_slice")
 POINTER_KERNELS = {"rt_fnv"} | {k for k, (_, _, args) in TEXT_ABI.items() if "p" in args}
 SOURCES = {SOURCE: KERNELS, MATH_SOURCE: MATH_KERNELS, HASH_SOURCE: HASH_KERNELS,
            TEXT_SOURCE: TEXT_KERNELS}
@@ -110,6 +113,9 @@ def check_contract():
             if (name not in TEXT_ABI and sig not in ("ii", "iii", "ff", "if")) or public in rows:
                 raise ValueError(f"duplicate or unexpected ABI for {public}: {sig}")
             rows[public] = (sig[0], sig[1:])
+    if runtime_entry("pa_bytes_concat").signature != "ppp":
+        raise ValueError("unexpected bytes concat ABI")
+    rows["pa_bytes_concat"] = ("p", "pp")
     # The catalog checker covers pa_*; the C probe checks str_cp_encode exactly.
     signatures.check_signatures(ROOT, {k: v for k, v in rows.items() if k.startswith("pa_")})
     for source, kernels in SOURCES.items():
@@ -117,21 +123,34 @@ def check_contract():
 
 
 def check_borrowed_bytes(f, params):
-    data = {a.arg for a, t in zip(f.args.args, params) if t == "p"}
-    for parent in ast.walk(f):
-        if isinstance(parent, ast.Subscript) and not isinstance(parent.ctx, ast.Load):
-            raise ValueError("borrowed bytes are read-only")
-        for child in ast.iter_child_nodes(parent):
-            if isinstance(child, ast.Name) and child.id in data:
-                if not isinstance(parent, ast.Subscript) or parent.value is not child:
+    if "w" in params and (params.count("w") != 1 or not params.endswith("wi")):
+        raise ValueError("expected one output pointer followed by capacity")
+    stores = {node.targets[0] for node in ast.walk(f)
+              if isinstance(node, ast.Assign) and len(node.targets) == 1}
+    pointers = {a.arg: t for a, t in zip(f.args.args, params) if t in "pw"}
+    writes = 0
+    for node in ast.walk(f):
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
+            mode = pointers.get(node.value.id)
+            if mode == "w":
+                if node not in stores or isinstance(node.slice, ast.Slice):
+                    raise ValueError("output bytes are write-only")
+                writes += 1
+            elif not isinstance(node.ctx, ast.Load):
+                raise ValueError("borrowed bytes are read-only")
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Name) and child.id in pointers:
+                if not isinstance(node, ast.Subscript) or node.value is not child:
                     raise ValueError("borrowed pointer escaped")
+    if "w" in params and not writes:
+        raise ValueError("missing output store")
 
 
 def check_source(source, rows, kernels=KERNELS):
     functions = ast.parse(source).body
     if [getattr(f, "name", None) for f in functions] != list(kernels):
         raise ValueError("unexpected module definition or initialization")
-    types = {"i": "int", "f": "float", "p": "ptr[u8]"}
+    types = {"i": "int", "f": "float", "p": "ptr[u8]", "w": "ptr[u8]"}
     for f in functions:
         result, params = rows[kernels[f.name]]
         if f.name in TEXT_ABI:
@@ -264,6 +283,8 @@ def build(work):
     for source, kernels in SOURCES.items():
         leaves.extend(compile_leaves(work, source, kernels, exports))
         aliases.update({public: "pilot_" + name for name, public in kernels.items()})
+    one_symbol(exports, "pa_bytes_concat", ("T",))
+    aliases["pa_bytes_concat"] = "pilot_rt_bytes_concat"
     bridge = work / "bridge.o"
     adapters = []
     for source in (BRIDGE, HASH_BRIDGE, TEXT_BRIDGE):
@@ -274,7 +295,7 @@ def build(work):
     run("ld", "-r", "-o", bridge, *adapters)
     imports = {row[0] for row in symbols(bridge, "-u")}
     required = {"pa_raise_c", "dict_hash_value", "panic_c", "slice_bounds", "str_alloc_raw",
-                "str_new_ascii", "str_seal_n"} | {"kernel_" + name for name in WRAPPED}
+                "str_cp_to_byte", "str_seal_n", "pa_rc_temp", "pa_rc_temp_take", "pa_env_str_fused"} | {"kernel_" + name for name in WRAPPED}
     required.update("original_" + p for p in FALLBACKS)
     if imports - {"memcpy", "__stack_chk_fail"} != required:
         raise ValueError(f"unexpected bridge dependencies: {imports}")
@@ -285,6 +306,7 @@ def build(work):
     candidate = work / "rt.o"
     run("ld", "-r", "-o", candidate, base, bridge, *leaves)
     private = [prefix + name for name in sorted(WRAPPED) for prefix in ("kernel_", "pilot_")]
+    private.append("pilot_rt_bytes_concat")
     private.extend("original_" + p for p in FALLBACKS)
     run("objcopy", *(f"--localize-symbol={s}" for s in private), candidate)
     if sorted(r[:2] for r in exports) != sorted(r[:2] for r in symbols(candidate, "-g", "--defined-only")):
@@ -372,7 +394,9 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
     code = run("objdump", "-d", exe)
     callers = {name: set() for name in aliases}
     callers["pa_chr"] = set()
-    kernels = {"kernel_" + name: public for name, public in WRAPPED.items()} if candidate else {}
+    kernels = {("kernel_" + name, public) for name, public in WRAPPED.items()} if candidate else set()
+    if candidate:
+        kernels.add(("kernel_rt_concat", "pa_bytes_concat"))
     origin = ""
     for line in code.splitlines():
         if line.endswith(">:"):
@@ -381,8 +405,8 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
             match = re.search(r"\bcallq?\s+[0-9a-f]+ <(\w+)>", line)
             if match and match[1] in callers:
                 callers[match[1]].add(origin)
-            if match and kernels.get(match[1]) == origin:
-                del kernels[match[1]]
+            if match:
+                kernels.discard((match[1], origin))
     if kernels:
         raise ValueError(f"missing calls from C boundary to kernels: {kernels}")
     for public in aliases:
@@ -436,7 +460,23 @@ def text_vectors():
     return "".join(inputs), "".join(outputs)
 
 
+def verify_writers(work, candidate):
+    # Keep private entry points out of the published symbol table.
+    probe_obj = work / "writers.o"
+    exe = work / "writers"
+    writers = ["kernel_" + k for k, (_, _, args) in TEXT_ABI.items() if "w" in args]
+    run("objcopy", *("--globalize-symbol=" + k for k in writers), candidate, probe_obj)
+    run("cc", "-std=gnu11", "bootstrap/runtime_selfhost_write_probe.c", probe_obj,
+        "-lm", "-pthread", "-ldl", "-o", exe)
+    return int(run(exe))
+
+
 def verify(work, candidate, aliases):
+    writer_cases = verify_writers(work, candidate)
+    slices = ROOT / "bootstrap/runtime_selfhost_slices.py"
+    slice_oracle = run(sys.executable, "-B", slices)
+    if not slice_oracle:
+        raise ValueError("empty slice oracle")
     values = test_pairs()
     stdin, oracle = probe_vectors(values)
     hash_input, hash_oracle = hash_vectors()
@@ -483,6 +523,10 @@ def verify(work, candidate, aliases):
                     raise ValueError(f"{label} ABI row {i}: {got!r} != {want!r}")
             raise ValueError(f"{label}: ABI output format mismatch")
         for opt in ("-O0", "-O2"):
+            slice_exe = work / (label + opt + "-slices")
+            run(COMPILER, "build", opt, "-o", slice_exe, slices, runtime=runtime)
+            if run(slice_exe) != slice_oracle:
+                raise ValueError(f"{label} {opt}: slice oracle mismatch")
             program = work / (label + opt)
             run(COMPILER, "build", opt, "-o", program, caller, runtime=runtime)
             verify_calls(program, aliases, runtime == candidate)
@@ -495,8 +539,10 @@ def verify(work, candidate, aliases):
                     or output.count("ord() expected a character, but string length differs\n") != 1
                     or not output.endswith("362880 3\n")):
                 raise ValueError(f"{label} {opt}: native differential failed")
-    return {"abi_inputs_per_runtime": len(values), "native_inputs_per_build": len(examples) + 12 + 21,
-            "native_text_inputs_per_build": 21,
+    return {"abi_inputs_per_runtime": len(values), "native_inputs_per_build": len(examples) + 12 + 24,
+            "guarded_writer_cases": writer_cases,
+            "slice_oracle_cases_per_build": len(slice_oracle.splitlines()),
+            "native_text_inputs_per_build": 24,
             "guarded_hash_cases_per_runtime": hash_input.count("\n"),
             "text_cases_per_runtime": text_input.count("\n"),
             "unicode_roundtrips_per_runtime": 0x110000 - 0x800,

@@ -1,4 +1,4 @@
-/* R2: borrow input bytes only. The C boundary owns all stores and allocations. */
+/* R2: C owns allocation and publication. Only fresh outputs are writable. */
 #include "rt_internal.h"
 #include <string.h>
 
@@ -12,13 +12,16 @@ extern int64_t kernel_rt_match(Bytes, int64_t, Bytes, int64_t, int64_t);
 extern int64_t kernel_rt_classify(Bytes, int64_t, int64_t);
 extern int64_t kernel_rt_decode(Bytes, int64_t);
 extern int64_t kernel_rt_encode(int64_t);
-extern int64_t kernel_rt_concat(Bytes, int64_t, Bytes, int64_t);
-extern int64_t kernel_rt_slice(Bytes, int64_t, int64_t, int64_t);
+extern int64_t kernel_rt_concat(Bytes, int64_t, Bytes, int64_t, uint8_t*, int64_t);
+extern int64_t kernel_rt_slice(Bytes, int64_t, int64_t, int64_t, int64_t, uint8_t*, int64_t);
+extern int64_t kernel_rt_bytes_slice(Bytes, int64_t, int64_t, int64_t, uint8_t*, int64_t);
+extern int64_t kernel_rt_hex(Bytes, int64_t, uint8_t*, int64_t);
 
 /* Private aliases in the copied reference object, never the public wrappers. */
 extern __typeof__(pa_str_method) original_pa_str_method;
 extern __typeof__(pa_bytes_method) original_pa_bytes_method;
 extern __typeof__(pa_str_slice) original_pa_str_slice;
+extern __typeof__(pa_bytes_slice) original_pa_bytes_slice;
 extern __typeof__(pa_str_concat) original_pa_str_concat;
 
 int64_t pa_str_eq(PyAdamasStr* a, PyAdamasStr* b) {
@@ -93,30 +96,83 @@ int str_cp_encode(uint32_t cp, char* out) {
 }
 MARK(str_cp_encode, rt_encode);
 
-/* Packed results use the little-endian SysV target. */
-PyAdamasStr* pa_str_concat(PyAdamasStr* a, PyAdamasStr* b) {
-    if (a->len >= 8 || b->len >= 8 - a->len) return original_pa_str_concat(a, b);
+/* The temporary owns the new result during any stack/null guard unwind. */
+static PyAdamasStr* output(int64_t len) {
+    PyAdamasStr* s = str_alloc_raw(len);
+    pa_rc_temp(s);
+    return s;
+}
+
+static PyAdamasStr* publish(PyAdamasStr* s, int64_t wrote, int64_t count) {
+    if (wrote != s->len || s->data[s->len] != 0) panic_c("invalid text kernel output");
+    str_seal_n(s, count);
+    pa_rc_temp_take(s);
+    return s;
+}
+
+static inline __attribute__((always_inline)) PyAdamasStr* concatenate(
+        PyAdamasStr* a, PyAdamasStr* b, int bytes) {
+    if (a->len < 0 || b->len < 0 || b->len > INT64_MAX - a->len) panic_c("string too large");
     int64_t n = a->len + b->len;
-    int64_t word = kernel_rt_concat(DATA(a), a->len, DATA(b), b->len);
-    PyAdamasStr* result = str_alloc_raw(n);
-    memcpy((char*)result->data, &word, (size_t)n);
-    return str_seal_n(result, a->pub + b->pub);
+    if (!bytes && n == 8 && pa_env_str_fused) return original_pa_str_concat(a, b);
+    PyAdamasStr* s = output(n);
+    int64_t wrote = kernel_rt_concat(DATA(a), a->len, DATA(b), b->len, (uint8_t*)s->data, n);
+    return publish(s, wrote, bytes ? n : a->pub + b->pub);
+}
+
+PyAdamasStr* pa_str_concat(PyAdamasStr* a, PyAdamasStr* b) {
+    return concatenate(a, b, 0);
 }
 MARK(pa_str_concat, rt_concat);
 
+PyAdamasStr* pa_bytes_concat(PyAdamasStr* a, PyAdamasStr* b) {
+    return concatenate(a, b, 1);
+}
+MARK(pa_bytes_concat, rt_bytes_concat);
+
+static int64_t slice_count(int64_t lo, int64_t hi, int64_t stride) {
+    /* slice_bounds has already normalized zero and the INT64_MIN sentinel. */
+    int64_t span = stride > 0 ? hi - lo : lo - hi;
+    return span > 0 ? 1 + (span - 1) / (stride > 0 ? stride : -stride) : 0;
+}
+
 PyAdamasStr* pa_str_slice(PyAdamasStr* s, int64_t start, int64_t stop, int64_t step) {
-    /* Preserve full references, suffix views and the single-character cache. */
-    if (s->pub == s->len && step != 1 && step != INT64_MIN && step != 0) {
-        int64_t lo, hi, stride;
-        slice_bounds(s->len, start, stop, step, &lo, &hi, &stride);
-        int64_t span = stride > 0 ? hi - lo : lo - hi;
-        int64_t magnitude = stride > 0 ? stride : -stride;
-        int64_t count = span > 0 ? 1 + (span - 1) / magnitude : 0;
-        if (count >= 2 && count <= 8) {
-            int64_t word = kernel_rt_slice(DATA(s), lo, stride, count);
-            return str_new_ascii((const char*)&word, count);
-        }
+    int64_t lo, hi, stride;
+    slice_bounds(s->pub, start, stop, step, &lo, &hi, &stride);
+    int64_t count = slice_count(lo, hi, stride);
+    /* Retain original empty, interned character, full and suffix-view paths. */
+    if (count <= 1 || (stride == 1 && hi == s->pub))
+        return original_pa_str_slice(s, start, stop, step);
+    if (s->pub == s->len) {
+        PyAdamasStr* result = output(count);
+        int64_t wrote = kernel_rt_bytes_slice(DATA(s), s->len, lo, stride, (uint8_t*)result->data, count);
+        return publish(result, wrote, count);
     }
-    return original_pa_str_slice(s, start, stop, step);
+    int64_t off = str_cp_to_byte(s, lo);
+    int64_t len = kernel_rt_slice(DATA(s), s->len, off, stride, count, NULL, -1);
+    if (len < count || len > s->len) return original_pa_str_slice(s, start, stop, step);
+    PyAdamasStr* result = output(len);
+    int64_t wrote = kernel_rt_slice(DATA(s), s->len, off, stride, count, (uint8_t*)result->data, len);
+    return publish(result, wrote, count);
 }
 MARK(pa_str_slice, rt_slice);
+
+PyAdamasStr* pa_bytes_slice(PyAdamasStr* s, int64_t start, int64_t stop, int64_t step) {
+    int64_t lo, hi, stride;
+    slice_bounds(s->len, start, stop, step, &lo, &hi, &stride);
+    if (stride == 1 && hi == s->len) return original_pa_bytes_slice(s, start, stop, step);
+    int64_t count = slice_count(lo, hi, stride);
+    PyAdamasStr* result = output(count);
+    int64_t wrote = kernel_rt_bytes_slice(DATA(s), s->len, lo, stride, (uint8_t*)result->data, count);
+    return publish(result, wrote, count);
+}
+MARK(pa_bytes_slice, rt_bytes_slice);
+
+PyAdamasStr* pa_bytes_hex(PyAdamasStr* s) {
+    if (s->len < 0 || s->len > INT64_MAX / 2) panic_c("string too large");
+    int64_t n = s->len * 2;
+    PyAdamasStr* result = output(n);
+    int64_t wrote = kernel_rt_hex(DATA(s), s->len, (uint8_t*)result->data, n);
+    return publish(result, wrote, n);
+}
+MARK(pa_bytes_hex, rt_hex);

@@ -51,6 +51,27 @@ class RuntimePilot(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "borrowed"):
                 pilot.check_source(source.replace("return a[0] - b[0]", bad), rows, kernels)
 
+    def test_fresh_output_is_write_only(self):
+        head = "def rt_hex(src: ptr[u8], n: int, dst: ptr[u8], cap: int) -> int:\n"
+        rows = {"pa_bytes_hex": ("p", "p")}
+        kernels = {"rt_hex": "pa_bytes_hex"}
+
+        def validate(statement):
+            pilot.check_source(head + "    " + statement + "\n    return 0", rows, kernels)
+
+        validate("dst[0] = src[0]")
+        for invalid in ("src[0] = 1", "dst[0] += 1", "dst[0] = dst[1]", "dst[0:1] = 1",
+                        "p = dst", "return dst", "dst = src", "del dst[0]", "pass"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                validate(invalid)
+
+    def test_writer_abi_requires_trailing_capacity(self):
+        writers = {name: args for name, (_, _, args) in pilot.TEXT_ABI.items() if "w" in args}
+        self.assertEqual(set(writers), {"rt_concat", "rt_slice", "rt_bytes_slice", "rt_hex"})
+        for args in writers.values():
+            self.assertTrue(args.endswith("wi"))
+            self.assertEqual(args.count("w"), 1)
+
     def test_reject_ambiguous_or_offset_fallback(self):
         public = "pa_str_method"
         row = "0000 g F .text.pa_str_method 0020 pa_str_method"

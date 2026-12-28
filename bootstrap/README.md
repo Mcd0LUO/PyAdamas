@@ -64,9 +64,9 @@ to return to the normal C runtime. Reserve cold fixed-point checks for release.
 
 ### R2 text and byte kernels
 
-The [text kernels](../runtime/selfhost/text.py) accept borrowed read-only byte
+The [text kernels](../runtime/selfhost/text.py) borrow read-only input byte
 ranges. The [adapter](runtime_selfhost_text.c) keeps all object allocation,
-reference ownership, bounds normalization and output writes in C. Its private
+reference ownership and bounds normalization in C. Its private
 fallback aliases require separate ELF function sections in the reference object.
 Missing or ambiguous sections fail the build rather than calling a wrapper recursively.
 
@@ -79,9 +79,22 @@ Missing or ambiguous sections fail the build rather than calling a wrapper recur
 - `ord` decodes one scalar. `str_cp_encode` returns bytes through the existing C
   output buffer. The probe compares the encoded stream for every Unicode scalar
   against CPython and decodes it back. This is not a replacement for the codecs.
-- Concatenations below eight bytes and non-unit ASCII slices producing two to
-  eight bytes return a packed word to the adapter on little-endian x86-64. Other
-  cases use the original C entry, including shared slices and suffix views.
+- `str` and `bytes` concatenate using a shared writer, except for the opt-in
+  eight-byte fused hash path. Binary slices and lowercase `bytes.hex()` write
+  directly into fresh payloads. UTF-8 slices use a byte offset and a code-point
+  stride. For multibyte input the kernel first measures with capacity `-1`,
+  then fills exactly that many bytes. Full/suffix slices and single-character
+  strings keep the original ownership, view and interning paths.
+
+The private `w` argument is a write-only `ptr[u8]` followed by its capacity.
+The adapter never passes a borrowed object as output. It transfers the new
+allocation to the temporary stack during construction and takes it back only
+after checking the byte count, trailing NUL and public length. A failed fill
+must not be published. The [writer probe](runtime_selfhost_write_probe.c)
+exposes private symbols in a disposable copy only. It uses read-only input,
+guard pages at both ends and short capacities to test the output contract.
+The [slice fixture](runtime_selfhost_slices.py) checks public lengths and UTF-8
+bytes against CPython with both runtimes and both caller optimization levels.
 
 The `--text` probe checks two guarded buffers against CPython for binary inputs,
 empty needles, negative bounds and both sides of the search cutoff. The normal

@@ -77,6 +77,13 @@ int main(int argc, char** argv) {
         PyAdamasStr* part = pa_str_slice(&sample, 0, 4, 2);
         PyAdamasStr* joined = pa_str_concat(&sample, part);
         if (joined->len != 6 || joined->pub != 6 || memcmp(joined->data, "aB12a1", 7)) return 8;
+        PyAdamasStr* binary = pa_bytes_concat(&sample, part);
+        PyAdamasStr* reversed = pa_bytes_slice(binary, INT64_MIN, INT64_MIN, -1);
+        PyAdamasStr* hex = pa_bytes_hex(reversed);
+        if (hex->len != 12 || memcmp(hex->data, "316132314261", 13)) return 12;
+        pa_rc_dec(hex);
+        pa_rc_dec(reversed);
+        pa_rc_dec(binary);
         pa_rc_dec(joined);
         pa_rc_dec(part);
         return ferror(stdin) || !feof(stdin);
