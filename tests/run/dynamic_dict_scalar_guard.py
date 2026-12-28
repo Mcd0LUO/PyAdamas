@@ -6,6 +6,7 @@ def lookup(d: dict[int, int], k: int) -> int:
 def check() -> None:
     d: dict[object, object] = {}
     d[0] = 65535
+    print(lookup(d, 0))
     d[65536] = -1
     print(lookup(d, 0), lookup(d, 65536))
     d[0] = "wrong"
@@ -24,6 +25,7 @@ def check() -> None:
 check()
 
 # --- expect ---
+# 65535
 # 65535 -1
 # value blocked
 # key blocked

@@ -218,6 +218,17 @@ static void dyn_dict_check_val(PyAdamasDict* d, int64_t kind, int64_t cid) {
 void pa_dyn_check_dict(void* v, int64_t kk, int64_t kc, int64_t vk, int64_t vc) {
     if (!v) return;
     PyAdamasDict* d = (PyAdamasDict*)v;
+    /* Prove both dynamic int views in one scan. Any high bit may denote a
+       heap word or tag; defer to the ordered checks without caching across writes. */
+    if (kk == 5 && kc == 2 && vk == 5 && vc == 2 && !pa_any_stats_on &&
+        !d->packed_keys && d->key_kind == 3 && d->val_own == 2 && d->len == d->nent) {
+        uint64_t bits = 0;
+        for (int32_t i = 0; i < d->nent; ++i) {
+            const PyAdamasDictEntry* e = &d->entries[i];
+            bits |= (uint64_t)e->key | (uint64_t)e->val;
+        }
+        if (bits < 65536) return;
+    }
     dyn_dict_check_key(d, kk, kc);
     dyn_dict_check_val(d, vk, vc);
 }
