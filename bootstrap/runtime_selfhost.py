@@ -63,10 +63,13 @@ TEXT_ABI = {
     "rt_hex": ("pa_bytes_hex", "pp", "piwi"),
     "rt_case": ("pa_str_method", "ipiiii", "piiwi"),
     "rt_trim": ("pa_str_method", "ipiiii", "pipii"),
+    "rt_replace": ("pa_str_method", "ipiiii", "pipipiiiwi"),
+    "rt_cp_index": ("pa_str_method", "ipiiii", "pii"),
 }
 TEXT_KERNELS = {k: entry[0] for k, entry in TEXT_ABI.items()}
 # Additional private kernels share both existing method entry points.
-METHOD_KERNELS = ("rt_case", "rt_trim")
+SHARED_METHOD_KERNELS = ("rt_case", "rt_trim", "rt_replace")
+METHOD_KERNELS = (*SHARED_METHOD_KERNELS, "rt_cp_index")
 FALLBACKS = ("pa_bytes_method", "pa_str_method", "pa_str_concat", "pa_str_slice", "pa_bytes_slice")
 POINTER_KERNELS = {"rt_fnv"} | {k for k, (_, _, args) in TEXT_ABI.items() if "p" in args}
 SOURCES = {SOURCE: KERNELS, MATH_SOURCE: MATH_KERNELS, HASH_SOURCE: HASH_KERNELS,
@@ -115,7 +118,8 @@ def check_contract():
             else:
                 sig = runtime_entry(public).signature
             if name in METHOD_KERNELS:
-                if rows.get(public) != (sig[0], sig[1:]) or runtime_entry("pa_bytes_method").signature != sig:
+                if rows.get(public) != (sig[0], sig[1:]) or (
+                        name in SHARED_METHOD_KERNELS and runtime_entry("pa_bytes_method").signature != sig):
                     raise ValueError(f"incompatible shared method ABI: {name}")
                 continue
             if (name not in TEXT_ABI and sig not in ("ii", "iii", "ff", "if")) or public in rows:
@@ -406,7 +410,7 @@ def verify_calls(exe, aliases, candidate, *, probe=False):
     kernels = {("kernel_" + name, public) for name, public in WRAPPED.items()} if candidate else set()
     if candidate:
         kernels.add(("kernel_rt_concat", "pa_bytes_concat"))
-        kernels.update(("kernel_" + name, "pa_bytes_method") for name in METHOD_KERNELS)
+        kernels.update(("kernel_" + name, "pa_bytes_method") for name in SHARED_METHOD_KERNELS)
     origin = ""
     for line in code.splitlines():
         if line.endswith(">:"):
@@ -488,6 +492,10 @@ def verify(work, candidate, aliases):
     slice_oracle = run(sys.executable, "-B", slices)
     if not slice_oracle:
         raise ValueError("empty slice oracle")
+    replacements = ROOT / "bootstrap/runtime_selfhost_replace.py"
+    replace_oracle = run(sys.executable, "-B", replacements)
+    if not replace_oracle:
+        raise ValueError("empty replace oracle")
     values = test_pairs()
     stdin, oracle = probe_vectors(values)
     hash_input, hash_oracle = hash_vectors()
@@ -538,6 +546,10 @@ def verify(work, candidate, aliases):
             run(COMPILER, "build", opt, "-o", slice_exe, slices, runtime=runtime)
             if run(slice_exe) != slice_oracle:
                 raise ValueError(f"{label} {opt}: slice oracle mismatch")
+            replace_exe = work / (label + opt + "-replace")
+            run(COMPILER, "build", opt, "-o", replace_exe, replacements, runtime=runtime)
+            if run(replace_exe) != replace_oracle:
+                raise ValueError(f"{label} {opt}: replace/search oracle mismatch")
             program = work / (label + opt)
             run(COMPILER, "build", opt, "-o", program, caller, runtime=runtime)
             verify_calls(program, aliases, runtime == candidate)
@@ -554,6 +566,7 @@ def verify(work, candidate, aliases):
             "native_transform_inputs_per_build": 11,
             "guarded_writer_cases": writer_cases,
             "slice_oracle_cases_per_build": len(slice_oracle.splitlines()),
+            "replace_search_cases_per_build": len(replace_oracle.splitlines()),
             "native_text_inputs_per_build": 24,
             "guarded_hash_cases_per_runtime": hash_input.count("\n"),
             "text_cases_per_runtime": text_input.count("\n"),

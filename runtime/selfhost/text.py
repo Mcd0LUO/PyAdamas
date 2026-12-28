@@ -261,3 +261,66 @@ def rt_trim(data: ptr[u8], size: int, chars: ptr[u8], length: int, right: int) -
                 break
         removed += 1
     return removed
+
+
+# Capacity -1 counts non-overlapping matches; the fill pass returns bytes.
+def rt_replace(data: ptr[u8], size: int, old: ptr[u8], m: int, new: ptr[u8], n: int,
+               limit: int, binary: int, out: ptr[u8], capacity: int) -> int:
+    if size < 0 or m < 0 or n < 0 or capacity < -1:
+        return -1
+    pos = 0
+    hits = 0
+    written = 0
+    while pos <= size:
+        match = False
+        if limit < 0 or hits < limit:
+            if m == 0:
+                # Bytes permit every gap. Text skips UTF-8 continuation bytes.
+                match = binary != 0 or pos == size or (data[pos] & 192) != 128
+            elif m <= size - pos:
+                j = 0
+                while j < m:
+                    if data[pos + j] != old[j]:
+                        break
+                    j += 1
+                match = j == m
+        elif capacity == -1:
+            break
+        if match:
+            hits += 1
+            if capacity >= 0:
+                if n > capacity - written:
+                    return -1
+                k = 0
+                while k < n:
+                    out[written + k] = new[k]
+                    k += 1
+                written += n
+            if m != 0:
+                pos += m
+                continue
+        if pos == size:
+            break
+        if capacity >= 0:
+            if written >= capacity:
+                return -1
+            out[written] = data[pos]
+            written += 1
+        pos += 1
+    return hits if capacity == -1 else written
+
+
+# Convert a byte offset in a normalized UTF-8 search window to a character
+# index. An offset on a continuation byte must not become a reported hit.
+def rt_cp_index(data: ptr[u8], size: int, hit: int) -> int:
+    if hit < 0 or hit > size:
+        return -1
+    if hit < size and (data[hit] & 192) == 128:
+        return -1
+    count = 0
+    i = 0
+    while i < hit:
+        if (data[i] & 192) != 128:
+            count += 1
+        i += 1
+    return count

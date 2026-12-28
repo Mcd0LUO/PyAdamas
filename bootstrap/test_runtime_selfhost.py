@@ -67,10 +67,19 @@ class RuntimePilot(unittest.TestCase):
 
     def test_writer_abi_requires_trailing_capacity(self):
         writers = {name: args for name, (_, _, args) in pilot.TEXT_ABI.items() if "w" in args}
-        self.assertEqual(set(writers), {"rt_concat", "rt_slice", "rt_bytes_slice", "rt_hex", "rt_case"})
+        self.assertEqual(set(writers), {"rt_concat", "rt_slice", "rt_bytes_slice", "rt_hex", "rt_case", "rt_replace"})
         for args in writers.values():
             self.assertTrue(args.endswith("wi"))
             self.assertEqual(args.count("w"), 1)
+
+    def test_replace_inputs_cannot_be_modified(self):
+        source = pilot.TEXT_SOURCE.read_text()
+        rows = {name: (sig[0], sig[1:]) for name, sig, _ in pilot.TEXT_ABI.values()}
+        pilot.check_source(source, rows, pilot.TEXT_KERNELS)
+        for ptr in ("data", "old", "new"):
+            invalid = source.replace("out[written + k] = new[k]", f"{ptr}[0] = new[k]")
+            with self.subTest(ptr=ptr), self.assertRaisesRegex(ValueError, "read-only"):
+                pilot.check_source(invalid, rows, pilot.TEXT_KERNELS)
 
     def test_transform_bindings_require_both_dispatchers(self):
         code = "0010 <pa_str_method>:\n  11: call 50 <kernel_rt_trim>\n"

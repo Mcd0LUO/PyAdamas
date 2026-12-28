@@ -72,8 +72,15 @@ Missing or ambiguous sections fail the build rather than calling a wrapper recur
 
 - Equality and ordering compare unsigned bytes. Single prefixes and suffixes
   use the same byte comparisons for strings and bytes. Find, reverse find and
-  non-overlapping count use the candidate for bytes and ASCII text with needles
-  up to 32 bytes. Longer searches and Unicode indexing retain the C code.
+  non-overlapping count use the candidate for byte and text needles up to 32
+  bytes. C normalizes character windows; the kernel converts byte hits back to
+  code-point offsets. Longer patterns retain the native search algorithm.
+- `str.replace` and `bytes.replace` count non-overlapping matches, then fill a
+  fresh buffer sized by checked arithmetic. Empty needles match code-point gaps
+  in strings and every byte gap in bytes. Zero means no replacements, negative
+  limits are unlimited. Patterns above 32 bytes retain the C implementation.
+  The [replace/search fixture](runtime_selfhost_replace.py) compares byte content,
+  public lengths and bounded search results with CPython at both optimization levels.
 - ASCII classification handles digit, letter, space, upper, lower, alphanumeric
   and ASCII checks. Non-ASCII character classes can fall back to C.
 - Both method dispatchers use shared kernels for ASCII upper/lower, capitalize,

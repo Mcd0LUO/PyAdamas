@@ -6,6 +6,8 @@
 #include <unistd.h>
 
 typedef const uint8_t* Bytes;
+extern int64_t kernel_rt_replace(Bytes, int64_t, Bytes, int64_t, Bytes, int64_t,
+                                 int64_t, int64_t, uint8_t*, int64_t);
 extern int64_t kernel_rt_case(Bytes, int64_t, int64_t, uint8_t*, int64_t);
 extern int64_t kernel_rt_trim(Bytes, int64_t, Bytes, int64_t, int64_t);
 extern int64_t kernel_rt_concat(Bytes, int64_t, Bytes, int64_t, uint8_t*, int64_t);
@@ -83,6 +85,33 @@ int main(void) {
     if (kernel_rt_slice(text, size, size - 4, -1, 4, NULL, -1) != size) return 12;
     if (kernel_rt_bytes_slice(input, page, page, 1, output, 1) != -1) return 13;
     if (kernel_rt_bytes_slice(input, page, 0, 0, output, 1) != -1) return 14;
+    /* Include a final empty-pattern gap, never split a UTF-8 code point. */
+    static const uint8_t expected[] = "-A-ß-界-🙂-";
+    static const uint8_t dash[] = "-";
+    for (int edge = 0; edge < 2; ++edge) {
+        for (int binary = 0; binary <= 1; ++binary) {
+            int64_t hits = binary ? size + 1 : 5;
+            if (kernel_rt_replace(text, size, NULL, 0, dash, 1, -1, binary, NULL, -1) != hits) return 22;
+            for (int64_t cap = 0; cap <= size + hits; ++cap) {
+                uint8_t* dst = output + (edge ? page - cap : 0);
+                memset(output, 0xa5, page);
+                int64_t n = kernel_rt_replace(text, size, NULL, 0, dash, 1, hits, binary, dst, cap);
+                if (cap < size + hits ? n != -1 : n != cap) return 23;
+                if (n >= 0 && !binary && memcmp(dst, expected, n)) return 24;
+                if (n >= 0 && binary) {
+                    for (int i = 0; i < n; ++i)
+                        if (dst[i] != (i % 2 ? text[i / 2] : dash[0])) return 25;
+                }
+                for (long i = 0; i < page; ++i)
+                    if ((output+i < dst || output+i >= dst+cap) && output[i] != 0xa5) return 26;
+                ++cases;
+            }
+        }
+    }
+    /* End both the input and pattern at the read guard; deletion writes nothing. */
+    Bytes tail = input + page - 32;
+    if (kernel_rt_replace(tail, 32, tail, 32, NULL, 0, 1, 1, output + page, 0) != 0) return 27;
+    if (kernel_rt_replace(tail, 31, tail, 32, NULL, 0, -1, 1, NULL, -1) != 0) return 28;
     if (munmap(mem, 5 * page)) return 15;
     printf("%lu\n", cases);
     return 0;
