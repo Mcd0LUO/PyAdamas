@@ -119,6 +119,8 @@ jobs:
       version: ${{ steps.record.outputs.version }}
       digest: ${{ steps.record.outputs.digest }}
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: '1'
     timeout-minutes: 120
     defaults:
       run:
@@ -184,7 +186,9 @@ jobs:
           .\build\win\pyadamas.exe --version
 
       - name: Run complete native Win64 gate
-        run: python bootstrap/gate.py --win64 --no-build --jobs 4
+        run: |
+          python bootstrap/gate.py --win64 --no-build --jobs 4 2>&1 | Tee-Object -FilePath build/win/acceptance.log
+          exit $LASTEXITCODE
 
       - uses: actions/upload-artifact@v7
         if: always()
@@ -195,6 +199,7 @@ jobs:
             build/win/bootstrap/build.json
             build/win/bootstrap/win64-fixedpoint.json
             build/win/win-corpus-*.json
+            build/win/acceptance.log
             build/win/gate-win64.json
 
       - name: 打包（含解包自检 + sha256）

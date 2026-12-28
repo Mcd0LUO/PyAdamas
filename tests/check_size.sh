@@ -35,7 +35,7 @@ print(f"compiler layout: {len(actual)} declared sources, all <= 1200 lines")
 
 # The Linux runtime list is also consumed by the standalone TSan builder.
 prefix = "set(PYADAMAS_RT_PARTS "
-manifest_line, = (line for line in Path("CMakeLists.txt").read_text().splitlines()
+manifest_line, = (line for line in Path("CMakeLists.txt").read_text(encoding="utf-8").splitlines()
                   if line.startswith(prefix) and line.endswith(")"))
 units = Counter("rt_" + name + ".c" for name in manifest_line[len(prefix):-1].split())
 runtime = Path("runtime")

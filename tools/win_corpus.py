@@ -507,7 +507,7 @@ def main(argv=None) -> int:
                         done += 1
                         if row["state"] != "ok":
                             print(json.dumps({"file": row["file"], "state": row["state"], "rc": row.get("rc"),
-                                              "detail": row.get("detail", "")[:600]}, ensure_ascii=False), flush=True)
+                                              "detail": row.get("detail", "")[:600]}, ensure_ascii=True), flush=True)
                         elif done % 50 == 0 or done == total_runnable:
                             print(f"win_corpus progress: {done}/{total_runnable} runnable "
                                   f"(opt={args.opt})", flush=True)
