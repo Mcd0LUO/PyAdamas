@@ -20,7 +20,8 @@ not recovered; see `git log --oneline 0.559..0.632`. -->
 
 - **Windows release acceptance**: protect live values from index scratch
   registers, distinguish files from missing directories, support native link
-  copying and verify Windows CRT archive modes. Run layout with Git Bash,
+  copying, read modification times in UTC and verify Windows CRT archive modes.
+  Run layout with Git Bash,
   prepare the corpus scratch directory, serialize shared paths and preserve
   diagnostics. The earlier 0.954.0 tag did not publish binaries.
 

@@ -286,13 +286,32 @@ int64_t pa_os_path_getsize(PyAdamasStr* s) {
 
 double pa_os_path_getmtime(PyAdamasStr* s) {
 #if defined(_WIN32)
-    struct _stat64 st;
-    if (win_stat_utf8(s->data, &st) != 0) os_raise("getmtime", errno);
+    // NTFS stores UTC ticks. UCRT stat may round-trip through local time
+    // using a different TZ from the process that set the file timestamp.
+    wchar_t* w = pa_win_path(s->data);
+    if (!w) os_raise("getmtime", errno);
+    HANDLE h = CreateFileW(w, FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    DWORD err = h == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) os_raise("getmtime", win_map_last_error(err));
+    FILETIME ft;
+    BOOL ok = GetFileTime(h, NULL, NULL, &ft);
+    if (!ok) err = GetLastError();
+    CloseHandle(h);
+    if (!ok) os_raise("getmtime", win_map_last_error(err));
+    ULARGE_INTEGER ticks;
+    ticks.LowPart = ft.dwLowDateTime;
+    ticks.HighPart = ft.dwHighDateTime;
+    const uint64_t epoch = 116444736000000000ULL;
+    if (ticks.QuadPart < epoch) return -(double)(epoch - ticks.QuadPart) / 10000000.0;
+    return (double)(ticks.QuadPart - epoch) / 10000000.0;
 #else
     struct stat st;
     if (stat(s->data, &st) != 0) os_raise("getmtime", errno);
-#endif
     return (double)st.st_mtime;
+#endif
 }
 
 int64_t pa_os_path_samefile(PyAdamasStr* a, PyAdamasStr* b) {
