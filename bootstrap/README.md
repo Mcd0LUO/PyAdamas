@@ -45,7 +45,7 @@ verifies stack restoration and tests cache hits with inaccessible payloads.
 The ABI checks cover the logical call catalog, native math import table, and
 typed C declarations and definitions. Power is a backend call, not a logical
 catalog entry. R1 compiles the kernels at `-O2` and isolates the named ELF
-functions. Stack protection, GCD/LCM division guards and the byte kernel’s
+functions. Stack protection, GCD/LCM division guards and the byte kernels’
 pointer guard are scoped to the kernels that need them. Other services and object
 layouts remain C. This is not a standalone runtime or a fixed-point proof.
 
@@ -61,6 +61,31 @@ run: `build/runtime-selfhost/verified.json` records input/output hashes and
 test coverage. A failed run can leave an older object without a valid report.
 Re-run after changing any input. Omit the per-command environment overrides
 to return to the normal C runtime. Reserve cold fixed-point checks for release.
+
+### R2 text and byte kernels
+
+The [text kernels](../runtime/selfhost/text.py) accept borrowed read-only byte
+ranges. The [adapter](runtime_selfhost_text.c) keeps all object allocation,
+reference ownership, bounds normalization and output writes in C. Its private
+fallback aliases require separate ELF function sections in the reference object.
+Missing or ambiguous sections fail the build rather than calling a wrapper recursively.
+
+- Equality and ordering compare unsigned bytes. Single prefixes and suffixes
+  use the same byte comparisons for strings and bytes. Find, reverse find and
+  non-overlapping count use the candidate for bytes and ASCII text with needles
+  up to 32 bytes. Longer searches and Unicode indexing retain the C code.
+- ASCII classification handles digit, letter, space, upper, lower, alphanumeric
+  and ASCII checks. Non-ASCII character classes can fall back to C.
+- `ord` decodes one scalar. `str_cp_encode` returns bytes through the existing C
+  output buffer. The probe compares the encoded stream for every Unicode scalar
+  against CPython and decodes it back. This is not a replacement for the codecs.
+- Concatenations below eight bytes and non-unit ASCII slices producing two to
+  eight bytes return a packed word to the adapter on little-endian x86-64. Other
+  cases use the original C entry, including shared slices and suffix views.
+
+The `--text` probe checks two guarded buffers against CPython for binary inputs,
+empty needles, negative bounds and both sides of the search cutoff. The normal
+pilot runs this automatically. No default build or packaging target is changed.
 
 ## Building
 

@@ -42,6 +42,33 @@ class RuntimePilot(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected scalar arguments"):
             pilot.check_source(source.replace("ptr[u8]", "ptr[int]"), rows, pilot.HASH_KERNELS)
 
+    def test_both_text_buffers_are_read_only(self):
+        rows = {"pa_str_eq": ("i", "pp")}
+        kernels = {"rt_equal": "pa_str_eq"}
+        source = "def rt_equal(a: ptr[u8], b: ptr[u8], n: int) -> int:\n    return a[0] - b[0]"
+        pilot.check_source(source, rows, kernels)
+        for bad in ("a[0] = 1", "b[0] = 1", "p = b", "return a"):
+            with self.assertRaisesRegex(ValueError, "borrowed"):
+                pilot.check_source(source.replace("return a[0] - b[0]", bad), rows, kernels)
+
+    def test_reject_ambiguous_or_offset_fallback(self):
+        public = "pa_str_method"
+        row = "0000 g F .text.pa_str_method 0020 pa_str_method"
+        exports = [[public, "T", "0"]]
+        with patch.object(pilot, "FALLBACKS", (public,)):
+            for table in ("", row + "\n" + row, row.replace("0000", "0010")):
+                with patch.object(pilot, "run", return_value=table):
+                    with self.assertRaisesRegex(ValueError, "fallback section"):
+                        pilot.reference_aliases(exports)
+
+    def test_text_vectors_include_boundary_and_empty_needle(self):
+        inputs, results = pilot.text_vectors()
+        rows = dict(zip(inputs.splitlines(), results.splitlines(), strict=True))
+        self.assertEqual(rows["0 0 0 0 0"], "1 0 0 0 1 1 1 1")
+        self.assertEqual(rows["0 0 3 1 0"], "1 0 -1 -1 1 1 0 1")
+        self.assertIn("65 32 3 0 65", rows)
+        self.assertIn("65 33 3 0 65", rows)
+
     def test_pointer_guard_dependencies_are_scoped(self):
         pilot.check_dependencies({"pa_raise", "pa_frame_top"}, "rt_fnv")
         with self.assertRaises(ValueError):

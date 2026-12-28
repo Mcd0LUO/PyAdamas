@@ -40,3 +40,46 @@ def check_hash() -> None:
     show_hash("a\x00b")
     show_hash("中文🙂")
     print(hash(42), hash(-17))
+
+
+def text_pair(a: str, b: str) -> None:
+    print(a == b, a < b, a.startswith(b), a.endswith(b))
+    print(a.find(b), a.rfind(b), a.count(b), a.find(b, -4, -1))
+    print(a.isascii(), a.isdigit(), a.isalpha(), a.isalnum(), a.isspace(), a.islower(), a.isupper())
+    print(repr(a + b), repr(a[::-1]), repr(a[1::2]), repr(a[1:]))
+
+
+def byte_pair(data: bytes, sub: bytes) -> None:
+    print(data.find(sub), data.rfind(sub), data.count(sub), data.startswith(sub), data.endswith(sub))
+    print(data.find(sub, -4, -1), data.count(sub, 2, 6), data.isascii())
+
+
+def codepoint(n: int) -> None:
+    print(ord(chr(n)))
+
+
+def check_text() -> None:
+    text_pair("", "")
+    text_pair("Abc", "c")
+    text_pair("ab123", "ab")
+    text_pair("01234567", "01234567")
+    text_pair("é", "世界")
+    text_pair("中文🙂", "🙂")
+    text_pair("a\x00b", "a")
+    text_pair("longer than eight", "eight")
+    byte_pair(b"", b"")
+    byte_pair(b"aaaaaa", b"aa")
+    byte_pair(b"a\x00b\xffa\x00", b"a\x00")
+    byte_pair(b"ab", b"abc")
+    codepoint(0)
+    codepoint(127)
+    codepoint(128)
+    codepoint(2047)
+    codepoint(2048)
+    codepoint(65535)
+    codepoint(65536)
+    codepoint(1114111)
+    try:
+        print(ord("ab"))
+    except TypeError as err:
+        print(str(err))

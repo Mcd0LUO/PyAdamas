@@ -17,6 +17,7 @@ CHECK_BINARY(pa_hash_value);
 CHECK_BINARY(pa_pow_i64);
 CHECK_BINARY(pa_math_gcd);
 CHECK_BINARY(pa_math_lcm);
+_Static_assert(_Generic(&str_cp_encode, int (*)(uint32_t, char*): 1, default: 0), "str_cp_encode");
 CHECK_KERNEL(pa_math_isqrt);
 CHECK_KERNEL(pa_math_factorial);
 typedef double (*scale_kernel)(double);
@@ -35,6 +36,51 @@ static uint64_t bits(double x) {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 3 && !strcmp(argv[1], "--text")) {
+        long page = sysconf(_SC_PAGESIZE);
+        if (page <= 0) return 2;
+        char* region = mmap(NULL, 5 * page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (region == MAP_FAILED) return 2;
+        char* a = region + page;
+        char* b = region + 3 * page;
+        if (mprotect(a, page, PROT_READ | PROT_WRITE) || mprotect(b, page, PROT_READ | PROT_WRITE)) return 2;
+        for (long i = 0; i < page; ++i) a[i] = b[i] = (char)((i % 8) * 43);
+        if (mprotect(a, page, PROT_READ) || mprotect(b, page, PROT_READ)) return 2;
+        PyAdamasFrame* saved = pa_frame_top;
+        int n, m, edge, from, end;
+        while (scanf("%d%d%d%d%d", &n, &m, &edge, &from, &end) == 5) {
+            if (n < 0 || n > page || m < 0 || m > page) return 3;
+            PyAdamasStr x = {n, n, 0, a + ((edge & 1) ? page - n : 0)};
+            PyAdamasStr y = {m, m, 0, b + ((edge & 2) ? page - m : 0)};
+            printf("%" PRId64 " %" PRId64, pa_str_eq(&x, &y), pa_str_cmp(&x, &y));
+            for (int op = 12; op <= 16; ++op)
+                printf(" %" PRId64, pa_bytes_method(&x, op, (int64_t)(uintptr_t)&y, from, end));
+            printf(" %" PRId64 "\n", pa_bytes_method(&x, 34, 0, 0, 0));
+            if (pa_frame_top != saved) return 4;
+        }
+        if (munmap(region, 5 * page)) return 2;
+        FILE* oracle = fopen(argv[2], "rb");
+        if (!oracle) return 9;
+        for (uint32_t cp = 0; cp <= 0x10ffff; ++cp) {
+            if (cp >= 0xd800 && cp <= 0xdfff) continue;
+            char buf[5] = {1, 1, 1, 1, 1}, expected[4];
+            int width = str_cp_encode(cp, buf);
+            if (width < 1 || width > 4 || buf[width] != 1) return 5;
+            if (fread(expected, 1, (size_t)width, oracle) != (size_t)width ||
+                memcmp(buf, expected, (size_t)width)) return 10;
+            PyAdamasStr ch = {1, width, 0, buf};
+            if (pa_ord(&ch) != cp || pa_frame_top != saved) return 6;
+        }
+        if (fgetc(oracle) != EOF || ferror(oracle) || fclose(oracle)) return 11;
+        PyAdamasStr sample = {4, 4, 0, "aB12"};
+        if (!pa_str_method(&sample, 28, 0, 0, 0)) return 7;
+        PyAdamasStr* part = pa_str_slice(&sample, 0, 4, 2);
+        PyAdamasStr* joined = pa_str_concat(&sample, part);
+        if (joined->len != 6 || joined->pub != 6 || memcmp(joined->data, "aB12a1", 7)) return 8;
+        pa_rc_dec(joined);
+        pa_rc_dec(part);
+        return ferror(stdin) || !feof(stdin);
+    }
     if (argc == 2 && !strcmp(argv[1], "--hash")) {
         /* Reject even a single access beyond either edge, or writes to data. */
         long page = sysconf(_SC_PAGESIZE);
