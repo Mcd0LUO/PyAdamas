@@ -7,6 +7,39 @@ pipeline see [architecture.md](../docs/design/architecture.md); for the platform
 matrix see [targets.md](../docs/reference/targets.md); for commands and options
 see [cli.md](../docs/guide/cli.md).
 
+## Opt-in runtime self-host pilot (Linux x86-64)
+
+This experiment requires Python 3.14+, GNU binutils, a C compiler and an
+existing native build. It does not rebuild the compiler, change the seed,
+or select the candidate for normal builds. Run from the repository root:
+
+```sh
+python3.14 -B bootstrap/test_runtime_selfhost.py
+python3.14 -B bootstrap/runtime_selfhost.py
+PYADAMAS_RT_O="$PWD/build/runtime-selfhost/rt.o" PYADAMAS_NO_PROGCACHE=1 build/native/pyadamas build -O2 -o build/runtime-selfhost/demo tests/run/int_bit_count.py
+build/runtime-selfhost/demo
+```
+
+R0 uses the current C runtime as the reference. The compiler catalog, active C
+declarations and definitions must agree on two signed `int64_t(int64_t)`
+entries: `pa_int_bit_length` (zero maps to zero) and `pa_int_bit_count`
+(population count of the magnitude). Neither transfers ownership. R1 compiles
+[the integer kernels](../runtime/selfhost/int_bits.py) at `-O2`, isolates the
+named ELF functions, and retains the native stack-floor check and recursion
+guard. No module initialization or heap services are imported. Other runtime
+services, object layouts, and exception machinery remain C. This is not a
+standalone runtime or a compiler fixed-point proof.
+
+The [pilot](runtime_selfhost.py) renames and localizes the two C definitions
+in a copy, checks the combined public exports and unresolved imports, then
+compares both runtimes with CPython on signed boundaries and deterministic
+samples. A direct C probe and compiled `-O0` / `-O2` callers check the public
+calls and candidate marker addresses. Only use the result after a successful
+run: `build/runtime-selfhost/verified.json` records input/output hashes and
+test coverage. A failed run can leave an older object without a valid report.
+Re-run after changing any input. Omit the per-command environment overrides
+to return to the normal C runtime. Reserve cold fixed-point checks for release.
+
 ## Building
 
 ### Linux x86-64
