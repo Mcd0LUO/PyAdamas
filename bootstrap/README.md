@@ -376,6 +376,9 @@ The P1 packages extend the pilot into the core data path:
 - `lang_finish`: exception-class singletons/subclass checks, `sys.exc_info`/
   traceback frames, qualname method registry, zero-arg dynamic dispatch and
   file-like instance wrappers closing `rt_lang.c` (31/31 bound).
+- `any_finish`: float-box direct-mapped cache with lazy GC roots, statistics
+  init/dump and nanbox mode switches closing the remaining 6 exports of
+  `rt_any.c` (all `pa_any_*`/nanbox helpers bound).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,

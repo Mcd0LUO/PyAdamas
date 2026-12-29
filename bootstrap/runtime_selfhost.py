@@ -1556,6 +1556,26 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {},
     },
+    "any_finish": {
+        "source": SOURCE.with_name("any_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_any_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_any_finish.py",
+        "kernels": {
+            "rt_any_fcache_slot": ("i", "u", (("pa_any_from_f64", "if"),)),
+            "rt_any_flag_bool": ("i", "i", (("pa_any_from_f64", "if"),)),
+            "rt_any_stats_init_should": ("i", "i", (
+                ("pa_any_from_f64", "if"),)),
+            "rt_any_stats_dump_action": ("i", "ii", (
+                ("pa_any_from_f64", "if"),)),
+        },
+        "fallbacks": (
+            "pa_any_from_f64", "pa_any_float_cache_shutdown",
+            "pa_any_stats_dump", "pa_any_stats_init",
+            "pa_nanbox_set_int_tag", "pa_nanbox_set_mode",
+        ),
+        "uncataloged": {},
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -2178,7 +2198,6 @@ def build(work):
                      "format_double", "pa_file_write",
                      "pa_rc_dec", "list_value_eq", "dq_destroy",
                      "pa_gc_write_barrier", "str_count_cp",
-                     "pa_any_from_f64",
                      "pa_file_read", "pa_nanbox_imm", "pa_tuple_new_filled",
                      "pa_rc_track",
                      "pa_dynamic_scalar",
@@ -2210,7 +2229,10 @@ def build(work):
                      "atexit", "current_exc", "pa_exc_value_from_exc",
                      "pa_exc_value_new", "pa_exc_value_new_args", "pa_file_close",
                      "pa_gc_add_roots", "pa_is_file", "pa_trace_clone",
-                     "pa_trace_free"})
+                     "pa_trace_free", "pa_mt_concurrent_mode",
+                     "pa_stat_any_from_f64", "pa_stat_any_from_f64_hit",
+                     "pa_stat_any_from_f64_alloc", "pa_nanbox_int_tag",
+                     "pa_nanbox_imm"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",
