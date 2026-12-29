@@ -1278,6 +1278,45 @@ P2_PACKAGES = {
         },
         "guards": {},
     },
+    "time_finish": {
+        "source": SOURCE.with_name("time_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_time_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_time_finish.py",
+        "kernels": {
+            "rt_time_ts_double": ("f", "ii", (
+                ("pa_time_time", "f"), ("pa_time_process_time", "f"),
+                ("pa_time_monotonic", "f"), ("pa_time_perf_counter", "f"))),
+            "rt_time_ts_ns": ("i", "ii", (
+                ("pa_time_time_ns", "i"), ("pa_time_monotonic_ns", "i"),
+                ("pa_time_perf_counter_ns", "i"))),
+            "rt_time_ts_status": ("i", "f", (
+                ("pa_time_gmtime_at", "pf"), ("pa_time_localtime_at", "pf"))),
+            "rt_time_sleep_ok": ("i", "f", (("pa_time_sleep", "vf"),)),
+            "rt_time_civil_days": ("i", "iii", (("pa_time_gmtime_at", "pf"),)),
+            "rt_time_month_days": ("i", "ii", (("pa_time_gmtime_at", "pf"),)),
+            "rt_time_wday": ("i", "i", (("pa_time_gmtime_at", "pf"),)),
+        },
+        "fallbacks": (
+            "pa_time_time", "pa_time_time_ns", "pa_time_monotonic_ns",
+            "pa_time_perf_counter_ns", "pa_time_process_time", "pa_time_monotonic",
+            "pa_time_perf_counter", "pa_time_sleep", "pa_time_localtime_now",
+            "pa_time_gmtime_now", "pa_time_localtime_at", "pa_time_gmtime_at",
+            "pa_time_localtime", "pa_time_gmtime", "pa_time_strptime",
+            "pa_time_strftime", "pa_time_mktime",
+        ),
+        "uncataloged": {
+            "pa_time_time": "f",
+            "pa_time_process_time": "f",
+            "pa_time_monotonic": "f",
+            "pa_time_time_ns": "i",
+            "pa_time_monotonic_ns": "i",
+            "pa_time_perf_counter_ns": "i",
+            "pa_time_gmtime_at": "pf",
+            "pa_time_localtime_at": "pf",
+            "pa_time_sleep": "vf",
+        },
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -1928,6 +1967,8 @@ def build(work):
                           "strncmp", "strtod", "memchr", "memmem", "strchr", "strpbrk",
                           "snprintf", "strlen", "fputs", "fwrite", "fprintf", "stdout", "stderr", "__stack_chk_fail",
                           "getcwd", "realpath", "strerror", "__errno_location",
+                          "time", "localtime_r", "gmtime_r", "strptime", "strftime",
+                          "mktime", "nanosleep",
                           "__divmodti4", "__floattidf",
                           "_GLOBAL_OFFSET_TABLE_"} | {
         "original_" + p for p in FALLBACKS}
