@@ -18,7 +18,7 @@ extern int64_t kernel_rt_dyn_check_small_ints(const int64_t* words, int64_t n);
 extern int64_t kernel_rt_dyn_dict_small_ints(const int64_t* entries, int64_t nent);
 
 extern __typeof__(pa_class_name) original_pa_class_name;
-extern __typeof__(pa_class_name_any) original_pa_class_name_any;
+extern PyAdamasStr* pilot_class_name_by_cid(int64_t v);
 extern __typeof__(pa_class_repr) original_pa_class_repr;
 extern __typeof__(pa_instance_type_name) original_pa_instance_type_name;
 extern __typeof__(pa_instance_default_str) original_pa_instance_default_str;
@@ -61,7 +61,7 @@ MARK(pa_class_name);
 
 PyAdamasStr* pa_class_name_any(int64_t v) {
     if (v >= 65536 && pa_unknown_is_heap(v)) return pa_class_name((void*)(uintptr_t)v);
-    return original_pa_class_name_any(v);
+    return pilot_class_name_by_cid(v);
 }
 MARK(pa_class_name_any);
 

@@ -363,6 +363,10 @@ The P1 packages extend the pilot into the core data path:
   split/expand wrappers closing `rt_re.c` (20/20 remaining exports, all
   `pa_re_*` now bound); word/fold/UTF-8 step/class bitmap primitives run as
   kernels.
+- `class_finish`: object/struct allocation, instance checks, dunder dispatch,
+  class registry, exception/complex/str predicates and dynamic attribute
+  wrappers closing `rt_class.c` (27/27 remaining exports, all `pa_class_*`/
+  instance helpers bound); `class_dyn` reads the shared cid-name registry.
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,

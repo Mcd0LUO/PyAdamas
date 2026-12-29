@@ -1442,6 +1442,41 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {},
     },
+    "class_finish": {
+        "source": SOURCE.with_name("class_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_class_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_class_finish.py",
+        "kernels": {
+            "rt_class_size_ok": ("i", "ii", (("pa_class_new", "piipp"),)),
+            "rt_class_slot_valid": ("i", "i", (("pa_class_ctor", "ip"),)),
+            "rt_class_dunder_slot_ok": ("i", "i", (
+                ("pa_is_instance_of", "ipi"),)),
+            "rt_class_name_cap_next": ("i", "ii", (("pa_class_ctor", "ip"),)),
+            "rt_class_tail_off": ("i", "pi", (("pa_class_ctor", "ip"),)),
+            "rt_class_attr_off_ok": ("i", "i", (
+                ("pa_attr_get", "ippi"), ("pa_attr_has", "ipp"),
+                ("pa_attr_set", "vppi"), ("pa_attr_dict_view", "pp"))),
+            "rt_class_kind_eq": ("i", "ii", (
+                ("pa_is_seq", "ip"), ("pa_is_dict", "ip"), ("pa_is_str", "ip"),
+                ("pa_is_complex", "ip"), ("pa_str_eq_unknown", "ipp"),
+                ("pa_complex_eq_unknown", "ipp"))),
+            "rt_class_exc_len_ok": ("i", "i", (("pa_is_exc", "ipp"),)),
+            "rt_class_mro_len_ok": ("i", "i", (("pa_is_exc", "ipp"),)),
+            "rt_class_reg_ok": ("i", "ii", (("pa_class_ctor", "ip"),)),
+        },
+        "fallbacks": (
+            "pa_attr_dict_view", "pa_attr_get", "pa_attr_has", "pa_attr_set",
+            "pa_class_cid", "pa_class_ctor", "pa_class_method",
+            "pa_class_names_shutdown", "pa_class_new", "pa_class_register_name",
+            "pa_complex_eq_unknown", "pa_instance_dunder_fn", "pa_instance_str",
+            "pa_instance_truth", "pa_is_complex", "pa_is_dict", "pa_is_exc",
+            "pa_is_instance_of", "pa_is_seq", "pa_is_str", "pa_isinstance",
+            "pa_isinstance_class", "pa_obj_class_id", "pa_obj_new",
+            "pa_str_eq_unknown", "pa_struct_copy", "pa_struct_new",
+        ),
+        "uncataloged": {},
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -2068,7 +2103,6 @@ def build(work):
                      "pa_file_read", "pa_nanbox_imm", "pa_tuple_new_filled",
                      "pa_str_true", "pa_str_false", "pa_rc_track",
                      "pa_dynamic_scalar",
-                     "pa_instance_truth", "pa_instance_str",
                      "pa_print_str", "pa_print_any", "pa_print_cpy_value",
                      "pa_print_i64", "path_destroy", "pa_str_from_cstr",
                      "pa_is_class_obj", "pa_lang_gaps_rt", "pa_exc_value_str",
@@ -2076,15 +2110,15 @@ def build(work):
                      "pa_stat_any_small_int", "pa_stat_any_raw_word",
                      "pa_stat_any_raw_double_like", "pa_stat_any_tagged",
                      "pa_nanbox_check_on", "unknown_kind_value_eq",
-                     "pa_dyn_call_float", "pa_instance_dunder_fn",
-                     "pa_is_instance_of", "dict_destroy", "dict_gc_release",
+                     "pa_dyn_call_float", "dict_destroy", "dict_gc_release",
                      "dict_key_eq", "chain_dict_eq", "pa_gc_mark_active",
                      "pa_gc_defer_free", "pa_panic_div0", "pa_panic_overflow",
                      "pa_pow_i64", "pa_cp_str",
                      "pa_strvec_enabled", "pa_text_span_on", "pa_region_on",
                      "closure_destroy", "closure_gc_release", "pa_in_user_del",
                      "temp_len", "temp_stack", "pa_builtin_iter_list",
-                     "pa_dyn_call_getitem", "exit", "match_dtor", "pa_call1"})
+                     "pa_dyn_call_getitem", "exit", "match_dtor", "pa_call1",
+                     "pa_dyn_lookup", "exc_is_a", "pa_gc_unref_child", "strrchr"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",
@@ -2117,6 +2151,7 @@ def build(work):
     private.append("pilot_json_escape_str")
     private.append("pilot_str_method_extra")
     private.append("pilot_big_divmod_multi")
+    private.append("pilot_class_name_by_cid")
     private.extend("pilot_" + public for _, _, publics in FORMAT_ABI.values() for public, _ in publics)
     private.extend("pilot_" + public for public in dict.fromkeys((*P2_PUBLICS, *P2_FALLBACKS))
                    if aliases.get(public) == "pilot_" + public)
