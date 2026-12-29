@@ -1209,6 +1209,52 @@ P2_PACKAGES = {
         },
         "guards": {},
     },
+    "closure_finish": {
+        "source": SOURCE.with_name("closure_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_closure_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_closure_finish.py",
+        "kernels": {
+            "rt_closure_size": ("i", "i", (("pa_closure_new", "pii"),)),
+        },
+        "fallbacks": ("pa_closure_new",),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "del_finish": {
+        "source": SOURCE.with_name("del_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_del_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_del_finish.py",
+        "kernels": {
+            "rt_del_should_call": ("i", "ii", (("pa_instance_call_del", "vp"),)),
+        },
+        "fallbacks": ("pa_instance_call_del",),
+        "uncataloged": {
+            "pa_instance_call_del": "vp",
+        },
+        "guards": {},
+    },
+    "str_core_finish": {
+        "source": SOURCE.with_name("str_core_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_str_core_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_str_core_finish.py",
+        "kernels": {
+            "rt_chr_valid": ("i", "i", (("pa_chr", "pi"),)),
+            "rt_text_park_ok": ("i", "iiii", (("pa_text_release", "vp"),)),
+            "rt_text_reserve_limit": ("i", "ii", (("pa_text_reserve", "ppi"),)),
+            "rt_text_grow_cap": ("i", "iii", (("pa_text_reserve", "ppi"),)),
+        },
+        "fallbacks": (
+            "pa_chr", "pa_sys_intern", "pa_text_release",
+            "pa_text_reserve", "pa_text_shutdown",
+        ),
+        "uncataloged": {
+            "pa_sys_intern": "pp",
+            "pa_text_release": "vp",
+            "pa_text_reserve": "ppi",
+            "pa_text_shutdown": "v",
+        },
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -1848,7 +1894,8 @@ def build(work):
                      "dict_key_eq", "chain_dict_eq", "pa_gc_mark_active",
                      "pa_gc_defer_free", "pa_panic_div0", "pa_panic_overflow",
                      "pa_pow_i64", "pa_cp_str", "pa_strvec_push_span",
-                     "pa_strvec_enabled", "pa_text_span_on"})
+                     "pa_strvec_enabled", "pa_text_span_on", "pa_region_on",
+                     "closure_destroy", "closure_gc_release", "pa_in_user_del"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",

@@ -339,6 +339,12 @@ The P1 packages extend the pilot into the core data path:
 - `os_path_finish`: join separator writer, relative-path component writer and
   tilde expansion closing `rt_os_path.c` (12/12 bound); `abspath`/`realpath`
   keep `getcwd` and libc path resolution.
+- `closure_finish`: capture-count validation and payload allocation closing
+  `rt_closure.c` (1/1 bound).
+- `del_finish`: non-reentrant `__del__` hook dispatch closing `rt_del.c`
+  (1/1 bound).
+- `str_core_finish`: codepoint validation for `chr`, identity intern and the
+  per-mutator text-arena pool helpers closing `rt_str.c` (11/11 bound).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
