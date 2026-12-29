@@ -261,6 +261,14 @@ The P1 packages extend the pilot into the core data path:
 - `itertools_core`: iterative odometer, combination (with/without replacement),
   lexicographic Narayana `r`-permutation index progression and `int`/`float`
   prefix-sum kernels for `pa_itertools_*`.
+- `re_match_escape`: `pa_re_escape` byte escaping writer and `rt_re_match.c`
+  capture-bounds, codepoint offset and group-name equality kernels.
+- `any_nanbox`: pure NaN-boxing bit-manipulation kernels for
+  `pa_nanbox_encode_{none,bool}`, `pa_nanbox_int_lenient`,
+  `pa_nanbox_untag_value`, `pa_nanbox_tagged_ptr`, `pa_nanbox_untag_ptr_raw`
+  and `pa_any_encode_heap`.
+- `str_list_misc`: forward/reverse byte search for `pa_find_bytes` and
+  `pa_str_partition`, plus length-mismatch scanning for `pa_zip_star_strict`.
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,

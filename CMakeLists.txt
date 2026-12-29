@@ -564,3 +564,13 @@ add_custom_target(clean-modcache
   COMMAND ${CMAKE_COMMAND} -E remove_directory "${PYADAMAS_MODCACHE_DIR}"
   COMMENT "Removing pyadamas module cache"
 )
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$" AND _pa_enable_compiler)
+  add_custom_target(pyadamas_rt_selfhost
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost.py"
+    DEPENDS compiler "${PYADAMAS_RT_OBJ}"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+    COMMENT "Building and verifying opt-in self-hosted runtime pilot"
+    VERBATIM
+  )
+endif()

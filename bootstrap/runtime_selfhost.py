@@ -585,6 +585,68 @@ P2_PACKAGES = {
         },
         "guards": {},
     },
+    "re_match_escape": {
+        "source": SOURCE.with_name("re_match_escape.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_re_match_escape.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_re_match_escape.py",
+        "kernels": {
+            "rt_re_escape": ("i", "piwi", (("pa_re_escape", "ip"),)),
+            "rt_re_count_cp": ("i", "pii", (
+                ("pa_re_start", "ipi"), ("pa_re_end", "ipi"), ("pa_re_span", "ipi"))),
+            "rt_re_group_bounds": ("i", "qiioi", (
+                ("pa_re_group", "ipi"), ("pa_re_group_str", "ipp"),
+                ("pa_re_groups", "ip"), ("pa_re_groupdict", "ip"),
+                ("pa_re_start", "ipi"), ("pa_re_end", "ipi"), ("pa_re_span", "ipi"))),
+            "rt_re_name_eq": ("i", "pipi", (("pa_re_group_str", "ipp"),)),
+        },
+        "fallbacks": (
+            "pa_re_escape", "pa_re_group", "pa_re_group_str", "pa_re_groups",
+            "pa_re_groupdict", "pa_re_lastindex", "pa_re_lastgroup",
+            "pa_re_start", "pa_re_end", "pa_re_span",
+        ),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "any_nanbox": {
+        "source": SOURCE.with_name("any_nanbox.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_any_nanbox.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_any_nanbox.py",
+        "kernels": {
+            "rt_nb_encode_none": ("i", "ii", (("pa_nanbox_encode_none", "ii"),)),
+            "rt_nb_encode_bool": ("i", "iii", (("pa_nanbox_encode_bool", "ii"),)),
+            "rt_nb_untag_int": ("i", "u", (
+                ("pa_nanbox_int_lenient", "ii"), ("pa_nanbox_untag_value", "ii"))),
+            "rt_nb_tag_ptr": ("u", "u", (
+                ("pa_nanbox_tagged_ptr", "ip"), ("pa_any_encode_heap", "ip"))),
+            "rt_nb_untag_ptr": ("u", "u", (("pa_nanbox_untag_ptr_raw", "pi"),)),
+        },
+        "fallbacks": (
+            "pa_nanbox_encode_none", "pa_nanbox_encode_bool", "pa_nanbox_int_lenient",
+            "pa_nanbox_untag_value", "pa_nanbox_tagged_ptr", "pa_nanbox_untag_ptr_raw",
+            "pa_any_encode_heap",
+        ),
+        "uncataloged": {
+            "pa_nanbox_encode_none": "ii", "pa_nanbox_encode_bool": "ii",
+            "pa_nanbox_int_lenient": "ii", "pa_nanbox_untag_value": "ii",
+            "pa_nanbox_tagged_ptr": "ip", "pa_nanbox_untag_ptr_raw": "pi",
+            "pa_any_encode_heap": "ip",
+        },
+        "guards": {},
+    },
+    "str_list_misc": {
+        "source": SOURCE.with_name("str_list_misc.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_str_list_misc.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_str_list_misc.py",
+        "kernels": {
+            "rt_find_bytes_fwd": ("i", "pipii", (
+                ("pa_find_bytes", "ipipii"), ("pa_str_partition", "pppi"))),
+            "rt_find_bytes_rev": ("i", "pipi", (("pa_str_partition", "pppi"),)),
+            "rt_zip_first_mismatch": ("i", "qi", (("pa_zip_star_strict", "ppi"),)),
+        },
+        "fallbacks": ("pa_find_bytes", "pa_str_partition", "pa_zip_star_strict"),
+        "uncataloged": {"pa_find_bytes": "ipipii"},
+        "guards": {},
+    },
     "dict_set_extra": {
         "source": SOURCE.with_name("dict_set_extra.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_dict_set_extra.c",
@@ -1055,11 +1117,13 @@ def build(work):
                      "pa_rc_dec", "list_value_eq", "pa_deque_new",
                      "pa_gc_write_barrier", "pa_str_encode", "str_count_cp",
                      "pa_any_from_f64", "pa_dict_new", "pa_dict_set",
-                     "pa_dyn_bool", "pa_dyn_none", "pa_file_read"})
+                     "pa_dyn_bool", "pa_dyn_none", "pa_file_read",
+                     "pa_nanbox_imm", "pa_any_as_list", "pa_zipn_list",
+                     "pa_tuple_new_filled"})
     allowed = required | {"memcpy", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt",
-                          "strncmp", "strtod",
+                          "strncmp", "strtod", "memchr", "memmem",
                           "snprintf", "strlen", "__stack_chk_fail",
                           "_GLOBAL_OFFSET_TABLE_"} | {
         "original_" + p for p in FALLBACKS}
