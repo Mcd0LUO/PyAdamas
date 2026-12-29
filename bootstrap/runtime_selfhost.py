@@ -872,7 +872,6 @@ P2_PACKAGES = {
         ),
         "uncataloged": {
             "pa_any_path_str": "pi",
-            "pa_path_cmp": "ipp",
         },
         "guards": {},
     },

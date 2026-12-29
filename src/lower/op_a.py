@@ -454,11 +454,12 @@ def gen_compare(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # By-value datetime/timedelta comparison: three-way compare entry + compare
     # with 0. Must come before the numeric-domain check since dt/td are not numeric.
     if natcls_dt_ty(lt) == 1 or natcls_dt_ty(rt) == 1 or \
-            natcls_td_ty(lt) == 1 or natcls_td_ty(rt) == 1:
+            natcls_td_ty(lt) == 1 or natcls_td_ty(rt) == 1 or \
+            lt == "pathlib.Path" or rt == "pathlib.Path":
         dcv2: int = natcls_dt_cmp_gen(m, f, env, n, kind, lt, rt)
         if dcv2 >= 0:
             return dcv2
-        unsup("comparison on datetime/timedelta")
+        unsup("comparison on datetime/timedelta/Path")
     # Ordering comparison on containers: rejected at lower time; the canonical
     # corpus never contains it (rejected here), so fail-closed.
     if ty_is_list_ty(lt) == 1 or ty_is_list_ty(rt) == 1:

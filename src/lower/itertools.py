@@ -790,10 +790,11 @@ def natcls_dt_cmp_gen(m: IrMod, f: IrFn, env: Env, n: Node, kind: str,
         return -1
     is_dt: int = natcls_dt_ty(lt)
     is_td: int = natcls_td_ty(lt)
-    if is_dt == 0 and is_td == 0:
+    is_path: int = 1 if lt == "pathlib.Path" else 0
+    if is_dt == 0 and is_td == 0 and is_path == 0:
         return -1
-    sym: str = "pa_datetime_cmp" if is_dt == 1 else "pa_timedelta_cmp"
-    lv: int = gen_expr(m, f, env, n.kids[0])
+    sym: str = "pa_path_cmp" if is_path == 1 else ("pa_datetime_cmp" if is_dt == 1 else "pa_timedelta_cmp")
+    lv: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
     rv: int = gen_expr(m, f, env, n.kids[1])
     cv: int = e_call_rt(m, f, sym, IR_INT, [lv, rv])
     z: int = e_const_int(m, f, 0)

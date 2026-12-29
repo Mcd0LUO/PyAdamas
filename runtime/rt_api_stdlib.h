@@ -143,7 +143,7 @@ int64_t pa_path_is_absolute(PyAdamasPath* p);
 PyAdamasPath* pa_path_relative_to(PyAdamasPath* p, PyAdamasStr* base);
 PyAdamasPath* pa_path_resolve(PyAdamasPath* p);
 /* PurePath lexicographical _parts comparison (-1/0/1). */
-int pa_path_cmp(PyAdamasPath* a, PyAdamasPath* b);
+int64_t pa_path_cmp(PyAdamasPath* a, PyAdamasPath* b);
 PyAdamasPath* pa_path_absolute(PyAdamasPath* p);
 int64_t pa_path_touch(PyAdamasPath* p);
 int64_t pa_path_exists(PyAdamasPath* p);

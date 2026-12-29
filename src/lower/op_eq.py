@@ -767,7 +767,8 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
     # datetime/timedelta ==/!= must precede operand evaluation because
     # natcls_dt_cmp_gen evaluates its own operands.
     if natcls_dt_ty(lt) == 1 or natcls_dt_ty(rt) == 1 or \
-            natcls_td_ty(lt) == 1 or natcls_td_ty(rt) == 1:
+            natcls_td_ty(lt) == 1 or natcls_td_ty(rt) == 1 or \
+            lt == "pathlib.Path" or rt == "pathlib.Path":
         dcv3: int = natcls_dt_cmp_gen(m, f, env, n, kind, lt, rt)
         if dcv3 >= 0:
             return dcv3

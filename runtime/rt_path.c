@@ -415,7 +415,7 @@ static int path_seg_next(const PyAdamasStr* s, int64_t* pos, const char** out,
     return 1;
 }
 
-int pa_path_cmp(PyAdamasPath* a, PyAdamasPath* b) {
+int64_t pa_path_cmp(PyAdamasPath* a, PyAdamasPath* b) {
     const PyAdamasStr* x = a ? a->path : NULL;
     const PyAdamasStr* y = b ? b->path : NULL;
     int64_t xi = 0, yi = 0;
