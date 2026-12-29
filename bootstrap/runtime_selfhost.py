@@ -1184,6 +1184,31 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {},
     },
+    "os_path_finish": {
+        "source": SOURCE.with_name("os_path_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_os_path_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_os_path_finish.py",
+        "kernels": {
+            "rt_path_join_append": ("i", "piiiwi", (
+                ("pa_os_path_join", "pp"),)),
+            "rt_path_relpath_write": ("i", "pipiwi", (
+                ("pa_os_path_relpath", "ppp"),)),
+            "rt_path_expand_user": ("i", "pipiiwi", (
+                ("pa_os_path_expanduser", "pp"),)),
+        },
+        "fallbacks": (
+            "pa_os_path_join", "pa_os_path_abspath", "pa_os_path_relpath",
+            "pa_os_path_expanduser", "pa_os_path_realpath",
+        ),
+        "uncataloged": {
+            "pa_os_path_join": "pp",
+            "pa_os_path_abspath": "pp",
+            "pa_os_path_relpath": "ppp",
+            "pa_os_path_expanduser": "pp",
+            "pa_os_path_realpath": "pp",
+        },
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -1831,6 +1856,7 @@ def build(work):
                           "fma", "remainder", "hypot",
                           "strncmp", "strtod", "memchr", "memmem", "strchr", "strpbrk",
                           "snprintf", "strlen", "fputs", "fwrite", "fprintf", "stdout", "stderr", "__stack_chk_fail",
+                          "getcwd", "realpath", "strerror", "__errno_location",
                           "__divmodti4", "__floattidf",
                           "_GLOBAL_OFFSET_TABLE_"} | {
         "original_" + p for p in FALLBACKS}

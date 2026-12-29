@@ -1,4 +1,4 @@
-/* R4: list reductions and in-place reversal borrow validated storage; ranges use plain words. */
+/* List reductions and in-place reversal borrow validated storage; ranges use plain words. */
 #include "rt_internal.h"
 
 typedef const int64_t* Words;

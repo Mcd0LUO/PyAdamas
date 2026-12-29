@@ -1,4 +1,4 @@
-/* R2: C owns allocation and publication. Only fresh outputs and private scratch are writable. */
+/* C owns allocation and publication. Only fresh outputs and private scratch are writable. */
 #define PA_RC_NO_INLINE
 #include "rt_internal.h"
 #include <string.h>

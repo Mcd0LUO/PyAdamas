@@ -1,4 +1,4 @@
-/* R3: typed word scans borrow list storage; range queries take plain words. */
+/* Typed word scans borrow list storage; range queries take plain words. */
 #include "rt_internal.h"
 #include <string.h>
 

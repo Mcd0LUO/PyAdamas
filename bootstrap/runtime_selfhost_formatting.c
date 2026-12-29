@@ -1,4 +1,4 @@
-/* R5: decimal/base formatting and integer rounding; C owns allocation and cache paths. */
+/* Decimal/base formatting and integer rounding; C owns allocation and cache paths. */
 #include "rt_internal.h"
 #include <string.h>
 

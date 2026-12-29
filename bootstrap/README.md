@@ -336,6 +336,9 @@ The P1 packages extend the pilot into the core data path:
   `pa_len_bytes` closing `rt_str_bytes.c` (7/7 bound).
 - `str_codec_finish`: encode share check and codec argument type-name
   classification closing `rt_str_codec.c` (5/5 bound).
+- `os_path_finish`: join separator writer, relative-path component writer and
+  tilde expansion closing `rt_os_path.c` (12/12 bound); `abspath`/`realpath`
+  keep `getcwd` and libc path resolution.
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
