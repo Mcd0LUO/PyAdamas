@@ -255,6 +255,12 @@ The P1 packages extend the pilot into the core data path:
   Latin-1 expansion and UTF-8/ASCII decoding for `pa_bytes_decode`,
   `pa_bytes_decode_ex` and `pa_str_encode_ex`; exact `UnicodeDecodeError`,
   `UnicodeEncodeError` and `LookupError` formatting fall back to original C.
+- `json_parser`: whitespace skipping, strict JSON number lexing, `\uXXXX` hex
+  decoding and two-pass JSON string validation/unescaping for `pa_json_loads`,
+  `pa_json_parse` and `pa_json_load`; diagnostic formatting and `strtod` stay in C.
+- `itertools_core`: iterative odometer, combination (with/without replacement),
+  lexicographic Narayana `r`-permutation index progression and `int`/`float`
+  prefix-sum kernels for `pa_itertools_*`.
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,

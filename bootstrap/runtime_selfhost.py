@@ -538,6 +538,53 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {},
     },
+    "json_parser": {
+        "source": SOURCE.with_name("json_parser.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_json_parser.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_json_parser.py",
+        "kernels": {
+            "rt_jp_ws": ("i", "pii", (
+                ("pa_json_loads", "ipp"), ("pa_json_parse", "ip"), ("pa_json_load", "ip"))),
+            "rt_jp_num_scan": ("i", "pii", (
+                ("pa_json_loads", "ipp"), ("pa_json_parse", "ip"), ("pa_json_load", "ip"))),
+            "rt_jp_hex4": ("i", "pii", (
+                ("pa_json_loads", "ipp"), ("pa_json_parse", "ip"), ("pa_json_load", "ip"))),
+            "rt_jp_str_measure": ("i", "piioi", (
+                ("pa_json_loads", "ipp"), ("pa_json_parse", "ip"), ("pa_json_load", "ip"))),
+            "rt_jp_str_unescape": ("i", "piiwi", (
+                ("pa_json_loads", "ipp"), ("pa_json_parse", "ip"), ("pa_json_load", "ip"))),
+        },
+        "fallbacks": ("pa_json_loads", "pa_json_parse", "pa_json_load"),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "itertools_core": {
+        "source": SOURCE.with_name("itertools_core.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_itertools_core.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_itertools_core.py",
+        "kernels": {
+            "rt_iter_odometer_next": ("i", "mqi", (("pa_itertools_product", "ppii"),)),
+            "rt_iter_comb_next": ("i", "miii", (
+                ("pa_itertools_combinations", "ppii"),
+                ("pa_itertools_combinations_wr", "ppii"))),
+            "rt_iter_perm_next": ("i", "mii", (("pa_itertools_permutations", "ppii"),)),
+            "rt_iter_accum_i64": ("i", "qioi", (("pa_itertools_accumulate", "ppi"),)),
+            "rt_iter_accum_f64": ("i", "giri", (("pa_itertools_accumulate", "ppi"),)),
+        },
+        "fallbacks": (
+            "pa_itertools_product", "pa_itertools_permutations",
+            "pa_itertools_combinations", "pa_itertools_combinations_wr",
+            "pa_itertools_accumulate",
+        ),
+        "uncataloged": {
+            "pa_itertools_product": "ppii",
+            "pa_itertools_permutations": "ppii",
+            "pa_itertools_combinations": "ppii",
+            "pa_itertools_combinations_wr": "ppii",
+            "pa_itertools_accumulate": "ppi",
+        },
+        "guards": {},
+    },
     "dict_set_extra": {
         "source": SOURCE.with_name("dict_set_extra.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_dict_set_extra.c",
@@ -1006,10 +1053,13 @@ def build(work):
                      "pa_big_to_i64", "pa_char_str", "str_new_ascii",
                      "format_double", "pa_any_int_box_value", "pa_file_write",
                      "pa_rc_dec", "list_value_eq", "pa_deque_new",
-                     "pa_gc_write_barrier", "pa_str_encode", "str_count_cp"})
+                     "pa_gc_write_barrier", "pa_str_encode", "str_count_cp",
+                     "pa_any_from_f64", "pa_dict_new", "pa_dict_set",
+                     "pa_dyn_bool", "pa_dyn_none", "pa_file_read"})
     allowed = required | {"memcpy", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt",
+                          "strncmp", "strtod",
                           "snprintf", "strlen", "__stack_chk_fail",
                           "_GLOBAL_OFFSET_TABLE_"} | {
         "original_" + p for p in FALLBACKS}
