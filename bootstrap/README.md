@@ -282,6 +282,19 @@ The P1 packages extend the pilot into the core data path:
   for `pa_repr_bytes`.
 - `str_numconv_extra`: decimal rounding writer for `pa_round_f64`, fractional
   hex padding for `pa_float_hex`, `pa_str_from_bool` and `pa_str_from_none`.
+- `deque_finish`: remaining `rt_deque.c` ring-buffer exports (21/21 bound).
+- `slice_finish`: slice markers/fields, `pa_list_slice_assign`,
+  `pa_list_slice_del`, `pa_str_to_list`, `pa_str_wrap_list`, `pa_range_new` and
+  `pa_range_repr` (`rt_slice.c` 31/31 bound).
+- `str_numconv_finish`: trailing-whitespace trim for `pa_float_fromhex` and
+  shortest-round-trip decimal assembly for `pa_str_from_f64` (`rt_str_numconv.c`
+  16/16 bound).
+- `dict_set_ops`: set algebra and key conversion/checking wrappers closing
+  `rt_dict_set.c` (9/9 bound).
+- `datetime_finish`: calendar/strftime/sentinel-strip and timedelta division
+  wrappers (`rt_datetime.c` 24/25 bound; `pa_datetime_now` keeps host clock).
+- `stdlib_finish`: remaining `itertools`/`collections.Counter` wrappers closing
+  `rt_stdlib.c` (17/17 bound).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
