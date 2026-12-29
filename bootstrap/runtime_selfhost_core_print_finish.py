@@ -1,0 +1,5 @@
+print(1, 2.5, True, False, None)
+print("hello", "h\u00e9llo")
+print([1, 2.5, "x", None], {"a": 1}, (1, "b"))
+print(-99999999999999999999)
+print(len([1, 2, 3]))

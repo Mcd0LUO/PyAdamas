@@ -1576,6 +1576,55 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {},
     },
+    "core_print_finish": {
+        "source": SOURCE.with_name("core_print_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_core_print_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_core_print_finish.py",
+        "kernels": {
+            "rt_print_heap_action": ("i", "i", (("pa_print_any", "vi"),)),
+            "rt_print_cpy_is_float": ("i", "i", (("pa_print_any", "vi"),)),
+            "rt_print_is_zero": ("i", "i", (("pa_print_any", "vi"),)),
+            "rt_print_concurrent": ("i", "i", (
+                ("pa_print_lock", "v"), ("pa_print_unlock", "v"))),
+        },
+        "fallbacks": (
+            "pa_print_any", "pa_print_cpy_value", "pa_print_lock",
+            "pa_print_unlock",
+        ),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "list_finish": {
+        "source": SOURCE.with_name("list_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_list_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_list_finish.py",
+        "kernels": {
+            "rt_list_new_plan": ("i", "iiii", (("pa_list_new", "pii"),)),
+            "rt_list_filled_size_ok": ("i", "i", (("pa_list_new", "pii"),)),
+            "rt_list_kind0_untracked": ("i", "i", (("pa_list_new", "pii"),)),
+            "rt_list_append_grow_cap": ("i", "iii", (
+                ("pa_list_append", "vpii"),)),
+            "rt_list_append_kind_plan": ("i", "iiii", (
+                ("pa_list_append", "vpii"),)),
+            "rt_list_append_bits_action": ("i", "iiiii", (
+                ("pa_list_append", "vpii"),)),
+            "rt_list_append_bit_is_heap": ("i", "ii", (
+                ("pa_list_append", "vpii"),)),
+            "rt_list_drop_bits_plan": ("i", "i", (
+                ("pa_list_append", "vpii"),)),
+            "rt_list_suffix_fast_ok": ("i", "iiiiii", (
+                ("pa_list_self_suffix", "ppii"),)),
+            "rt_list_suffix_pool_fits": ("i", "iii", (
+                ("pa_list_self_suffix", "ppii"),)),
+        },
+        "fallbacks": (
+            "pa_list_append", "pa_list_buf_pool_shutdown", "pa_list_drop_bits",
+            "pa_list_new", "pa_list_new_filled", "pa_list_self_suffix",
+            "pa_tuple_new_filled",
+        ),
+        "uncataloged": {},
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -2182,8 +2231,8 @@ def build(work):
     imports = {row[0] for row in symbols(bridge, "-u")}
     required = {"pa_raise_c", "dict_hash_value", "panic_c", "slice_bounds", "str_alloc_raw",
                 "str_cp_to_byte", "str_seal_n", "pa_rc_temp", "pa_rc_temp_take", "pa_env_str_fused", "pa_rc_inc"} | {"kernel_" + name for name in WRAPPED}
-    required.update({"pa_rt_join_flat", "pa_list_new", "pa_list_append", "pa_rc_mark", "pa_rc_cleanup",
-                     "str_new", "str_new_bytes", "pa_list_drop_bits", "pa_cpu_avx2",
+    required.update({"pa_rt_join_flat", "pa_rc_mark", "pa_rc_cleanup",
+                     "str_new", "str_new_bytes", "pa_cpu_avx2",
                      "pa_str_int_cache_limit", "pa_nanbox_int_tag",
                      "pa_gc_phase_fast", "pa_rc_atomic_enabled", "pa_rc_dec_slow", "pa_rc_inc_slow",
                      "pa_rc_stats_on_fast", "str_seal",
@@ -2198,10 +2247,10 @@ def build(work):
                      "format_double", "pa_file_write",
                      "pa_rc_dec", "list_value_eq", "dq_destroy",
                      "pa_gc_write_barrier", "str_count_cp",
-                     "pa_file_read", "pa_nanbox_imm", "pa_tuple_new_filled",
+                     "pa_file_read", "pa_nanbox_imm",
                      "pa_rc_track",
                      "pa_dynamic_scalar",
-                     "pa_print_str", "pa_print_any", "pa_print_cpy_value",
+                     "pa_print_str",
                      "pa_print_i64", "path_destroy",
                      "pa_lang_gaps_rt", "pa_exc_value_str",
                      "gc_sweeping", "pa_stat_any_to_f64", "pa_stat_any_heap_legacy",
@@ -2232,7 +2281,16 @@ def build(work):
                      "pa_trace_free", "pa_mt_concurrent_mode",
                      "pa_stat_any_from_f64", "pa_stat_any_from_f64_hit",
                      "pa_stat_any_from_f64_alloc", "pa_nanbox_int_tag",
-                     "pa_nanbox_imm"})
+                     "pa_nanbox_imm", "list_destroy", "list_gc_release",
+                     "pa_alloc_fast", "pa_list_inline8_alloc_fast", "pa_print_f64",
+                     "pa_rc_dec_heap_batch", "pa_rc_dec_heap_batch_ranges",
+                     "pa_rc_dec_heap_slice_fast", "pa_rc_slow_mode",
+                     "pa_tuple_itup_pool", "pa_tuple_itup_pool_count",
+                     "pthread_mutex_init", "pthread_mutex_lock",
+                     "pthread_mutex_unlock", "pthread_mutexattr_destroy",
+                     "pthread_mutexattr_init", "pthread_mutexattr_settype",
+                     "pthread_once", "rc_alloc_ex", "rc_alloc_untracked",
+                     "rc_alloc_untracked_ex"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",

@@ -379,6 +379,11 @@ The P1 packages extend the pilot into the core data path:
 - `any_finish`: float-box direct-mapped cache with lazy GC roots, statistics
   init/dump and nanbox mode switches closing the remaining 6 exports of
   `rt_any.c` (all `pa_any_*`/nanbox helpers bound).
+- `core_print_finish`: recursive print mutex, value-kind dispatch kernel and
+  `pa_print_cpy_value` wrapper closing `rt_core_print.c` (4/4 bound).
+- `list_finish`: list/tuple allocation, append kind/bitmap tracking, bitmap
+  drop and ITUPLE suffix recycling wrappers closing the remaining 7 exports of
+  `rt_list.c` (24/24 bound; buffer pooling stays in C).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
