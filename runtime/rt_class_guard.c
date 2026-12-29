@@ -15,6 +15,12 @@ void pa_dyn_check(void* v, int64_t kind, int64_t cid) {
         pa_raise_c("TypeError", "dynamic value is not a list for the annotated container");
     PyAdamasList* l = (PyAdamasList*)v;
     if (kind == 5) {
+        if (cid == 3) {
+            /* Raw double lists use elem_kind 4; reject untyped/boxed lists so pointers
+               are never reinterpreted as IEEE-754 floats. */
+            if (l->elem_kind == 4 || (l->elem_kind == 3 && l->len == 0)) return;
+            pa_raise_c("TypeError", "dynamic list element does not match annotation");
+        }
         /* Reject boxed floats/values when checking dynamic list against list[int]. */
         if (l->elem_kind == 4)
             pa_raise_c("TypeError", "raw float list requires element conversion");

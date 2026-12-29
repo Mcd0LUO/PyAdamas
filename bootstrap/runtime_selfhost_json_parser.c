@@ -250,7 +250,7 @@ static int64_t jp_value(JP* s, const char* d, size_t n) {
         if (k == 'l') {
             const char* cd = d + 2;
             size_t cn = n - 3;
-            int kind = desc_heap(cd, cn) ? 1 : 0;
+            int kind = desc_heap(cd, cn) ? 1 : (cd[0] == 'f' ? 4 : 0);
             PyAdamasList* out = pa_list_new(0, kind);
             pa_rc_temp(out);
             PA_PIN_SCOPE(out);

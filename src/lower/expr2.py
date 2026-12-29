@@ -100,6 +100,12 @@ def dyn_assign_check(m: IrMod, f: IrFn, v: int, src_ty: str, want: str) -> None:
     et: str = want[5:len(want) - 1]
     if dyn_target_needs_desc(m, et) and dyn_emit_nested_check(m, f, v, want):
         return
+    if et == IR_INT or et == IR_BOOL or et == IR_FLOAT:
+        scode: int = tt_type_code(et)
+        if scode > 0:
+            e_call_rt_void(m, f, "pa_dyn_check",
+                           [v, e_const_int(m, f, 5), e_const_int(m, f, scode)])
+        return
     if not dyn_heap_elem(m.imports, et):
         return
     if et == IR_STR or et == "bytes":
