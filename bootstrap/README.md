@@ -350,6 +350,11 @@ The P1 packages extend the pilot into the core data path:
 - `time_finish`: timespec conversion, timestamp range validation, civil-date/
   month-length/weekday kernels and libc clock/calendar wrappers closing
   `rt_time.c` (17/17 bound).
+- `class_container_finish`: dynamic iteration, indexing, length, membership,
+  set/delete-index and dict-item dispatch closing `rt_class_container.c`
+  (8/8 bound).
+- `json_finish`: dynamic JSON helper opcode dispatch with truthiness, type
+  name, length and access decision kernels closing `rt_json.c` (1/1 bound).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
