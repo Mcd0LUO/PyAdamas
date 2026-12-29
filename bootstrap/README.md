@@ -399,6 +399,37 @@ The P1 packages extend the pilot into the core data path:
   stays in C).
 - `async_finish`: event-loop timeout/state kernels with run/rethrow wrappers
   closing `rt_async.c` (2/2 bound; scheduling helpers stay in C).
+- `task_finish`: task, future, lock, event, queue, semaphore and taskgroup
+  wrappers closing `rt_task.c` (43/43 bound); result-kind, cancel-defer,
+  queue-full/empty and semaphore-permit decisions run as kernels.
+- `gen_finish`: generator/coroutine frame, builtin iterator and PEP 479
+  wrappers closing `rt_gen.c` (20/20 bound); frame magic, await magic, dynamic
+  scalar boxing and default-flag decisions run as kernels.
+- `path_finish`: filesystem Path wrappers closing the remaining 14 exports of
+  `rt_path.c` (29/29 bound); glob segment matching and dot-name checks run as
+  kernels.
+- `os_finish`: filesystem/fd `os` wrappers closing `rt_os.c` (28/28 bound);
+  stat mode classification decisions run as kernels.
+- `os_system_finish`: process, environment and system wrappers closing
+  `rt_os_system.c` (18/18 bound); CPU-count, urandom and env-name validation
+  decisions run as kernels.
+- `file_finish`: file object wrappers closing `rt_file.c` (25/25 bound); mode
+  parsing, access flags, newline normalization and byte equality run as
+  kernels.
+- `tempstack_finish`: temporary-stack wrappers closing `rt_tempstack.c` (6/6
+  bound); cleanup mark validation and take-scan decisions run as kernels.
+- `weakref_finish`: weakref side-table wrappers closing `rt_core_weakref.c`
+  (6/6 bound); match and shared-reuse decisions run as kernels.
+- `diag_finish`: RC/exception diagnostic wrappers closing `rt_diag.c` (9/9
+  bound); allocation filter decisions run as kernels.
+- `debug_finish`: traceback registry, capture and print wrappers closing
+  `rt_debug.c` (9/9 bound); commit keep/trim policy runs as a kernel.
+- `core_unknown_finish`: unknown-value RC and heap probe wrappers closing
+  `rt_core_unknown.c` (5/5 bound); address range/alignment decisions run as a
+  kernel.
+- `sys_finish`: print, panic and sys wrappers closing the remaining 24 exports
+  of `rt_math.c`; bytes quoting/escape classes, float-info slots and
+  recursion-limit validation run as kernels.
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
