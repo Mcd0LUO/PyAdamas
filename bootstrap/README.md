@@ -269,6 +269,19 @@ The P1 packages extend the pilot into the core data path:
   and `pa_any_encode_heap`.
 - `str_list_misc`: forward/reverse byte search for `pa_find_bytes` and
   `pa_str_partition`, plus length-mismatch scanning for `pa_zip_star_strict`.
+- `bigint_finish`: remaining `rt_big.c` exports (`from_i64`, `from_u64`,
+  `to_i64`, `cmp_i64`, `eq`, `truth`, `from_f64`, `not`, `pow`, `pow_mod`,
+  `round`), bringing `rt_big.c` to 32/32 bound exports.
+- `slice_range`: range accessors, sequence-semantic `pa_range_eq`, min/max and
+  materialization, bytes pack/unpack/zero-fill, `pa_slice_bound_opt` and
+  `pa_str_contains`.
+- `math_extra`: Shewchuk exact `fsum`, `comb`/`perm`, `prod`/`sumprod`, `dist`,
+  `floor_div` adjustment, `float_mod`, `fabs`, `copysign`, `is_integer`, `ulp`,
+  `pa_bytes_at` and `pa_int_from_f64_check`.
+- `str_repr_bytes`: two-pass CPython-exact `b'...'` quoting and escaping writer
+  for `pa_repr_bytes`.
+- `str_numconv_extra`: decimal rounding writer for `pa_round_f64`, fractional
+  hex padding for `pa_float_hex`, `pa_str_from_bool` and `pa_str_from_none`.
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
