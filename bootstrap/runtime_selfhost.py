@@ -1360,6 +1360,59 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {},
     },
+    "math_finish": {
+        "source": SOURCE.with_name("math_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_math_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_math_finish.py",
+        "kernels": {
+            "rt_math_result_check": ("i", "uu", (
+                ("pa_math_sin", "ff"), ("pa_math_cos", "ff"), ("pa_math_tan", "ff"),
+                ("pa_math_cosh", "ff"), ("pa_math_sinh", "ff"), ("pa_math_exp", "ff"),
+                ("pa_math_exp2", "ff"), ("pa_math_expm1", "ff"), ("pa_math_pow", "fff"))),
+            "rt_math_pow_overflow": ("i", "uuu", (("pa_math_float_pow", "fff"),)),
+            "rt_math_acos_domain": ("i", "f", (
+                ("pa_math_acos", "ff"), ("pa_math_asin", "ff"))),
+            "rt_math_acosh_domain": ("i", "f", (("pa_math_acosh", "ff"),)),
+            "rt_math_atanh_domain": ("i", "f", (("pa_math_atanh", "ff"),)),
+            "rt_math_log_domain": ("i", "f", (
+                ("pa_math_log", "ff"), ("pa_math_log2", "ff"), ("pa_math_log10", "ff"))),
+            "rt_math_log_base_check": ("i", "ff", (
+                ("pa_math_log_explicit", "fff"), ("pa_math_log_base", "fff"))),
+            "rt_math_log1p_domain": ("i", "f", (("pa_math_log1p", "ff"),)),
+            "rt_math_sqrt_domain": ("i", "f", (("pa_math_sqrt", "ff"),)),
+            "rt_math_pow_zero_neg": ("i", "ff", (
+                ("pa_math_pow", "fff"), ("pa_math_float_pow", "fff"))),
+            "rt_math_fmod_action": ("i", "ff", (("pa_math_fmod", "fff"),)),
+            "rt_math_gamma_pole": ("i", "ff", (
+                ("pa_math_gamma", "ff"), ("pa_math_lgamma", "ff"))),
+        },
+        "fallbacks": (
+            "pa_math_acos", "pa_math_acosh", "pa_math_asin", "pa_math_asinh",
+            "pa_math_atan", "pa_math_atan2", "pa_math_atanh", "pa_math_cbrt",
+            "pa_math_cos", "pa_math_cosh", "pa_math_erf", "pa_math_erfc",
+            "pa_math_exp", "pa_math_exp2", "pa_math_expm1", "pa_math_float_pow",
+            "pa_math_fmod", "pa_math_gamma", "pa_math_hypot", "pa_math_lgamma",
+            "pa_math_log", "pa_math_log10", "pa_math_log1p", "pa_math_log2",
+            "pa_math_log_OLD", "pa_math_log_base", "pa_math_log_explicit",
+            "pa_math_pow", "pa_math_sin", "pa_math_sinh", "pa_math_sqrt",
+            "pa_math_tan", "pa_math_tanh",
+        ),
+        "uncataloged": {
+            "pa_math_acos": "ff", "pa_math_acosh": "ff", "pa_math_asin": "ff",
+            "pa_math_asinh": "ff", "pa_math_atan": "ff", "pa_math_atan2": "fff",
+            "pa_math_atanh": "ff", "pa_math_cbrt": "ff", "pa_math_cos": "ff",
+            "pa_math_cosh": "ff", "pa_math_erf": "ff", "pa_math_erfc": "ff",
+            "pa_math_exp": "ff", "pa_math_exp2": "ff", "pa_math_expm1": "ff",
+            "pa_math_float_pow": "fff", "pa_math_fmod": "fff", "pa_math_gamma": "ff",
+            "pa_math_hypot": "fff", "pa_math_lgamma": "ff", "pa_math_log": "ff",
+            "pa_math_log10": "ff", "pa_math_log1p": "ff", "pa_math_log2": "ff",
+            "pa_math_log_OLD": "ff", "pa_math_log_base": "fff",
+            "pa_math_log_explicit": "fff", "pa_math_pow": "fff",
+            "pa_math_sin": "ff", "pa_math_sinh": "ff", "pa_math_sqrt": "ff",
+            "pa_math_tan": "ff", "pa_math_tanh": "ff",
+        },
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -2013,6 +2066,9 @@ def build(work):
                           "getcwd", "realpath", "strerror", "__errno_location",
                           "time", "localtime_r", "gmtime_r", "strptime", "strftime",
                           "mktime", "nanosleep",
+                          "sin", "tan", "log2", "log10", "atan2", "acos", "asin", "atan",
+                          "acosh", "asinh", "atanh", "cbrt", "cosh", "sinh", "tanh",
+                          "exp2", "expm1", "log1p", "erf", "erfc", "tgamma", "lgamma",
                           "__divmodti4", "__floattidf",
                           "_GLOBAL_OFFSET_TABLE_"} | {
         "original_" + p for p in FALLBACKS}
