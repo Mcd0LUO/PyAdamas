@@ -242,6 +242,15 @@ class RuntimePilot(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected scalar arguments"):
             pilot.check_source(source.replace("ptr[u32]", "ptr[uint32]"), rows, {"rt_test": "pa_test"})
 
+    def test_readonly_u32_pointers(self):
+        source = ("def rt_ro(a: ptr[u32], b: ptr[u32], n: int) -> int:\n"
+                  "    return 0\n")
+        rows = {"pa_ro": ("i", "zzi")}
+        pilot.check_source(source, rows, {"rt_ro": "pa_ro"})
+        for bad in ("a[0] = 1", "b[0] = 1", "alias = a", "return b"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "borrowed|read-only"):
+                pilot.check_source(source.replace("return 0", bad + "\n    return 0"), rows, {"rt_ro": "pa_ro"})
+
     def test_reject_wrong_binding(self):
         rows = [["entry", "T", "20"], ["pilot", "t", "30"]]
         with patch.object(pilot, "symbols", return_value=rows):

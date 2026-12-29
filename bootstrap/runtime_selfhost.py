@@ -419,6 +419,33 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {"rt_mag_div1": {"pa_panic_div0", "pa_panic_overflow"}},
     },
+    "bigint_extra": {
+        "source": SOURCE.with_name("bigint_extra.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_bigint_extra.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_bigint_extra.py",
+        "kernels": {
+            "rt_mag_lshift_bits": ("i", "xzii", (
+                ("pa_big_truediv", "fpp"), ("pa_big_cmp_f64", "ipf"))),
+            "rt_mag_rshift_bits": ("i", "xzii", (("pa_big_truediv", "fpp"),)),
+            "rt_mag_knuth_step": ("u", "xzii", (("pa_big_truediv", "fpp"),)),
+            "rt_big_top64_sticky": ("u", "zii", (("pa_big_to_f64", "fp"),)),
+            "rt_big_low_nonzero": ("i", "zii", (
+                ("pa_big_exact_f64", "ipp"), ("pa_big_truediv", "fpp"))),
+            "rt_big_parse_scan": ("i", "piioi", (
+                ("pa_big_from_str", "ppi"), ("pa_big_from_cstr", "ppi"))),
+            "rt_big_muladd1": ("i", "xiiuu", (
+                ("pa_big_from_str", "ppi"), ("pa_big_from_cstr", "ppi"))),
+        },
+        "fallbacks": (
+            "pa_big_truediv", "pa_big_to_f64", "pa_big_exact_f64",
+            "pa_big_cmp_f64", "pa_big_from_str", "pa_big_from_cstr",
+        ),
+        "uncataloged": {
+            "pa_big_exact_f64": "ipp",
+            "pa_big_from_cstr": "ppi",
+        },
+        "guards": {"rt_mag_knuth_step": {"pa_panic_div0", "pa_panic_overflow"}},
+    },
     "dict_set_extra": {
         "source": SOURCE.with_name("dict_set_extra.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_dict_set_extra.c",
@@ -885,7 +912,8 @@ def build(work):
                      "pa_str_none", "pa_unknown_is_heap_slow", "rc_index_has",
                      "rc_index_off", "pa_big_from_i64", "pa_big_from_u64",
                      "pa_big_to_i64", "pa_char_str", "str_new_ascii"})
-    allowed = required | {"memcpy", "memset", "malloc", "realloc", "free", "getenv",
+    allowed = required | {"memcpy", "memset", "malloc", "calloc", "realloc", "free", "getenv",
+                          "frexp", "ldexp",
                           "snprintf", "strlen", "__stack_chk_fail",
                           "_GLOBAL_OFFSET_TABLE_"} | {
         "original_" + p for p in FALLBACKS}
@@ -1123,6 +1151,12 @@ def verify(work, candidate, aliases):
     formatting_oracle = run(sys.executable, "-B", formatting)
     if not formatting_oracle:
         raise ValueError("empty formatting oracle")
+    package_oracles = {}
+    for pkg_name, oracle_path in sorted(P2_ORACLES.items()):
+        want = run(sys.executable, "-B", oracle_path)
+        if not want:
+            raise ValueError(f"empty {pkg_name} oracle")
+        package_oracles[pkg_name] = (oracle_path, want)
     values = test_pairs()
     stdin, oracle = probe_vectors(values)
     hash_input, hash_oracle = hash_vectors()
@@ -1195,6 +1229,20 @@ def verify(work, candidate, aliases):
             run(COMPILER, "build", opt, "-o", fmt_exe, formatting, runtime=runtime)
             if run(fmt_exe) != formatting_oracle:
                 raise ValueError(f"{label} {opt}: formatting oracle mismatch")
+            for pkg_name, (oracle_path, want) in package_oracles.items():
+                pkg_exe = work / f"{label}{opt}-{pkg_name}"
+                run(COMPILER, "build", opt, "-o", pkg_exe, oracle_path, runtime=runtime)
+                if run(pkg_exe) != want:
+                    raise ValueError(f"{label} {opt}: {pkg_name} oracle mismatch")
+                if runtime == candidate:
+                    pkg = P2_PACKAGES[pkg_name]
+                    pkg_publics = dict.fromkeys((
+                        *(p for _, _, pubs in pkg["kernels"].values() for p, _ in pubs),
+                        *pkg["fallbacks"],
+                    ))
+                    pkg_aliases = {p: aliases[p] for p in pkg_publics if p in aliases}
+                    if pkg_aliases:
+                        check_binding(pkg_exe, pkg_aliases)
             program = work / (label + opt)
             run(COMPILER, "build", opt, "-o", program, caller, runtime=runtime)
             verify_calls(program, aliases, runtime == candidate, opt=opt)
@@ -1219,6 +1267,8 @@ def verify(work, candidate, aliases):
             "reduction_cases_per_build": len(reduction_oracle.splitlines()),
             "reduction_envs": ["default", "scalar"],
             "formatting_cases_per_build": len(formatting_oracle.splitlines()),
+            "package_oracle_cases_per_build": {
+                name: len(want.splitlines()) for name, (_, want) in package_oracles.items()},
             "runtime_packages": sorted(P2_PACKAGES),
             "native_text_inputs_per_build": 24,
             "guarded_hash_cases_per_runtime": hash_input.count("\n"),

@@ -203,15 +203,16 @@ The checker maps `x` to read-write `ptr[u32]` and `r` to read-write
 `ptr[float]`, in addition to the existing read-only `g` float pointer. Kernels that mask `u32`
 or `u64` values before shifts keep the C word semantics. Each package ships a
 standalone verification script `bootstrap/test_runtime_selfhost_<pkg>.py`;
-`bootstrap/runtime_selfhost.py` links all packages into the same candidate and
-checks exports, imports, symbol binding and bridge-to-kernel calls. Bridge
+`bootstrap/runtime_selfhost.py` links all packages into the same candidate,
+runs every package oracle against CPython at `-O0` and `-O2` for both runtimes,
+and checks exports, imports, symbol binding and bridge-to-kernel calls. Bridge
 `original_*` fallbacks are allowed to be unused, and random/math_isclose public
 signatures are registered through the package `UNCATALOGED` tables because they
 are native dispatch entries outside the logical call catalog.
 
 ### P1 core-data packages
 
-The P1-1 packages extend the pilot into the core data path:
+The P1 packages extend the pilot into the core data path:
 
 - `list_slice`: list copy, repeat, slice, extend, insert, delete and in-place
   repeat; ownership, kind-2 bitmaps and float conversions remain in C.
@@ -223,6 +224,25 @@ The P1-1 packages extend the pilot into the core data path:
 - `str_parse`: `int()` and Clinger fast-path `float()` parsing; invalid syntax
   and non-Clinger paths fall back to the original C functions for exact error
   messages and `strtod` behavior.
+- `sort_scalar`: scalar `int64`/`uint64` sorting and `minmax` scans for
+  `list.sort`, `sort_by` and `minmax_by_keys`.
+- `list_compare_extra`: word-array equality and membership scans for
+  `pa_list_eq` and `pa_list_contains`.
+- `dict_int`: `mix64` hashing and open-addressed integer dictionary lookup.
+- `dict_set_extra`: string dictionary probing and byte comparison, IEEE-754
+  `float` hashing, order-slot walks and set equality/subset checks.
+- `class_dyn`: qualname tail extraction, own-slot lookup, byte comparison and
+  dynamic cache/small-int checks.
+- `bigint_core`: arbitrary-precision magnitude compare, add, sub, schoolbook
+  multiply and normalization (using read-only `ptr[u32]` mode `z` alongside
+  read-write `ptr[u32]` mode `x`).
+- `bigint_ops`: BigInt bit length, single-limb division, infinite two's
+  complement bitwise ops, shifts and power-of-two base digit formatting;
+  multi-limb division falls back to the original C implementation.
+- `bigint_extra`: pure 64-bit Knuth Algorithm D multi-limb division helpers
+  (used by `pa_big_truediv`), float conversion/comparison bit extraction and
+  BigInt text parsing/accumulation; invalid syntax falls back to the original C
+  implementation for exact error messages.
 
 ## Building
 
