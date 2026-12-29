@@ -851,6 +851,90 @@ P2_PACKAGES = {
             "rt_fmt_pct_uint_write": {"pa_panic_div0", "pa_panic_overflow"},
         },
     },
+    "path_pure": {
+        "source": SOURCE.with_name("path_pure.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_path_pure.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_path_pure.py",
+        "kernels": {
+            "rt_path_norm_posix": ("i", "piwi", (("pa_path_new", "pp"),)),
+            "rt_path_last_seg_posix": ("i", "pi", (("pa_path_with_name", "ppp"),)),
+            "rt_path_parent_cut_posix": ("i", "pi", (
+                ("pa_path_parent", "pp"), ("pa_path_parents", "pp"))),
+            "rt_path_suffix_cut_posix": ("i", "pi", (("pa_path_with_suffix", "ppp"),)),
+            "rt_path_has_slash": ("i", "pi", (("pa_path_with_name", "ppp"),)),
+            "rt_path_rel_prefix_len": ("i", "pipi", (("pa_path_relative_to", "ppp"),)),
+        },
+        "fallbacks": (
+            "pa_path_new", "pa_path_str", "pa_any_path_str",
+            "pa_path_join", "pa_path_with_suffix", "pa_path_with_name",
+            "pa_path_parts", "pa_path_parent", "pa_path_parents",
+            "pa_path_cmp", "pa_path_is_absolute", "pa_path_relative_to",
+        ),
+        "uncataloged": {
+            "pa_any_path_str": "pi",
+            "pa_path_cmp": "ipp",
+        },
+        "guards": {},
+    },
+    "math_ratio": {
+        "source": SOURCE.with_name("math_ratio.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_math_ratio.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_math_ratio.py",
+        "kernels": {
+            "rt_ratio_reduce_pow2": ("i", "uioi", (("pa_float_as_integer_ratio", "if"),)),
+            "rt_math_clamp_i32": ("i", "i", (("pa_math_ldexp", "ffi"),)),
+            "rt_math_f2i_status": ("i", "f", (
+                ("pa_math_floor", "if"), ("pa_math_ceil", "if"),
+                ("pa_math_trunc", "if"))),
+        },
+        "fallbacks": (
+            "pa_int_as_integer_ratio", "pa_float_as_integer_ratio",
+            "pa_math_floor", "pa_math_ceil", "pa_math_trunc",
+            "pa_math_nextafter", "pa_math_remainder", "pa_math_ldexp",
+            "pa_math_fma", "pa_math_frexp", "pa_math_modf",
+        ),
+        "uncataloged": {
+            "pa_int_as_integer_ratio": "ii",
+            "pa_float_as_integer_ratio": "if",
+            "pa_math_floor": "if",
+            "pa_math_ceil": "if",
+            "pa_math_trunc": "if",
+            "pa_math_nextafter": "fff",
+            "pa_math_remainder": "fff",
+            "pa_math_ldexp": "ffi",
+            "pa_math_fma": "ffff",
+            "pa_math_frexp": "pf",
+            "pa_math_modf": "pf",
+        },
+        "guards": {},
+    },
+    "str_repr_finish": {
+        "source": SOURCE.with_name("str_repr_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_str_repr_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_str_repr_finish.py",
+        "kernels": {
+            "rt_repr_any_kind_class": ("i", "i", (
+                ("pa_repr_any", "pi"), ("pa_repr_set", "pp"),
+                ("pa_repr_dict_any", "pp"))),
+            "rt_repr_tuple_need_comma": ("i", "i", (
+                ("pa_repr_any_t", "pii"), ("pa_repr_tuple", "ppi"))),
+        },
+        "fallbacks": (
+            "pa_repr_any", "pa_repr_set", "pa_repr_any_t",
+            "pa_print_any_repr_t", "pa_repr_dict_any",
+            "pa_repr_tuple", "pa_str_any",
+        ),
+        "uncataloged": {
+            "pa_repr_any": "pi",
+            "pa_repr_set": "pp",
+            "pa_repr_any_t": "pii",
+            "pa_print_any_repr_t": "vii",
+            "pa_repr_dict_any": "pp",
+            "pa_repr_tuple": "ppi",
+            "pa_str_any": "pi",
+        },
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -1482,11 +1566,13 @@ def build(work):
                      "pa_complex_str", "pa_instance_truth", "pa_instance_str",
                      "pa_nanbox_print_prep",
                      "pa_print_str", "pa_print_any", "pa_print_cpy_value",
-                     "pa_print_i64", "pa_repr_any", "pa_str_any"})
-    allowed = required | {"memcpy", "memmove", "memset", "malloc", "calloc", "realloc", "free", "getenv",
+                     "pa_print_i64", "path_destroy", "pa_str_from_cstr",
+                     "pa_is_class_obj", "pa_lang_gaps_rt", "pa_exc_value_str"})
+    allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",
                           "floor", "trunc", "fmod", "copysign", "nextafter", "nearbyint", "modf",
+                          "fma", "remainder",
                           "strncmp", "strtod", "memchr", "memmem", "strchr", "strpbrk",
                           "snprintf", "strlen", "fputs", "fwrite", "stdout", "__stack_chk_fail",
                           "__divmodti4", "__floattidf",

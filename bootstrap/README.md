@@ -303,6 +303,14 @@ The P1 packages extend the pilot into the core data path:
   `pa_sb_append{,2}` and `pa_sb_finish{,2}`.
 - `format_extra`: float/bigint grouping, `%`-format digit writer, truthiness
   dispatch and remaining wrappers closing `rt_format.c` (11/11 bound).
+- `path_pure`: POSIX `PurePosixPath` normalization, parent/suffix/name/relative
+  scans and comparison wrappers (`rt_path.c` 15/29 bound; filesystem syscalls
+  stay in C).
+- `math_ratio`: IEEE-754 power-of-two ratio reduction, `ldexp` clamping,
+  float-to-int domain checks and `floor`/`ceil`/`trunc`/`frexp`/`modf`/`fma`/
+  `remainder`/`nextafter` wrappers.
+- `str_repr_finish`: kind dispatch and single-tuple comma rules closing
+  `rt_str_repr.c` (8/8 bound).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
