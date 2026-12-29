@@ -311,6 +311,16 @@ The P1 packages extend the pilot into the core data path:
   `remainder`/`nextafter` wrappers.
 - `str_repr_finish`: kind dispatch and single-tuple comma rules closing
   `rt_str_repr.c` (8/8 bound).
+- `sha256`: pure SHA-256 block compression and lowercase hex formatting closing
+  `rt_hash.c` (2/2 bound).
+- `complex_finish`: remaining complex wrappers and formatting mode kernel
+  closing `rt_complex.c` (13/13 bound).
+- `buffer_finish`: element-size kernel and lifecycle wrappers closing
+  `rt_buffer.c` (9/9 bound).
+- `templ_core`: PEP 750 `Template`/`Interpolation` wrappers and decimal repr
+  writer closing `rt_templ.c` (10/10 bound).
+- `list_compare_finish`: pointer-equality fast scan closing
+  `rt_list_compare.c` (7/7 bound).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,

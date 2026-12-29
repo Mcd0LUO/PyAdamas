@@ -135,5 +135,6 @@ int64_t pa_interp_value(int64_t i);
 
 int64_t pa_template_interps(int64_t t);
 int64_t pa_template_new(int64_t strings, int64_t interps);
+int64_t pa_template_repr(int64_t t);
 int64_t pa_template_strings(int64_t t);
 int64_t pa_template_values(int64_t t);
