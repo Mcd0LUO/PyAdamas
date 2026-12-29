@@ -1,5 +1,4 @@
-/* BigInt div1, bitwise, shift, str, and base 2/8/16 wrappers backed by leaf kernels.
-   Multi-limb division falls back to original_pa_big_floordiv / original_pa_big_mod. */
+/* BigInt divmod (single-limb and Knuth D multi-limb), bitwise, shift, str, and base 2/8/16 wrappers. */
 #include "rt_internal.h"
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +15,8 @@ extern int64_t kernel_rt_mag_rshift(uint32_t* out, const uint32_t* a, int64_t na
                                     int64_t limb_sh, int64_t bit_sh);
 extern int64_t kernel_rt_big_to_base_digits(const uint32_t* a, int64_t na, int64_t bits_per,
                                             int64_t ndig, uint8_t* out, int64_t cap);
+extern void pilot_big_divmod_multi(const uint32_t* a, int64_t na, const uint32_t* b, int64_t nb,
+                                   uint32_t* q, uint32_t* r);
 
 extern __typeof__(pa_big_floordiv) original_pa_big_floordiv;
 extern __typeof__(pa_big_mod) original_pa_big_mod;
@@ -62,14 +63,32 @@ static int64_t big_ops_shift_count(PyAdamasBig* cnt) {
 PyAdamasBig* pa_big_floordiv(PyAdamasBig* a, PyAdamasBig* b) {
     int64_t nb = big_ops_n(b);
     if (nb == 0) pa_raise_c("ZeroDivisionError", "integer division or modulo by zero");
-    if (nb > 1) return original_pa_big_floordiv(a, b);
     int64_t na = big_ops_n(a);
     if (na == 0) return big_ops_alloc(0);
-    PyAdamasBig* q = big_ops_alloc(na);
-    uint64_t rem = kernel_rt_mag_div1(q->d, a->d, na, (uint64_t)b->d[0]);
+    PyAdamasBig* q = NULL;
+    int rem_nz = 0;
+    if (nb > 1) {
+        uint32_t* qbuf = (uint32_t*)calloc((size_t)na, 4);
+        uint32_t* rbuf = (uint32_t*)calloc((size_t)nb, 4);
+        if (!qbuf || !rbuf) panic_c("out of memory");
+        pilot_big_divmod_multi(a->d, na, b->d, nb, qbuf, rbuf);
+        for (int64_t i = 0; i < nb; ++i)
+            if (rbuf[i]) {
+                rem_nz = 1;
+                break;
+            }
+        free(rbuf);
+        q = big_ops_alloc(na);
+        memcpy(q->d, qbuf, (size_t)na * 4);
+        free(qbuf);
+    } else {
+        q = big_ops_alloc(na);
+        uint64_t rem = kernel_rt_mag_div1(q->d, a->d, na, (uint64_t)b->d[0]);
+        rem_nz = rem != 0;
+    }
     big_ops_set_sign(q, na, 1);
     int sign = big_ops_sign(a) * big_ops_sign(b);
-    if (rem != 0 && sign < 0) {
+    if (rem_nz && sign < 0) {
         pa_gc_pin(q);
         PyAdamasBig* one = pa_big_from_i64(1);
         pa_gc_pin(one);
@@ -90,16 +109,29 @@ MARK(pa_big_floordiv);
 PyAdamasBig* pa_big_mod(PyAdamasBig* a, PyAdamasBig* b) {
     int64_t nb = big_ops_n(b);
     if (nb == 0) pa_raise_c("ZeroDivisionError", "integer division or modulo by zero");
-    if (nb > 1) return original_pa_big_mod(a, b);
     int64_t na = big_ops_n(a);
     if (na == 0) return big_ops_alloc(0);
-    uint32_t* qtmp = (uint32_t*)malloc((size_t)na * 4);
-    if (!qtmp) panic_c("out of memory");
-    uint64_t rem = kernel_rt_mag_div1(qtmp, a->d, na, (uint64_t)b->d[0]);
-    free(qtmp);
-    if (rem == 0) return big_ops_alloc(0);
+    PyAdamasBig* r = NULL;
+    if (nb > 1) {
+        uint32_t* qtmp = (uint32_t*)calloc((size_t)na, 4);
+        uint32_t* rbuf = (uint32_t*)calloc((size_t)nb, 4);
+        if (!qtmp || !rbuf) panic_c("out of memory");
+        pilot_big_divmod_multi(a->d, na, b->d, nb, qtmp, rbuf);
+        free(qtmp);
+        r = big_ops_alloc(nb);
+        memcpy(r->d, rbuf, (size_t)nb * 4);
+        free(rbuf);
+        big_ops_set_sign(r, nb, 1);
+        if (big_ops_n(r) == 0) return r;
+    } else {
+        uint32_t* qtmp = (uint32_t*)malloc((size_t)na * 4);
+        if (!qtmp) panic_c("out of memory");
+        uint64_t rem = kernel_rt_mag_div1(qtmp, a->d, na, (uint64_t)b->d[0]);
+        free(qtmp);
+        if (rem == 0) return big_ops_alloc(0);
+        r = pa_big_from_u64(rem);
+    }
     int sa = big_ops_sign(a), sb = big_ops_sign(b);
-    PyAdamasBig* r = pa_big_from_u64(rem);
     if (sa != sb) {
         r->nd = sa < 0 ? -r->nd : r->nd;
         pa_gc_pin(r);

@@ -218,27 +218,61 @@ P2_PACKAGES = {
         "oracle": ROOT / "bootstrap/runtime_selfhost_random.py",
         "kernels": {
             "rt_mt_seed_i64": ("i", "xi", (
-                ("pa_random_new_i64", "pi"), ("pa_random_seed_i64", "vpi"),
-                ("pa_random_new", "pi"), ("pa_random_seed", "vpi"))),
+                ("pa_random_new_i64", "pi"), ("pa_random_new_auto", "p"),
+                ("pa_random_seed_i64", "vpi"), ("pa_random_seed_auto", "vp"),
+                ("pa_random_new", "pi"), ("pa_random_seed", "vpi"),
+                ("pa_random_gseed_i64", "vi"), ("pa_random_gseed_auto", "v"),
+                ("pa_random_gseed", "vi"))),
             "rt_mt_next_double": ("f", "xioi", (
-                ("pa_random_next", "fp"), ("pa_random_uniform", "fpff"))),
-            "rt_mt_getrandbits": ("u", "xiioi", (("pa_random_getrandbits", "ipi"),)),
+                ("pa_random_next", "fp"), ("pa_random_uniform", "fpff"),
+                ("pa_random_gnext", "f"), ("pa_random_guniform", "fff"),
+                ("pa_random_gnormalvariate", "fff"), ("pa_random_ggammavariate", "fff"),
+                ("pa_random_gbetavariate", "fff"), ("pa_random_glognormvariate", "fff"),
+                ("pa_random_gparetovariate", "ff"), ("pa_random_gweibullvariate", "fff"),
+                ("pa_random_gauss", "fpff"), ("pa_random_expovariate", "fpf"),
+                ("pa_random_triangular", "fpfff"), ("pa_random_choices", "pppi"))),
+            "rt_mt_getrandbits": ("u", "xiioi", (
+                ("pa_random_getrandbits", "ipi"), ("pa_random_randbytes", "pi"))),
             "rt_mt_randbelow": ("u", "xiuoi", (
                 ("pa_random_randint", "ipii"), ("pa_random_randrange", "ipiii"),
-                ("pa_random_choice", "ipp"))),
-            "rt_mt_shuffle": ("i", "mixioi", (("pa_random_shuffle", "vpp"),)),
-            "rt_uniform_from": ("f", "fff", (("pa_random_uniform", "fpff"),)),
+                ("pa_random_choice", "ipp"), ("pa_random_grandint", "iii"),
+                ("pa_random_gchoice", "ip"), ("pa_random_sample", "pppi"))),
+            "rt_mt_shuffle": ("i", "mixioi", (
+                ("pa_random_shuffle", "vpp"), ("pa_random_gshuffle", "vp"))),
+            "rt_uniform_from": ("f", "fff", (
+                ("pa_random_uniform", "fpff"), ("pa_random_guniform", "fff"))),
         },
-        "fallbacks": ("pa_random_new_i64", "pa_random_seed_i64", "pa_random_new",
-                      "pa_random_seed", "pa_random_next", "pa_random_getrandbits",
-                      "pa_random_randint", "pa_random_randrange", "pa_random_choice",
-                      "pa_random_shuffle", "pa_random_uniform"),
+        "fallbacks": (
+            "pa_random_new_i64", "pa_random_new_auto", "pa_random_seed_i64",
+            "pa_random_seed_auto", "pa_random_new", "pa_random_seed",
+            "pa_random_next", "pa_random_getrandbits", "pa_random_randint",
+            "pa_random_randrange", "pa_random_choice", "pa_random_shuffle",
+            "pa_random_uniform", "pa_random_gseed_i64", "pa_random_gseed_auto",
+            "pa_random_gseed", "pa_random_gnext", "pa_random_grandint",
+            "pa_random_gchoice", "pa_random_guniform", "pa_random_gshuffle",
+            "pa_random_randbytes", "pa_random_gnormalvariate", "pa_random_ggammavariate",
+            "pa_random_gbetavariate", "pa_random_glognormvariate", "pa_random_gparetovariate",
+            "pa_random_gweibullvariate", "pa_random_gauss", "pa_random_expovariate",
+            "pa_random_triangular", "pa_random_sample", "pa_random_choices",
+        ),
         "uncataloged": {
-            "pa_random_new_i64": "pi", "pa_random_seed_i64": "vpi", "pa_random_new": "pi",
-            "pa_random_seed": "vpi", "pa_random_next": "fp", "pa_random_getrandbits": "ipi",
+            "pa_random_new_i64": "pi", "pa_random_new_auto": "p",
+            "pa_random_seed_i64": "vpi", "pa_random_seed_auto": "vp",
+            "pa_random_new": "pi", "pa_random_seed": "vpi",
+            "pa_random_next": "fp", "pa_random_getrandbits": "ipi",
             "pa_random_randint": "ipii", "pa_random_randrange": "ipiii",
             "pa_random_choice": "ipp", "pa_random_shuffle": "vpp",
-            "pa_random_uniform": "fpff",
+            "pa_random_uniform": "fpff", "pa_random_gseed_i64": "vi",
+            "pa_random_gseed_auto": "v", "pa_random_gseed": "vi",
+            "pa_random_gnext": "f", "pa_random_grandint": "iii",
+            "pa_random_gchoice": "ip", "pa_random_guniform": "fff",
+            "pa_random_gshuffle": "vp", "pa_random_randbytes": "pi",
+            "pa_random_gnormalvariate": "fff", "pa_random_ggammavariate": "fff",
+            "pa_random_gbetavariate": "fff", "pa_random_glognormvariate": "fff",
+            "pa_random_gparetovariate": "ff", "pa_random_gweibullvariate": "fff",
+            "pa_random_gauss": "fpff", "pa_random_expovariate": "fpf",
+            "pa_random_triangular": "fpfff", "pa_random_sample": "pppi",
+            "pa_random_choices": "pppi",
         },
         "guards": {
             "rt_mt_getrandbits": {"pa_panic_div0", "pa_panic_overflow"},
@@ -255,6 +289,12 @@ P2_PACKAGES = {
             "rt_buffer_set_i64": ("i", "mii", (("pa_buffer_set_i64", "vpii"),)),
             "rt_buffer_get_f64": ("f", "gi", (("pa_buffer_get_f64", "fpi"),)),
             "rt_buffer_set_f64": ("i", "rif", (("pa_buffer_set_f64", "vpif"),)),
+            "rt_buffer_get_i32": ("i", "zi", (
+                ("pa_buffer_get_i64", "ipi"), ("pa_buffer_get_f64", "fpi"))),
+            "rt_buffer_get_u32": ("i", "zi", (
+                ("pa_buffer_get_i64", "ipi"), ("pa_buffer_get_f64", "fpi"))),
+            "rt_buffer_set_u32": ("i", "xii", (
+                ("pa_buffer_set_i64", "vpii"), ("pa_buffer_set_f64", "vpif"))),
             "rt_complex_component": ("f", "iffffi", (
                 ("pa_complex_add", "ppp"), ("pa_complex_sub", "ppp"),
                 ("pa_complex_mul", "ppp"), ("pa_complex_div", "ppp"),
@@ -273,9 +313,17 @@ P2_PACKAGES = {
         "source": SOURCE.with_name("json_escape.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_json_escape.c",
         "oracle": ROOT / "bootstrap/runtime_selfhost_json_escape.py",
-        "kernels": {"rt_json_escape": ("i", "piiwi", ())},
-        "fallbacks": (),
-        "uncataloged": {},
+        "kernels": {
+            "rt_json_escape": ("i", "piiwi", (
+                ("pa_json_dumps", "pipiip"), ("pa_json_dump", "iippii"),
+                ("pa_json_dumps_any", "pii"), ("pa_json_dumps_any_flags", "piii"),
+                ("pa_json_dump_any", "iipii"))),
+        },
+        "fallbacks": (
+            "pa_json_dumps", "pa_json_dump", "pa_json_dumps_any",
+            "pa_json_dumps_any_flags", "pa_json_dump_any",
+        ),
+        "uncataloged": {"pa_json_dumps_any": "pii"},
         "guards": {},
     },
     "math_isclose": {
@@ -445,6 +493,50 @@ P2_PACKAGES = {
             "pa_big_from_cstr": "ppi",
         },
         "guards": {"rt_mag_knuth_step": {"pa_panic_div0", "pa_panic_overflow"}},
+    },
+    "deque": {
+        "source": SOURCE.with_name("deque.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_deque.py",
+        "kernels": {
+            "rt_dq_grow_copy": ("i", "qiiioi", (
+                ("pa_deque_append", "vpi"), ("pa_deque_appendleft", "vpi"),
+                ("pa_deque_to_list", "pp"), ("pa_deque_copy", "pp"))),
+            "rt_dq_rotate_step": ("i", "miiii", (("pa_deque_rotate", "vpi"),)),
+            "rt_dq_reverse": ("i", "miii", (("pa_deque_reverse", "vp"),)),
+            "rt_dq_shift_insert": ("i", "miiiii", (("pa_deque_insert", "vpii"),)),
+            "rt_dq_shift_remove": ("i", "miiii", (("pa_deque_remove", "vpii"),)),
+        },
+        "fallbacks": (
+            "pa_deque_append", "pa_deque_appendleft", "pa_deque_rotate",
+            "pa_deque_reverse", "pa_deque_insert", "pa_deque_remove",
+            "pa_deque_to_list", "pa_deque_copy",
+        ),
+        "uncataloged": {
+            "pa_deque_append": "vpi", "pa_deque_appendleft": "vpi",
+            "pa_deque_rotate": "vpi", "pa_deque_reverse": "vp",
+            "pa_deque_insert": "vpii", "pa_deque_remove": "vpii",
+            "pa_deque_to_list": "pp", "pa_deque_copy": "pp",
+        },
+        "guards": {"rt_dq_rotate_step": {"pa_panic_div0", "pa_panic_overflow"}},
+    },
+    "str_codec": {
+        "source": SOURCE.with_name("str_codec.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_str_codec.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_str_codec.py",
+        "kernels": {
+            "rt_codec_is_ascii": ("i", "pi", (
+                ("pa_bytes_decode", "pp"), ("pa_bytes_decode_ex", "pppp"),
+                ("pa_str_encode_ex", "pppp"))),
+            "rt_codec_enc_id": ("i", "pi", (
+                ("pa_bytes_decode_ex", "pppp"), ("pa_str_encode_ex", "pppp"))),
+            "rt_codec_latin1_to_utf8": ("i", "piwi", (("pa_bytes_decode_ex", "pppp"),)),
+            "rt_codec_decode_core": ("i", "piiiwi", (
+                ("pa_bytes_decode", "pp"), ("pa_bytes_decode_ex", "pppp"))),
+        },
+        "fallbacks": ("pa_bytes_decode", "pa_bytes_decode_ex", "pa_str_encode_ex"),
+        "uncataloged": {},
+        "guards": {},
     },
     "dict_set_extra": {
         "source": SOURCE.with_name("dict_set_extra.py"),
@@ -911,9 +1003,13 @@ def build(work):
                      "pa_exc_is_registered", "pa_nanbox_on", "pa_stat_unknown_is_heap",
                      "pa_str_none", "pa_unknown_is_heap_slow", "rc_index_has",
                      "rc_index_off", "pa_big_from_i64", "pa_big_from_u64",
-                     "pa_big_to_i64", "pa_char_str", "str_new_ascii"})
+                     "pa_big_to_i64", "pa_char_str", "str_new_ascii",
+                     "format_double", "pa_any_int_box_value", "pa_file_write",
+                     "pa_rc_dec", "list_value_eq", "pa_deque_new",
+                     "pa_gc_write_barrier", "pa_str_encode", "str_count_cp"})
     allowed = required | {"memcpy", "memset", "malloc", "calloc", "realloc", "free", "getenv",
-                          "frexp", "ldexp",
+                          "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
+                          "ceil", "cos", "exp", "log", "pow", "sqrt",
                           "snprintf", "strlen", "__stack_chk_fail",
                           "_GLOBAL_OFFSET_TABLE_"} | {
         "original_" + p for p in FALLBACKS}
@@ -932,6 +1028,7 @@ def build(work):
     private.append("pilot_rt_bytes_concat")
     private.append("pilot_json_escape_str")
     private.append("pilot_str_method_extra")
+    private.append("pilot_big_divmod_multi")
     private.extend("pilot_" + public for _, _, publics in FORMAT_ABI.values() for public, _ in publics)
     private.extend("pilot_" + public for public in dict.fromkeys((*P2_PUBLICS, *P2_FALLBACKS))
                    if aliases.get(public) == "pilot_" + public)

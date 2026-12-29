@@ -12,3 +12,8 @@ samples: list[str] = [
 for s in samples:
     print(json.dumps(s, ensure_ascii=True))
     print(json.dumps(s, ensure_ascii=False))
+obj: dict[str, int] = {"b": 2, "a": 1}
+print(json.dumps(obj, sort_keys=True, indent=2))
+print(json.dumps({"k": "caf\u00e9 \n\t\"\\"}, ensure_ascii=True))
+print(json.dumps({"k": "caf\u00e9 \n\t\"\\"}, ensure_ascii=False))
+print(json.dumps([1, 2, 3], separators=(",", ":")))

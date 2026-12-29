@@ -8,17 +8,27 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bootstrap"))
 import runtime_selfhost as rs  # noqa: E402
+import runtime_signatures as signatures  # noqa: E402
 
 MODULE = "json_escape"
 SOURCE = ROOT / "runtime/selfhost/json_escape.py"
 BRIDGE = ROOT / "bootstrap/runtime_selfhost_json_escape.c"
 ORACLE = ROOT / "bootstrap/runtime_selfhost_json_escape.py"
 
+JSON_PUBLICS = (
+    ("pa_json_dumps", "pipiip"),
+    ("pa_json_dump", "iippii"),
+    ("pa_json_dumps_any", "pii"),
+    ("pa_json_dumps_any_flags", "piii"),
+    ("pa_json_dump_any", "iipii"),
+)
 KERNELS = {
-    "rt_json_escape": ("i", "piiwi", ()),
+    "rt_json_escape": ("i", "piiwi", JSON_PUBLICS),
 }
-FALLBACKS = ()
-UNCATALOGED = {}
+FALLBACKS = tuple(p for p, _ in JSON_PUBLICS)
+UNCATALOGED = {
+    "pa_json_dumps_any": "pii",
+}
 POINTER_KERNELS = {"rt_json_escape"}
 
 PROBE_C = r"""
@@ -80,6 +90,14 @@ int main(void) {
 
 
 def check_contract():
+    rows = {}
+    for public, sig in JSON_PUBLICS:
+        expected = UNCATALOGED.get(public)
+        if expected is None:
+            expected = rs.runtime_entry(public).signature
+        assert expected == sig, (public, sig, expected)
+        rows[public] = (sig[0], sig[1:])
+    signatures.check_signatures(ROOT, rows)
     funcs = ast.parse(SOURCE.read_text(encoding="ascii")).body
     assert [getattr(f, "name", None) for f in funcs] == list(KERNELS)
     f = funcs[0]
@@ -149,12 +167,25 @@ def build_and_verify():
                "-c", BRIDGE, "-o", bridge)
         bridge_imports = sorted({r[0] for r in rs.symbols(bridge, "-u")})
 
+        table = rs.run("objdump", "-t", rs.REFERENCE).splitlines()
+        opts = []
+        for public in FALLBACKS:
+            rs.one_symbol(exports, public, ("T",))
+            matches = [ln.split() for ln in table if ln.endswith(" " + public)]
+            sec = f".text.{public}"
+            assert len(matches) == 1 and matches[0][2:4] == ["F", sec] and int(matches[0][0], 16) == 0, public
+            opts.extend(["--add-symbol", f"original_{public}={sec}:0,global,function"])
+        aliases = {p: f"pilot_{p}" for p in FALLBACKS}
+        base = work / "reference.o"
+        rs.run("objcopy", *opts, *(f"--weaken-symbol={p}" for p in aliases), rs.REFERENCE, base)
         cand = work / "rt.o"
-        rs.run("ld", "-r", "-o", cand, rs.REFERENCE, bridge, leaf)
-        rs.run("objcopy", "--localize-symbol=kernel_rt_json_escape",
-               "--localize-symbol=pilot_json_escape_str", cand)
+        rs.run("ld", "-r", "-o", cand, base, bridge, leaf)
+        priv = (["kernel_rt_json_escape", "pilot_json_escape_str"]
+                + list(aliases.values()) + [f"original_{p}" for p in FALLBACKS])
+        rs.run("objcopy", *(f"--localize-symbol={s}" for s in priv), cand)
         assert sorted(r[:2] for r in exports) == sorted(r[:2] for r in rs.symbols(cand, "-g", "--defined-only"))
         assert sorted(rs.symbols(rs.REFERENCE, "-u")) == sorted(rs.symbols(cand, "-u"))
+        rs.check_binding(cand, aliases)
 
         probe_obj = work / "probe.o"
         probe_src = work / "probe.c"
@@ -171,6 +202,10 @@ def build_and_verify():
                 rs.run(rs.COMPILER, "build", opt, "-o", exe, ORACLE, runtime=rt)
                 got = rs.run(exe)
                 assert got == want, f"{label} {opt} mismatch:\nGOT:\n{got}\nWANT:\n{want}"
+                if label == "candidate":
+                    rs.check_binding(exe, aliases)
+                    code = rs.run("objdump", "-d", exe)
+                    assert "<kernel_rt_json_escape>" in code, f"missing kernel_rt_json_escape in {exe}"
 
         print(f"PASS {MODULE}: probe_cases={probe_cases} oracle_lines={len(want.splitlines())} "
               f"bridge_imports={bridge_imports}")

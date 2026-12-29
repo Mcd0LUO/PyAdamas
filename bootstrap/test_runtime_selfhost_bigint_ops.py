@@ -248,6 +248,66 @@ def build_and_verify():
                "-c", BRIDGE, "-o", bridge)
         bridge_imports = sorted({r[0] for r in rs.symbols(bridge, "-u")})
 
+        # Compile Knuth D leaf helpers from bigint_extra.py for standalone nb > 1 verification.
+        ex_src = ROOT / "runtime/selfhost/bigint_extra.py"
+        ex_asm = work / "bigint_extra.s"
+        ex_obj = work / "bigint_extra.o"
+        rs.run(rs.COMPILER, "asm", "-O2", ex_src.relative_to(ROOT), "-o", ex_asm)
+        rs.run("cc", "-c", ex_asm, "-o", ex_obj)
+        ex_rows = rs.symbols(ex_obj, "--defined-only")
+        ex_text = ex_asm.read_text()
+        knuth_names = {
+            "rt_mag_lshift_bits": set(),
+            "rt_mag_rshift_bits": set(),
+            "rt_mag_knuth_step": {"pa_panic_div0", "pa_panic_overflow"},
+        }
+        knuth_leaves = []
+        for kname, kguards in knuth_names.items():
+            ksym = rs.select_function(ex_rows, kname)
+            kleaf = work / f"{kname}.o"
+            old_g = EXTRA_GUARDS.get(kname)
+            EXTRA_GUARDS[kname] = kguards
+            try:
+                rs.run("cc", "-c", "-x", "assembler", "-", "-o", kleaf,
+                       data=extract_leaf(ex_text, ksym, kname))
+            finally:
+                if old_g is None:
+                    EXTRA_GUARDS.pop(kname, None)
+                else:
+                    EXTRA_GUARDS[kname] = old_g
+            ktarget = f"kernel_{kname}"
+            rs.run("objcopy", f"--redefine-sym={ksym}={ktarget}", "--globalize-symbol", ktarget, kleaf)
+            knuth_leaves.append(kleaf)
+        shim_src = work / "shim.c"
+        shim_obj = work / "shim.o"
+        shim_src.write_text(
+            '#include <stdint.h>\n#include <stdlib.h>\n#include <string.h>\n'
+            'extern int64_t kernel_rt_mag_lshift_bits(uint32_t*, const uint32_t*, int64_t, int64_t);\n'
+            'extern int64_t kernel_rt_mag_rshift_bits(uint32_t*, const uint32_t*, int64_t, int64_t);\n'
+            'extern uint64_t kernel_rt_mag_knuth_step(uint32_t*, const uint32_t*, int64_t, int64_t);\n'
+            'void pilot_big_divmod_multi(const uint32_t* a, int64_t na, const uint32_t* b, int64_t nb,\n'
+            '                            uint32_t* q, uint32_t* r) {\n'
+            '    if (na != nb ? na < nb : 0) { if (na > 0) memcpy(r, a, (size_t)na * 4); return; }\n'
+            '    if (na == nb) {\n'
+            '        for (int64_t i = na; i-- > 0;) if (a[i] != b[i]) {\n'
+            '            if (a[i] < b[i]) { memcpy(r, a, (size_t)na * 4); return; }\n'
+            '            break;\n'
+            '        }\n'
+            '    }\n'
+            '    int64_t s = 0; uint32_t top = b[nb - 1];\n'
+            '    while ((top & 0x80000000u) == 0) { top <<= 1; ++s; }\n'
+            '    uint32_t* u = (uint32_t*)calloc((size_t)(na + 1), 4);\n'
+            '    uint32_t* v = (uint32_t*)calloc((size_t)nb, 4);\n'
+            '    u[na] = (uint32_t)kernel_rt_mag_lshift_bits(u, a, na, s);\n'
+            '    (void)kernel_rt_mag_lshift_bits(v, b, nb, s);\n'
+            '    for (int64_t j = na - nb; j >= 0; --j)\n'
+            '        q[j] = (uint32_t)kernel_rt_mag_knuth_step(u, v, nb, j);\n'
+            '    (void)kernel_rt_mag_rshift_bits(r, u, nb, s);\n'
+            '    free(u); free(v);\n'
+            '}\n',
+            encoding="ascii")
+        rs.run("cc", "-std=gnu11", "-O2", "-c", shim_src, "-o", shim_obj)
+
         table = rs.run("objdump", "-t", rs.REFERENCE).splitlines()
         opts = []
         for public in FALLBACKS:
@@ -260,8 +320,9 @@ def build_and_verify():
         base = work / "reference.o"
         rs.run("objcopy", *opts, *(f"--weaken-symbol={p}" for p in aliases), rs.REFERENCE, base)
         cand = work / "rt.o"
-        rs.run("ld", "-r", "-o", cand, base, bridge, *leaves)
-        priv = [f"kernel_{n}" for n in KERNELS] + list(aliases.values()) + [f"original_{p}" for p in FALLBACKS]
+        rs.run("ld", "-r", "-o", cand, base, bridge, shim_obj, *leaves, *knuth_leaves)
+        priv = ([f"kernel_{n}" for n in KERNELS] + [f"kernel_{n}" for n in knuth_names]
+                + ["pilot_big_divmod_multi"] + list(aliases.values()) + [f"original_{p}" for p in FALLBACKS])
         rs.run("objcopy", *(f"--localize-symbol={s}" for s in priv), cand)
         assert sorted(r[:2] for r in exports) == sorted(r[:2] for r in rs.symbols(cand, "-g", "--defined-only"))
         assert sorted(rs.symbols(rs.REFERENCE, "-u")) == sorted(rs.symbols(cand, "-u"))
@@ -297,6 +358,8 @@ def build_and_verify():
             ("kernel_rt_mag_rshift", "pa_big_rshift"),
             ("kernel_rt_big_bitlen", "pa_big_to_base"),
             ("kernel_rt_big_to_base_digits", "pa_big_to_base"),
+            ("pilot_big_divmod_multi", "pa_big_floordiv"),
+            ("pilot_big_divmod_multi", "pa_big_mod"),
         }
         origin = ""
         for ln in pcode.splitlines():

@@ -20,6 +20,9 @@ KERNELS = {
     "rt_buffer_set_i64": ("i", "mii", (("pa_buffer_set_i64", "vpii"),)),
     "rt_buffer_get_f64": ("f", "gi", (("pa_buffer_get_f64", "fpi"),)),
     "rt_buffer_set_f64": ("i", "rif", (("pa_buffer_set_f64", "vpif"),)),
+    "rt_buffer_get_i32": ("i", "zi", (("pa_buffer_get_i64", "ipi"), ("pa_buffer_get_f64", "fpi"))),
+    "rt_buffer_get_u32": ("i", "zi", (("pa_buffer_get_i64", "ipi"), ("pa_buffer_get_f64", "fpi"))),
+    "rt_buffer_set_u32": ("i", "xii", (("pa_buffer_set_i64", "vpii"), ("pa_buffer_set_f64", "vpif"))),
     "rt_complex_component": ("f", "iffffi", (
         ("pa_complex_add", "ppp"),
         ("pa_complex_sub", "ppp"),
@@ -45,7 +48,7 @@ FALLBACKS = (
     "pa_complex_eq",
     "pa_complex_truth",
 )
-POINTER_KERNELS = {k for k, (_, args, _) in KERNELS.items() if any(c in args for c in "pqwomgxr")}
+POINTER_KERNELS = {k for k, (_, args, _) in KERNELS.items() if any(c in args for c in "pqwomgxrz")}
 
 PROBE_C = r"""
 #include <math.h>
@@ -59,6 +62,9 @@ extern int64_t kernel_rt_buffer_get_i64(const int64_t*, int64_t);
 extern int64_t kernel_rt_buffer_set_i64(int64_t*, int64_t, int64_t);
 extern double kernel_rt_buffer_get_f64(const double*, int64_t);
 extern int64_t kernel_rt_buffer_set_f64(double*, int64_t, double);
+extern int64_t kernel_rt_buffer_get_i32(const uint32_t*, int64_t);
+extern int64_t kernel_rt_buffer_get_u32(const uint32_t*, int64_t);
+extern int64_t kernel_rt_buffer_set_u32(uint32_t*, int64_t, int64_t);
 extern double kernel_rt_complex_component(int64_t, double, double, double, double, int64_t);
 extern int64_t kernel_rt_complex_eq(double, double, double, double);
 extern int64_t kernel_rt_complex_truth(double, double);
@@ -101,19 +107,26 @@ int main(void) {
         ++cases;
     }
 
-    /* Wrapper checks for elem_kind 0 (kernel) and 1/2 (fallback) plus negative indexing. */
+    /* Wrapper checks for elem_kind 0/1/2 (all kernels) plus negative indexing and sign-extension. */
     void* b0 = pa_buffer_new(4, 0);
     pa_buffer_set_i64(b0, -1, 42);
     if (pa_buffer_get_i64(b0, 3) != 42) return 7;
     pa_buffer_set_f64(b0, -2, -3.25);
     if (!same_bits(pa_buffer_get_f64(b0, 2), -3.25)) return 8;
     void* b1 = pa_buffer_new(3, 1);
-    pa_buffer_set_i64(b1, -1, 123456);
-    if (pa_buffer_get_i64(b1, 2) != 123456) return 9;
+    pa_buffer_set_i64(b1, -1, -123456);
+    if (pa_buffer_get_i64(b1, 2) != -123456) return 9;
+    pa_buffer_set_f64(b1, 0, -7.0);
+    if (!same_bits(pa_buffer_get_f64(b1, 0), -7.0)) return 9;
     void* b2 = pa_buffer_new(3, 2);
     pa_buffer_set_f64(b2, -1, 2.5);
     if (!same_bits(pa_buffer_get_f64(b2, 2), 2.5)) return 10;
-    cases += 4;
+    double neg_f = -1.25;
+    int64_t neg_bits;
+    memcpy(&neg_bits, &neg_f, sizeof neg_bits);
+    pa_buffer_set_i64(b2, 0, neg_bits);
+    if (pa_buffer_get_i64(b2, 0) != neg_bits) return 10;
+    cases += 6;
 
     /* Complex bit-pattern parity against exact C expressions. */
     double ar = 3.5, ai = -2.25, br = -1.5, bi = 4.0;
@@ -143,7 +156,7 @@ int main(void) {
 
 
 def check_borrowed(f, params):
-    pointers = {a.arg: t for a, t in zip(f.args.args, params) if t in "pqwomgxr"}
+    pointers = {a.arg: t for a, t in zip(f.args.args, params) if t in "pqwomgxrz"}
     for node in ast.walk(f):
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name):
             mode = pointers.get(node.value.id)
@@ -167,14 +180,14 @@ def check_contract():
     assert [getattr(f, "name", None) for f in funcs] == list(KERNELS)
     types = {"i": "int", "f": "float", "u": "u64", "p": "ptr[u8]", "w": "ptr[u8]",
              "q": "ptr[int]", "o": "ptr[int]", "m": "ptr[int]", "g": "ptr[float]",
-             "x": "ptr[u32]", "r": "ptr[float]"}
+             "x": "ptr[u32]", "r": "ptr[float]", "z": "ptr[u32]"}
     for f in funcs:
         res, params, _ = KERNELS[f.name]
         assert isinstance(f, ast.FunctionDef) and not f.decorator_list
         assert ast.unparse(f.returns) == types[res]
         assert not any(isinstance(n, ast.Call) for n in ast.walk(f))
         assert [ast.unparse(a.annotation) for a in f.args.args] == [types[c] for c in params]
-        if any(c in params for c in "pqwomgxr"):
+        if any(c in params for c in "pqwomgxrz"):
             check_borrowed(f, params)
 
 

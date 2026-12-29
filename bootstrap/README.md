@@ -191,12 +191,15 @@ ownership, allocation, error messages and platform calls:
 - `fmt_repr`: string repr escaping, format-spec parsing and integer/bool
   padding writers.
 - `datetime`: calendar validation, date/timedelta arithmetic and comparisons.
-- `random`: MT19937 seeding/transition, getrandbits, randbelow, uniform and
-  shuffle for `Random` instances; global `random.*` helpers and auto time
-  seeding keep the C path.
-- `buffer_complex`: 8-byte buffer accessors and scalar complex arithmetic.
-- `json_escape`: standalone JSON string escaping helper; it has no public
-  runtime replacement and is localized in the candidate object.
+- `random`: MT19937 seeding/transition, getrandbits, randbelow, uniform,
+  shuffle, `randbytes`, auto time seeding, global `random.*` helpers and libm
+  distributions; all 33 `pa_random_*` entry points share one `g_rng` backed by
+  the self-hosted MT19937 kernels.
+- `buffer_complex`: scalar buffer accessors for `elem_kind` 0/1/2 (int64,
+  float64, int32, float32) and scalar complex arithmetic.
+- `json_escape`: JSON string escaping kernel wired into `pa_json_dumps`,
+  `pa_json_dump`, `pa_json_dumps_any`, `pa_json_dumps_any_flags` and
+  `pa_json_dump_any` (plus the localized `pilot_json_escape_str` helper).
 - `math_isclose`: scalar `math.isclose` predicate and tolerance validation.
 
 The checker maps `x` to read-write `ptr[u32]` and `r` to read-write
@@ -236,13 +239,27 @@ The P1 packages extend the pilot into the core data path:
 - `bigint_core`: arbitrary-precision magnitude compare, add, sub, schoolbook
   multiply and normalization (using read-only `ptr[u32]` mode `z` alongside
   read-write `ptr[u32]` mode `x`).
-- `bigint_ops`: BigInt bit length, single-limb division, infinite two's
-  complement bitwise ops, shifts and power-of-two base digit formatting;
-  multi-limb division falls back to the original C implementation.
+- `bigint_ops`: BigInt bit length, single-limb division, Knuth D multi-limb
+  division (via `pilot_big_divmod_multi` from `bigint_extra`), infinite two's
+  complement bitwise ops, shifts and power-of-two base digit formatting.
 - `bigint_extra`: pure 64-bit Knuth Algorithm D multi-limb division helpers
   (used by `pa_big_truediv`), float conversion/comparison bit extraction and
   BigInt text parsing/accumulation; invalid syntax falls back to the original C
   implementation for exact error messages.
+
+### P3 algorithmic packages and C boundary
+
+- `deque`: ring-buffer copy/grow, rotation, reversal and insert/remove shifting;
+  allocation, GC insertion barriers, RC ownership and `list_value_eq` stay in C.
+- `str_codec`: ASCII fast-scan, encoding name normalization (packed in `u64`),
+  Latin-1 expansion and UTF-8/ASCII decoding for `pa_bytes_decode`,
+  `pa_bytes_decode_ex` and `pa_str_encode_ex`; exact `UnicodeDecodeError`,
+  `UnicodeEncodeError` and `LookupError` formatting fall back to original C.
+
+Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
+stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
+`rt_eh.c`, `rt_vthread.c`, `rt_net.c`, `rt_subprocess_*.c`, `rt_cffi.c` and
+Win64 shims) stay in C outside the leaf-kernel pilot.
 
 ## Building
 

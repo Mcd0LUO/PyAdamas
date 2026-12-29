@@ -120,6 +120,11 @@ void big_ex_divmod(const uint32_t* a, int64_t na, const uint32_t* b, int64_t nb,
     free(v);
 }
 
+void pilot_big_divmod_multi(const uint32_t* a, int64_t na, const uint32_t* b, int64_t nb,
+                            uint32_t* q, uint32_t* r) {
+    big_ex_divmod(a, na, b, nb, q, r);
+}
+
 static inline uint32_t* big_ex_lshift_buf(const uint32_t* a, int64_t n,
                                           int64_t k, int64_t* on) {
     int64_t limb_sh = k / 32;

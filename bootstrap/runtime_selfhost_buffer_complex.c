@@ -1,6 +1,7 @@
-/* P2-06: 8-byte buffer accessors and scalar complex arithmetic kernels.
-   32-bit buffer elements (elem_kind 1/2), complex allocation/abs/str stay in C. */
+/* P2-06: scalar buffer accessors (elem_kind 0/1/2) and complex arithmetic kernels.
+   Complex allocation/abs/str stay in C. */
 #include "rt_internal.h"
+#include <string.h>
 
 #define PYADAMAS_BUFFER_MAGIC 0x4255464600000001LL
 
@@ -15,6 +16,9 @@ extern int64_t kernel_rt_buffer_get_i64(const int64_t* data, int64_t i);
 extern int64_t kernel_rt_buffer_set_i64(int64_t* data, int64_t i, int64_t v);
 extern double kernel_rt_buffer_get_f64(const double* data, int64_t i);
 extern int64_t kernel_rt_buffer_set_f64(double* data, int64_t i, double v);
+extern int64_t kernel_rt_buffer_get_i32(const uint32_t* data, int64_t i);
+extern int64_t kernel_rt_buffer_get_u32(const uint32_t* data, int64_t i);
+extern int64_t kernel_rt_buffer_set_u32(uint32_t* data, int64_t i, int64_t v);
 extern double kernel_rt_complex_component(int64_t op, double ar, double ai,
                                           double br, double bi, int64_t part);
 extern int64_t kernel_rt_complex_eq(double ar, double ai, double br, double bi);
@@ -46,18 +50,36 @@ static PyAdamasBuffer* buf_check_idx(void* p, int64_t* idx) {
 }
 
 int64_t pa_buffer_get_i64(void* p, int64_t i) {
-    int64_t orig = i;
     PyAdamasBuffer* b = buf_check_idx(p, &i);
-    if (b->elem_kind == 1 || b->elem_kind == 2) return original_pa_buffer_get_i64(p, orig);
+    if (b->elem_kind == 1) return kernel_rt_buffer_get_i32((const uint32_t*)b->data, i);
+    if (b->elem_kind == 2) {
+        uint32_t bits = (uint32_t)kernel_rt_buffer_get_u32((const uint32_t*)b->data, i);
+        float f;
+        memcpy(&f, &bits, sizeof f);
+        double d = (double)f;
+        int64_t r;
+        memcpy(&r, &d, sizeof r);
+        return r;
+    }
     return kernel_rt_buffer_get_i64((const int64_t*)b->data, i);
 }
 MARK(pa_buffer_get_i64);
 
 void pa_buffer_set_i64(void* p, int64_t i, int64_t v) {
-    int64_t orig = i;
     PyAdamasBuffer* b = buf_check_idx(p, &i);
-    if (b->elem_kind == 1 || b->elem_kind == 2) {
-        original_pa_buffer_set_i64(p, orig, v);
+    if (b->elem_kind == 1) {
+        if (kernel_rt_buffer_set_u32((uint32_t*)b->data, i, v) != 1)
+            panic_c("invalid buffer set");
+        return;
+    }
+    if (b->elem_kind == 2) {
+        double d;
+        memcpy(&d, &v, sizeof d);
+        float f = (float)d;
+        uint32_t bits;
+        memcpy(&bits, &f, sizeof bits);
+        if (kernel_rt_buffer_set_u32((uint32_t*)b->data, i, (int64_t)bits) != 1)
+            panic_c("invalid buffer set");
         return;
     }
     if (kernel_rt_buffer_set_i64((int64_t*)b->data, i, v) != 1)
@@ -66,18 +88,31 @@ void pa_buffer_set_i64(void* p, int64_t i, int64_t v) {
 MARK(pa_buffer_set_i64);
 
 double pa_buffer_get_f64(void* p, int64_t i) {
-    int64_t orig = i;
     PyAdamasBuffer* b = buf_check_idx(p, &i);
-    if (b->elem_kind == 1 || b->elem_kind == 2) return original_pa_buffer_get_f64(p, orig);
+    if (b->elem_kind == 2) {
+        uint32_t bits = (uint32_t)kernel_rt_buffer_get_u32((const uint32_t*)b->data, i);
+        float f;
+        memcpy(&f, &bits, sizeof f);
+        return (double)f;
+    }
+    if (b->elem_kind == 1) return (double)kernel_rt_buffer_get_i32((const uint32_t*)b->data, i);
     return kernel_rt_buffer_get_f64((const double*)b->data, i);
 }
 MARK(pa_buffer_get_f64);
 
 void pa_buffer_set_f64(void* p, int64_t i, double v) {
-    int64_t orig = i;
     PyAdamasBuffer* b = buf_check_idx(p, &i);
-    if (b->elem_kind == 1 || b->elem_kind == 2) {
-        original_pa_buffer_set_f64(p, orig, v);
+    if (b->elem_kind == 2) {
+        float f = (float)v;
+        uint32_t bits;
+        memcpy(&bits, &f, sizeof bits);
+        if (kernel_rt_buffer_set_u32((uint32_t*)b->data, i, (int64_t)bits) != 1)
+            panic_c("invalid buffer set");
+        return;
+    }
+    if (b->elem_kind == 1) {
+        if (kernel_rt_buffer_set_u32((uint32_t*)b->data, i, (int64_t)(int32_t)v) != 1)
+            panic_c("invalid buffer set");
         return;
     }
     if (kernel_rt_buffer_set_f64((double*)b->data, i, v) != 1)

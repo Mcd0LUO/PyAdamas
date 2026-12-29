@@ -1,5 +1,5 @@
-# Pure kernels for 8-byte scalar buffers and complex arithmetic.
-# Caller validates buffer magic, elem_kind == 0, and normalized non-negative index.
+# Pure kernels for scalar buffers (8-byte and 4-byte) and complex arithmetic.
+# Caller validates buffer magic, elem_kind, and normalized non-negative index.
 def rt_buffer_get_i64(data: ptr[int], i: int) -> int:
     return data[i]
 
@@ -15,6 +15,25 @@ def rt_buffer_get_f64(data: ptr[float], i: int) -> float:
 
 def rt_buffer_set_f64(data: ptr[float], i: int, v: float) -> int:
     data[i] = v
+    return 1
+
+
+def rt_buffer_get_i32(data: ptr[u32], i: int) -> int:
+    w: u32 = data[i]
+    v: int = w
+    if v >= 2147483648:
+        return v - 4294967296
+    return v
+
+
+def rt_buffer_get_u32(data: ptr[u32], i: int) -> int:
+    w: u32 = data[i]
+    v: int = w
+    return v
+
+
+def rt_buffer_set_u32(data: ptr[u32], i: int, v: int) -> int:
+    data[i] = v & 4294967295
     return 1
 
 

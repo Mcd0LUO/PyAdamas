@@ -33,3 +33,14 @@ try:
     print(r.choice(empty))
 except IndexError as e:
     print("err", len(str(e)) > 0)
+
+# Global RNG entry points share the same seeded state.
+random.seed(77)
+print(repr(random.random()), random.randint(0, 1000), repr(random.uniform(-3.0, 9.0)))
+gitems: list[int] = [1, 2, 3, 4, 5, 6]
+print(random.choice(gitems))
+random.shuffle(gitems)
+print(gitems)
+print(len(random.randbytes(7)), len(random.sample(gitems, 3)), len(random.choices(gitems, k=5)))
+print(random.gauss(0.0, 1.0) > -100.0, random.expovariate(2.0) >= 0.0,
+      random.triangular(0.0, 1.0, 0.5) >= 0.0)
