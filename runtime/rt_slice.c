@@ -450,7 +450,11 @@ int64_t pa_range_contains(PyAdamasRange* r, int64_t v) {
 
 int64_t pa_range_eq(PyAdamasRange* a, PyAdamasRange* b) {
     if (a == b) return 1;
-    return (a->start == b->start && a->stop == b->stop && a->step == b->step) ? 1 : 0;
+    if (a->len != b->len) return 0;
+    if (a->len == 0) return 1;
+    if (a->start != b->start) return 0;
+    if (a->len == 1) return 1;
+    return a->step == b->step ? 1 : 0;
 }
 
 int64_t pa_range_sum_i64(PyAdamasRange* r, int64_t start) {
