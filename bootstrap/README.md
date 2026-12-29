@@ -367,6 +367,12 @@ The P1 packages extend the pilot into the core data path:
   class registry, exception/complex/str predicates and dynamic attribute
   wrappers closing `rt_class.c` (27/27 remaining exports, all `pa_class_*`/
   instance helpers bound); `class_dyn` reads the shared cid-name registry.
+- `core_str_finish`: immortal single-byte/True/False/None tables, BMP/astral
+  codepoint caches, small-int decimal cache and cstr wrappers closing
+  `rt_core_str.c` (9/9 bound).
+- `dyn_finish`: dynamic dispatch, inline call-site caches, attribute chain,
+  property/field/method/kwargs and native-path wrappers closing `rt_dyn.c`
+  (16/16 remaining exports; `class_dyn` keeps the cached slot/fn fast paths).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
