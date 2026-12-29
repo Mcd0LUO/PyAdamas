@@ -1528,6 +1528,34 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {},
     },
+    "lang_finish": {
+        "source": SOURCE.with_name("lang_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_lang_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_lang_finish.py",
+        "kernels": {
+            "rt_lang_name_fits": ("i", "ii", (
+                ("pa_exc_class_obj", "pp"), ("pa_method_call0", "ipp"))),
+            "rt_lang_method_slot_ok": ("i", "i", (
+                ("pa_method_register", "vppi"),)),
+            "rt_lang_tail_off": ("i", "pi", (("pa_exc_class_is_a", "ipp"),)),
+            "rt_lang_magic_eq": ("i", "ii", (("pa_tb_frames", "pp"),)),
+        },
+        "fallbacks": (
+            "pa_exc_class_is_a", "pa_exc_class_obj", "pa_exc_class_value_new",
+            "pa_exc_class_value_new_args", "pa_exc_info", "pa_exc_subclass",
+            "pa_fileinst_close", "pa_fileinst_closed", "pa_fileinst_encoding",
+            "pa_fileinst_errors", "pa_fileinst_fileno", "pa_fileinst_flush",
+            "pa_fileinst_isatty", "pa_fileinst_mode", "pa_fileinst_name",
+            "pa_fileinst_read", "pa_fileinst_readable", "pa_fileinst_readline",
+            "pa_fileinst_readlines", "pa_fileinst_seek", "pa_fileinst_seekable",
+            "pa_fileinst_tell", "pa_fileinst_truncate", "pa_fileinst_writable",
+            "pa_fileinst_write", "pa_fileinst_writelines", "pa_is_class_obj",
+            "pa_lang_gaps_enable", "pa_method_call0", "pa_method_register",
+            "pa_tb_frames",
+        ),
+        "uncataloged": {},
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -2156,7 +2184,7 @@ def build(work):
                      "pa_dynamic_scalar",
                      "pa_print_str", "pa_print_any", "pa_print_cpy_value",
                      "pa_print_i64", "path_destroy",
-                     "pa_is_class_obj", "pa_lang_gaps_rt", "pa_exc_value_str",
+                     "pa_lang_gaps_rt", "pa_exc_value_str",
                      "gc_sweeping", "pa_stat_any_to_f64", "pa_stat_any_heap_legacy",
                      "pa_stat_any_small_int", "pa_stat_any_raw_word",
                      "pa_stat_any_raw_double_like", "pa_stat_any_tagged",
@@ -2178,7 +2206,11 @@ def build(work):
                      "pa_path_glob", "pa_path_is_dir", "pa_path_is_file",
                      "pa_path_iterdir", "pa_path_mkdir", "pa_path_read_bytes",
                      "pa_path_read_text", "pa_path_resolve", "pa_path_rglob",
-                     "pa_path_touch", "pa_path_write_text", "strcmp", "vsnprintf"})
+                     "pa_path_touch", "pa_path_write_text", "strcmp", "vsnprintf",
+                     "atexit", "current_exc", "pa_exc_value_from_exc",
+                     "pa_exc_value_new", "pa_exc_value_new_args", "pa_file_close",
+                     "pa_gc_add_roots", "pa_is_file", "pa_trace_clone",
+                     "pa_trace_free"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",

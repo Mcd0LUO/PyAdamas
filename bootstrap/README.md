@@ -373,6 +373,9 @@ The P1 packages extend the pilot into the core data path:
 - `dyn_finish`: dynamic dispatch, inline call-site caches, attribute chain,
   property/field/method/kwargs and native-path wrappers closing `rt_dyn.c`
   (16/16 remaining exports; `class_dyn` keeps the cached slot/fn fast paths).
+- `lang_finish`: exception-class singletons/subclass checks, `sys.exc_info`/
+  traceback frames, qualname method registry, zero-arg dynamic dispatch and
+  file-like instance wrappers closing `rt_lang.c` (31/31 bound).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
