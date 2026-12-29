@@ -430,6 +430,8 @@ The P1 packages extend the pilot into the core data path:
 - `sys_finish`: print, panic and sys wrappers closing the remaining 24 exports
   of `rt_math.c`; bytes quoting/escape classes, float-info slots and
   recursion-limit validation run as kernels.
+- `datetime_now_finish`: nanosecond-to-microsecond kernel and host-clock
+  wrapper closing `rt_datetime.c` (25/25 bound).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,

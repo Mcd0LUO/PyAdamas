@@ -1964,6 +1964,17 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {},
     },
+    "datetime_now_finish": {
+        "source": SOURCE.with_name("datetime_now_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_datetime_now_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_datetime_now_finish.py",
+        "kernels": {
+            "rt_datetime_micro": ("i", "i", (("pa_datetime_now", "pi"),)),
+        },
+        "fallbacks": ("pa_datetime_now",),
+        "uncataloged": {},
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
