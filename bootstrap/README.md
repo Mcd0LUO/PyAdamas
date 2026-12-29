@@ -384,6 +384,21 @@ The P1 packages extend the pilot into the core data path:
 - `list_finish`: list/tuple allocation, append kind/bitmap tracking, bitmap
   drop and ITUPLE suffix recycling wrappers closing the remaining 7 exports of
   `rt_list.c` (24/24 bound; buffer pooling stays in C).
+- `functools_finish`: reduce start-index/empty-error kernels and closure
+  trampolines closing `rt_functools.c` (4/4 bound).
+- `fd_finish`: fd range validation kernel and `pa_asyncio_wait_fd` wrapper
+  closing `rt_fd.c` (1/1 bound; poll loop stays in C).
+- `async_await_finish`: gather result-kind normalization kernel and
+  `pa_asyncio_gather` wrapper closing `rt_async_await.c` (1/1 bound; awaitable
+  helpers stay in C).
+- `async_timer_finish`: delay/overflow and timeout-state kernels with
+  sleep/wait_for/Timeout wrappers closing `rt_async_timer.c` (6/6 bound; timer
+  queue stays in C).
+- `agen_finish`: async-generator awaitable validation/default-flag kernels and
+  anext/asend/aclose/athrow wrappers closing `rt_agen.c` (5/5 bound; driver
+  stays in C).
+- `async_finish`: event-loop timeout/state kernels with run/rethrow wrappers
+  closing `rt_async.c` (2/2 bound; scheduling helpers stay in C).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,

@@ -1625,6 +1625,97 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {},
     },
+    "functools_finish": {
+        "source": SOURCE.with_name("functools_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_functools_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_functools_finish.py",
+        "kernels": {
+            "rt_reduce_start": ("i", "ii", (
+                ("pa_functools_reduce", "ippii"), ("pa_functools_reduce_f", "fppfi"))),
+        },
+        "fallbacks": (
+            "pa_call2", "pa_call2_f", "pa_functools_reduce", "pa_functools_reduce_f",
+        ),
+        "uncataloged": {
+            "pa_functools_reduce": "ippii", "pa_functools_reduce_f": "fppfi",
+        },
+        "guards": {},
+    },
+    "fd_finish": {
+        "source": SOURCE.with_name("fd_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_fd_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_fd_finish.py",
+        "kernels": {
+            "rt_wait_fd_valid": ("i", "ii", (("pa_asyncio_wait_fd", "pii"),)),
+        },
+        "fallbacks": ("pa_asyncio_wait_fd",),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "async_await_finish": {
+        "source": SOURCE.with_name("async_await_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_async_await_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_async_await_finish.py",
+        "kernels": {
+            "rt_gather_result_kind": ("i", "i", (("pa_asyncio_gather", "ppi"),)),
+        },
+        "fallbacks": ("pa_asyncio_gather",),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "async_timer_finish": {
+        "source": SOURCE.with_name("async_timer_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_async_timer_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_async_timer_finish.py",
+        "kernels": {
+            "rt_timer_secs_positive": ("i", "f", (
+                ("pa_asyncio_sleep", "pf"), ("pa_timeout_new", "pf"),
+                ("pa_asyncio_wait_for", "ppf"))),
+            "rt_timer_ms_overflow": ("i", "f", (
+                ("pa_asyncio_sleep", "pf"), ("pa_timeout_new", "pf"),
+                ("pa_asyncio_wait_for", "ppf"))),
+            "rt_timeout_enter_action": ("i", "ii", (("pa_timeout_enter", "vp"),)),
+        },
+        "fallbacks": (
+            "pa_asyncio_sleep", "pa_asyncio_wait_for", "pa_timeout_enter",
+            "pa_timeout_exit", "pa_timeout_expired", "pa_timeout_new",
+        ),
+        "uncataloged": {
+            "pa_timeout_enter": "vp", "pa_timeout_exit": "ip",
+            "pa_timeout_expired": "ip",
+        },
+        "guards": {},
+    },
+    "agen_finish": {
+        "source": SOURCE.with_name("agen_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_agen_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_agen_finish.py",
+        "kernels": {
+            "rt_agen_await_kind": ("i", "i", (
+                ("pa_asyncgen_anext", "pp"), ("pa_asyncgen_asend", "ppi"),
+                ("pa_asyncgen_aclose", "pp"), ("pa_asyncgen_athrow", "ppp"))),
+            "rt_agen_default_flag": ("i", "i", (
+                ("pa_asyncgen_anext_default", "ppii"),)),
+        },
+        "fallbacks": (
+            "pa_asyncgen_aclose", "pa_asyncgen_anext", "pa_asyncgen_anext_default",
+            "pa_asyncgen_asend", "pa_asyncgen_athrow",
+        ),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "async_finish": {
+        "source": SOURCE.with_name("async_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_async_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_async_finish.py",
+        "kernels": {
+            "rt_async_loop_timeout": ("i", "ii", (("pa_asyncio_run", "ip"),)),
+            "rt_async_run_state_ok": ("i", "i", (("pa_asyncio_run", "ip"),)),
+        },
+        "fallbacks": ("pa_asyncio_run", "pa_coro_rethrow"),
+        "uncataloged": {"pa_coro_rethrow": "vp"},
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -2193,10 +2284,18 @@ def reference_aliases(exports):
         one_symbol(exports, public, ("T",))
         rows = [line.split() for line in table if line.endswith(" " + public)]
         section = ".text." + public
-        if (len(rows) != 1 or len(rows[0]) != 6 or rows[0][2:4] != ["F", section]
-                or int(rows[0][0], 16) != 0):
+        if (len(rows) != 1 or len(rows[0]) != 6 or rows[0][2] != "F"
+                or not rows[0][1].startswith("g")):
             raise ValueError(f"unexpected fallback section for {public}")
-        options.extend(["--add-symbol", f"original_{public}={section}:0,global,function"])
+        value = int(rows[0][0], 16)
+        if rows[0][3] == section and value == 0:
+            options.extend(["--add-symbol", f"original_{public}={section}:0,global,function"])
+        elif rows[0][3] == ".text":
+            # Assembly-defined trampolines live in the shared .text section.
+            options.extend(["--add-symbol",
+                            f"original_{public}=.text:0x{value:x},global,function"])
+        else:
+            raise ValueError(f"unexpected fallback section for {public}")
     return options
 
 
@@ -2290,7 +2389,15 @@ def build(work):
                      "pthread_mutex_unlock", "pthread_mutexattr_destroy",
                      "pthread_mutexattr_init", "pthread_mutexattr_settype",
                      "pthread_once", "rc_alloc_ex", "rc_alloc_untracked",
-                     "rc_alloc_untracked_ex"})
+                     "rc_alloc_untracked_ex", "agen_drive", "await_new", "coro_step",
+                     "earliest_deadline", "exc_free", "exc_longjmp", "exc_new",
+                     "fire_due_timers", "frame_is_agen", "frame_is_coro", "is_await_obj",
+                     "list_clear_owned", "list_take_at", "loop_active_coro", "loop_ensure",
+                     "loop_fds", "loop_pending", "loop_root", "loop_root_exc",
+                     "loop_root_result", "loop_root_state", "loop_running", "loop_timers",
+                     "now_ms", "pa_asyncio_create_task", "pa_asyncio_task_cancel",
+                     "pa_exc_chain_injected", "pa_exc_from_value", "pending_exc", "poll_fds",
+                     "ready_pop", "ready_push", "timeout_destroy"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",
