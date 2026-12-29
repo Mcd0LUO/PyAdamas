@@ -359,6 +359,10 @@ The P1 packages extend the pilot into the core data path:
   predicates and the remaining trig/exp/log/power/hyperbolic/erf/gamma
   wrappers, binding the last 33 `pa_math_*` exports in `rt_math.c` (the
   `pa_sys_*`, `pa_panic*` and `pa_print_*` helpers in that unit stay in C).
+- `re_finish`: regex compiler, cache, backtracking VM and cursor/sub/findall/
+  split/expand wrappers closing `rt_re.c` (20/20 remaining exports, all
+  `pa_re_*` now bound); word/fold/UTF-8 step/class bitmap primitives run as
+  kernels.
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,

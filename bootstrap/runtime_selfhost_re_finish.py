@@ -1,0 +1,48 @@
+import re
+
+m = re.search(r"(\d+)-(\d+)", "abc 12-34 xyz")
+if m is None:
+    print("none")
+else:
+    print(m.group(0), m.group(1), m.group(2))
+    print(m.start(0), m.end(0), m.span(0)[0], m.span(0)[1])
+    print(m.groups()[0], m.groups()[1])
+    print(m.expand(r"<\1|\2>"))
+
+p = re.compile(r"ab+", re.I)
+print(p.pattern, p.groups, (p.flags & re.I) != 0)
+print(p.search("xxABBB").group(0))
+print(p.match("ABBB").group(0), p.fullmatch("abbb").group(0))
+print(p.fullmatch("abbba"))
+print(re.findall(r"[a-z]+", "ab 12 cd"))
+print(len(re.findall(r"(\d)\d", "12 34")))
+print(re.findall(r"(\d)\d", "12 34"))
+print(re.sub(r"\d+", "#", "a1b22c"))
+print(re.sub(r"a", "X", "aaaa", count=2))
+print(re.sub(r"(\w+)@(\w+)", r"\2:\1", "user@host"))
+print(re.subn(r"\d+", "N", "a1 b22 c333"))
+print(re.split(r"\s+", "a  b\tc"))
+print(re.split(r",", "a,b,c", maxsplit=1))
+print(re.sub(r"\d+(?=px)", "N", "12px 34em"))
+print(re.sub(r"(?<=\$)\d+", "N", "42 $43"))
+print(re.sub(r"(?>a+)ab", "X", "aaab"))
+print(re.sub(r"a+ab", "X", "aaab"))
+print(re.sub(r"(?i)abc", "X", "xxABC"))
+print(re.sub(r"\Aabc", "X", "abcdef"))
+print(re.search(r"^b", "a\nb", re.M).group(0))
+print(re.search(r"a.b", "a\nb") is None, re.search(r"a.b", "a\nb", re.S).group(0))
+print(re.search(r"(?P<y>\d{4})-(?P<mo>\d{2})", "on 2026-11").groupdict())
+it = re.finditer(r"\d+", "a1 b22 c333")
+out = []
+for x in it:
+    out.append(x.group(0))
+print(out)
+print(re.escape("a.b*c d"))
+re.purge()
+p2 = re.compile(r"\d+")
+print(p2.sub("#", "a1b2"))
+print(p2.split("a1b2"))
+def upper(x):
+    return x.group(0).upper()
+p3 = re.compile(r"[a-z]+")
+print(p3.sub(upper, "ab cd"))

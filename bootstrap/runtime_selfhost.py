@@ -1413,6 +1413,35 @@ P2_PACKAGES = {
         },
         "guards": {},
     },
+    "re_finish": {
+        "source": SOURCE.with_name("re_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_re_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_re_finish.py",
+        "kernels": {
+            "rt_re_is_word": ("i", "i", (
+                ("pa_re_search", "ippi"), ("pa_re_finditer", "ipp"),
+                ("pa_re_sub", "ipppi"), ("pa_re_split", "ippi"))),
+            "rt_re_fold_eq": ("i", "ii", (
+                ("pa_re_search_str", "ippii"), ("pa_re_findall", "ipp"),
+                ("pa_re_subn", "ipppi"))),
+            "rt_re_utf8_step": ("i", "pii", (
+                ("pa_re_findall_str", "ippi"),
+                ("pa_re_findall_groups_str", "ippi"),
+                ("pa_re_finditer_str", "ippi"), ("pa_re_split_str", "ippii"))),
+            "rt_re_test_bit": ("i", "pi", (
+                ("pa_re_compile", "ipi"), ("pa_re_expand", "ipp"))),
+        },
+        "fallbacks": (
+            "pa_re_compile", "pa_re_expand", "pa_re_findall",
+            "pa_re_findall_groups_str", "pa_re_findall_str", "pa_re_finditer",
+            "pa_re_finditer_str", "pa_re_pattern_flags", "pa_re_pattern_groups",
+            "pa_re_pattern_str", "pa_re_purge", "pa_re_search",
+            "pa_re_search_str", "pa_re_split", "pa_re_split_str", "pa_re_sub",
+            "pa_re_sub_fn", "pa_re_sub_str", "pa_re_subn", "pa_re_subn_str",
+        ),
+        "uncataloged": {},
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -2055,7 +2084,7 @@ def build(work):
                      "pa_strvec_enabled", "pa_text_span_on", "pa_region_on",
                      "closure_destroy", "closure_gc_release", "pa_in_user_del",
                      "temp_len", "temp_stack", "pa_builtin_iter_list",
-                     "pa_dyn_call_getitem"})
+                     "pa_dyn_call_getitem", "exit", "match_dtor", "pa_call1"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",
