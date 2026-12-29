@@ -577,8 +577,13 @@ def gen_expr_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return builder_def(m, f, typ, rec_unary("un.pos", vp))
             if op == "-":
                 ot0: str = expr_type(m, env, n.kids[0])
-                if ot0 == "u64" and round_signed_input(n, ot0):
-                    return e_const_int(m, f, INT64_MIN_V)
+                if ot0 == "u64" and is_u64_const_leaf(n.kids[0]):
+                    if round_signed_input(n, ot0):
+                        return e_const_int(m, f, INT64_MIN_V)
+                    vbu: int = e_const_big(m, f, big_norm_dec(const_inner(n.kids[0].head)))
+                    rbu: int = e_call_rt(m, f, "pa_big_neg", "big", [vbu])
+                    rc_temp_push(m, f, rbu)
+                    return rbu
                 if natcls_td_ty(ot0) == 1:
                     vt0: int = gen_expr(m, f, env, n.kids[0])
                     rt0: int = e_call_rt(m, f, "pa_timedelta_neg", "timedelta", [vt0])

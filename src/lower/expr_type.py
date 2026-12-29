@@ -325,8 +325,10 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                     return IR_INT
                 return ot
             if op == "-":
-                if ot == "u64" and round_signed_input(n, ot):
-                    return IR_INT
+                if ot == "u64" and is_u64_const_leaf(n.kids[0]):
+                    if round_signed_input(n, ot):
+                        return IR_INT
+                    return "big"
                 if natcls_td_ty(ot) == 1:
                     return "timedelta"
                 if ot == "complex":
