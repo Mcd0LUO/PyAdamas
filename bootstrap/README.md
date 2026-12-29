@@ -345,6 +345,8 @@ The P1 packages extend the pilot into the core data path:
   (1/1 bound).
 - `str_core_finish`: codepoint validation for `chr`, identity intern and the
   per-mutator text-arena pool helpers closing `rt_str.c` (11/11 bound).
+- `list_text_finish`: packed string-vector arena wrappers (`set`, `append`,
+  `get`, `snapshot`, `push_span`) closing `rt_list_text.c` (9/9 bound).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,

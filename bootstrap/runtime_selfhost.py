@@ -1255,6 +1255,29 @@ P2_PACKAGES = {
         },
         "guards": {},
     },
+    "list_text_finish": {
+        "source": SOURCE.with_name("list_text_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_list_text_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_list_text_finish.py",
+        "kernels": {
+            "rt_strvec_should_compact": ("i", "iii", (
+                ("pa_strvec_set", "vpii"), ("pa_strvec_append", "vpii"),
+                ("pa_strvec_push_span", "vppi"))),
+            "rt_strvec_append_fallback": ("i", "iiii", (
+                ("pa_strvec_append", "vpii"),)),
+            "rt_strvec_put_plan": ("i", "ii", (("pa_strvec_set", "vpii"),)),
+            "rt_strvec_push_span_ok": ("i", "iii", (
+                ("pa_strvec_push_span", "vppi"),)),
+        },
+        "fallbacks": (
+            "pa_strvec_set", "pa_strvec_append", "pa_strvec_get",
+            "pa_strvec_snapshot", "pa_strvec_push_span",
+        ),
+        "uncataloged": {
+            "pa_strvec_push_span": "vppi",
+        },
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -1893,9 +1916,10 @@ def build(work):
                      "pa_is_instance_of", "dict_destroy", "dict_gc_release",
                      "dict_key_eq", "chain_dict_eq", "pa_gc_mark_active",
                      "pa_gc_defer_free", "pa_panic_div0", "pa_panic_overflow",
-                     "pa_pow_i64", "pa_cp_str", "pa_strvec_push_span",
+                     "pa_pow_i64", "pa_cp_str",
                      "pa_strvec_enabled", "pa_text_span_on", "pa_region_on",
-                     "closure_destroy", "closure_gc_release", "pa_in_user_del"})
+                     "closure_destroy", "closure_gc_release", "pa_in_user_del",
+                     "temp_len", "temp_stack"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",
