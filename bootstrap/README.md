@@ -295,6 +295,14 @@ The P1 packages extend the pilot into the core data path:
   wrappers (`rt_datetime.c` 24/25 bound; `pa_datetime_now` keeps host clock).
 - `stdlib_finish`: remaining `itertools`/`collections.Counter` wrappers closing
   `rt_stdlib.c` (17/17 bound).
+- `any_types`: dynamic tag/type-code classification, ref-retention predicates
+  and Optional/singleton helpers closing `rt_any_types.c` (20/20 bound).
+- `list_iter_core`: `zip`/`enumerate`/`pa_any_as_list` sizing and element-kind
+  kernels (`rt_list_iter.c` 9/11 bound; selftest helpers stay in C).
+- `list_text_sb`: string-builder capacity/copy/delta kernels for
+  `pa_sb_append{,2}` and `pa_sb_finish{,2}`.
+- `format_extra`: float/bigint grouping, `%`-format digit writer, truthiness
+  dispatch and remaining wrappers closing `rt_format.c` (11/11 bound).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,

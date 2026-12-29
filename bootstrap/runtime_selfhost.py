@@ -752,6 +752,105 @@ P2_PACKAGES = {
         },
         "guards": {},
     },
+    "any_types": {
+        "source": SOURCE.with_name("any_types.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_any_types.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_any_types.py",
+        "kernels": {
+            "rt_any_type_from_kind": ("i", "ii", (
+                ("pa_any_type", "iii"), ("pa_any_type_is", "iiii"))),
+            "rt_any_type_from_tag": ("i", "i", (("pa_any_type", "iii"),)),
+            "rt_any_type_is_match": ("i", "ii", (("pa_any_type_is", "iiii"),)),
+            "rt_dyn_has_ref": ("i", "ii", (
+                ("pa_dyn_retain", "dd"), ("pa_dyn_release", "vp"))),
+        },
+        "fallbacks": (
+            "pa_any_load_tag", "pa_dyn_borrow", "pa_dyn_retain", "pa_dyn_move",
+            "pa_dyn_release", "pa_dyn_none", "pa_dyn_bool", "pa_dyn_is_bool",
+            "pa_dyn_from_optional", "pa_dyn_from_optional_t",
+            "pa_dyn_to_optional", "pa_dyn_box_optional",
+            "pa_dyn_to_optional_scalar", "pa_dyn_to_optional_f64",
+            "pa_dyn_optional_container_guard", "pa_dyn_to_optional_str",
+            "pa_any_is_none", "pa_any_type", "pa_any_type_name",
+            "pa_any_type_is",
+        ),
+        "uncataloged": {
+            "pa_any_load_tag": "ii",
+            "pa_dyn_borrow": "dii",
+            "pa_dyn_retain": "dd",
+            "pa_dyn_move": "dp",
+            "pa_dyn_release": "vp",
+            "pa_any_type": "iii",
+            "pa_any_type_is": "iiii",
+        },
+        "guards": {},
+    },
+    "list_iter_core": {
+        "source": SOURCE.with_name("list_iter_core.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_list_iter_core.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_list_iter_core.py",
+        "kernels": {
+            "rt_zip_min_len": ("i", "qi", (("pa_zipn_list", "pp"),)),
+            "rt_zip_pair_kind": ("i", "ii", (("pa_zip2_list", "ppp"),)),
+            "rt_zip_all_kind": ("i", "qi", (("pa_zipn_list", "pp"),)),
+            "rt_enum_pair_kind": ("i", "i", (("pa_enumerate_list_start", "ppi"),)),
+        },
+        "fallbacks": (
+            "pa_any_as_list", "pa_zip_star", "pa_enumerate_list_start",
+            "pa_enumerate_list", "pa_zipn_list", "pa_zip2_list",
+            "pa_zipn_list_strict", "pa_zip2_list_strict",
+        ),
+        "uncataloged": {
+            "pa_any_as_list": "pi",
+        },
+        "guards": {},
+    },
+    "list_text_sb": {
+        "source": SOURCE.with_name("list_text_sb.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_list_text_sb.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_list_text_sb.py",
+        "kernels": {
+            "rt_sb_grow_cap": ("i", "ii", (
+                ("pa_sb_append", "vppi"), ("pa_sb_append2", "vppi"))),
+            "rt_sb_copy_bytes": ("i", "piiwi", (
+                ("pa_sb_append", "vppi"), ("pa_sb_finish", "ip"),
+                ("pa_sb_append2", "vppi"), ("pa_sb_finish2", "ip"))),
+            "rt_sb_delta_pub": ("i", "ii", (("pa_sb_append2", "vppi"),)),
+        },
+        "fallbacks": (
+            "pa_sb_append", "pa_sb_finish", "pa_sb_append2", "pa_sb_finish2",
+        ),
+        "uncataloged": {
+            "pa_sb_append": "vppi",
+            "pa_sb_finish": "ip",
+            "pa_sb_append2": "vppi",
+            "pa_sb_finish2": "ip",
+        },
+        "guards": {},
+    },
+    "format_extra": {
+        "source": SOURCE.with_name("format_extra.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_format_extra.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_format_extra.py",
+        "kernels": {
+            "rt_fmt_group_float_write": ("i", "piiwi", (("pa_fmt_f64", "pfp"),)),
+            "rt_fmt_big_group_write": ("i", "piiiwi", (("pa_big_fmt", "ppp"),)),
+            "rt_fmt_pct_uint_write": ("i", "uiiwi", (("pa_percent_format", "ppppi"),)),
+            "rt_fmt_truth_kind": ("i", "iii", (("pa_truth_unknown", "ii"),)),
+        },
+        "fallbacks": (
+            "pa_big_fmt", "pa_fmt_f64", "pa_fmt_str", "pa_fmt_complex",
+            "pa_percent_format", "pa_truth_unknown", "pa_print_any_repr",
+        ),
+        "uncataloged": {
+            "pa_fmt_complex": "ppp",
+        },
+        "guards": {
+            "rt_fmt_group_float_write": {"pa_panic_div0", "pa_panic_overflow"},
+            "rt_fmt_big_group_write": {"pa_panic_div0", "pa_panic_overflow"},
+            "rt_fmt_pct_uint_write": {"pa_panic_div0", "pa_panic_overflow"},
+        },
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -1362,8 +1461,8 @@ def build(work):
                      "str_new", "str_new_bytes", "pa_list_drop_bits", "pa_cpu_avx2",
                      "pa_str_int_cache_limit", "pa_nanbox_int_tag",
                      "pa_gc_phase_fast", "pa_rc_atomic_enabled", "pa_rc_dec_slow", "pa_rc_inc_slow",
-                     "pa_rc_stats_on_fast", "str_seal", "pa_fmt_f64",
-                     "dt_destroy", "td_destroy", "rc_alloc", "pa_complex_new",
+                     "pa_rc_stats_on_fast", "str_seal",
+                     "dt_destroy", "td_destroy", "rc_alloc", "rc_alloc_leaf", "pa_complex_new",
                      "list_buf_grow", "pa_list_store_kind", "str_cp_at",
                      "pa_rc_inc_unknown", "mix64", "pa_gc_incr_mark_fast",
                      "pa_probe_reuse_on", "pa_rc_dec_unknown", "pa_any_stats_on",
@@ -1374,19 +1473,22 @@ def build(work):
                      "pa_rc_dec", "list_value_eq", "dq_destroy",
                      "pa_gc_write_barrier", "pa_str_encode", "str_count_cp",
                      "pa_any_from_f64", "pa_dict_new", "pa_dict_set",
-                     "pa_dyn_bool", "pa_dyn_none", "pa_file_read",
-                     "pa_nanbox_imm", "pa_any_as_list", "pa_zipn_list",
-                     "pa_tuple_new_filled", "pa_any_is_none", "pa_any_to_i64",
-                     "pa_str_true", "pa_str_false", "pa_rc_track",
+                     "pa_file_read", "pa_nanbox_imm", "pa_tuple_new_filled",
+                     "pa_any_to_i64", "pa_str_true", "pa_str_false", "pa_rc_track",
                      "pa_dict_keys", "pa_dict_remove", "pa_dict_clear",
-                     "pa_dict_copy", "pa_dict_update", "pa_any_type",
-                     "pa_any_to_f64", "pa_dynamic_scalar"})
-    allowed = required | {"memcpy", "memset", "malloc", "calloc", "realloc", "free", "getenv",
+                     "pa_dict_copy", "pa_dict_update",
+                     "pa_any_to_f64", "pa_dynamic_scalar",
+                     "pa_any_is_str",
+                     "pa_complex_str", "pa_instance_truth", "pa_instance_str",
+                     "pa_nanbox_print_prep",
+                     "pa_print_str", "pa_print_any", "pa_print_cpy_value",
+                     "pa_print_i64", "pa_repr_any", "pa_str_any"})
+    allowed = required | {"memcpy", "memmove", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",
                           "floor", "trunc", "fmod", "copysign", "nextafter", "nearbyint", "modf",
-                          "strncmp", "strtod", "memchr", "memmem",
-                          "snprintf", "strlen", "__stack_chk_fail",
+                          "strncmp", "strtod", "memchr", "memmem", "strchr", "strpbrk",
+                          "snprintf", "strlen", "fputs", "fwrite", "stdout", "__stack_chk_fail",
                           "__divmodti4", "__floattidf",
                           "_GLOBAL_OFFSET_TABLE_"} | {
         "original_" + p for p in FALLBACKS}
