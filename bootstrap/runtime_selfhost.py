@@ -1009,6 +1009,151 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {},
     },
+    "sort_finish": {
+        "source": SOURCE.with_name("sort_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_sort_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_sort_finish.py",
+        "kernels": {
+            "rt_sort_need_work": ("i", "i", (
+                ("pa_sorted_list", "ppip"), ("pa_list_sorted_by", "pppip"))),
+        },
+        "fallbacks": ("pa_sorted_list", "pa_list_sorted_by"),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "class_guard_nested": {
+        "source": SOURCE.with_name("class_guard_nested.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_class_guard_nested.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_class_guard_nested.py",
+        "kernels": {
+            "rt_dd_parse_all": ("i", "pim", (("pa_dyn_check_nested", "vpp"),)),
+        },
+        "fallbacks": ("pa_dyn_check_nested",),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "any_num_cmp": {
+        "source": SOURCE.with_name("any_num_cmp.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_any_num_cmp.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_any_num_cmp.py",
+        "kernels": {
+            "rt_num_cmp_i64_f64": ("i", "iu", (
+                ("pa_num_cmp_i64_f64", "iif"), ("pa_num_cmp_words", "iiiii"),
+                ("pa_num_probe_key", "iiip"))),
+            "rt_any_cmp_result": ("i", "ii", (
+                ("pa_any_cmp", "iiiiii"), ("pa_any_cmp_t", "iiiiii"))),
+            "rt_any_word_bitop": ("i", "iii", (
+                ("pa_any_big_binary", "iiiiii"), ("pa_any_big_binary_t", "diiiii"))),
+            "rt_any_int_floordiv_ok": ("i", "ii", (
+                ("pa_any_arith", "iiiiii"), ("pa_any_arith_t", "diiiiii"))),
+            "rt_any_encode_int_word": ("u", "iii", (
+                ("pa_any_encode_int", "ii"),)),
+            "rt_any_nanbox_tag_class": ("i", "uii", (
+                ("pa_nanbox_print_prep", "ii"), ("pa_any_is_str", "ii"),
+                ("pa_any_kind_probe", "ii"), ("pa_any_to_f64", "fi"),
+                ("pa_any_to_i64", "ii"), ("pa_any_index_i64", "ii"),
+                ("pa_any_to_big", "pi"))),
+            "rt_any_arith_use_float": ("i", "iii", (
+                ("pa_any_arith", "iiiiii"), ("pa_any_arith_t", "diiiiii"))),
+        },
+        "fallbacks": (
+            "pa_num_cmp_i64_f64", "pa_num_cmp_words", "pa_num_probe_key",
+            "pa_any_arith", "pa_any_arith_t", "pa_any_neg", "pa_any_neg_t",
+            "pa_any_cmp", "pa_any_cmp_t",
+            "pa_any_big_binary", "pa_any_big_binary_t",
+            "pa_any_invert", "pa_any_invert_t",
+            "pa_any_to_f64", "pa_any_to_f64_t",
+            "pa_any_to_i64", "pa_any_to_i64_t",
+            "pa_any_index_i64", "pa_any_to_big",
+            "pa_dyn_unbox_f64", "pa_any_box_int",
+            "pa_any_int_box_value", "pa_any_intlike_box_value",
+            "pa_any_is_str", "pa_any_is_float", "pa_any_is_float_t",
+            "pa_any_kind_probe", "pa_any_encode_int", "pa_any_encode_f64",
+            "pa_nanbox_print_prep",
+        ),
+        "uncataloged": {
+            "pa_num_cmp_words": "iiiii",
+            "pa_num_probe_key": "iiip",
+            "pa_dyn_unbox_f64": "fi",
+            "pa_any_box_int": "ii",
+            "pa_any_int_box_value": "iip",
+            "pa_any_intlike_box_value": "iip",
+            "pa_any_is_str": "ii",
+            "pa_any_kind_probe": "ii",
+            "pa_any_encode_int": "ii",
+            "pa_any_encode_f64": "if",
+            "pa_nanbox_print_prep": "ii",
+        },
+        "guards": {},
+    },
+    "dict_core": {
+        "source": SOURCE.with_name("dict_core.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_dict_core.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_dict_core.py",
+        "kernels": {
+            "rt_dict_big_fits_i64": ("i", "zioi", (("pa_dict_set", "vpii"),)),
+            "rt_dict_big_hash": ("u", "zi", (("pa_dict_set", "vpii"),)),
+            "rt_dict_idx_make": ("i", "ui", (("pa_dict_set", "vpii"),)),
+            "rt_dict_place_slot": ("i", "ziu", (("pa_dict_set", "vpii"),)),
+            "rt_dict_lookup_slot": ("i", "ziui", (
+                ("pa_dict_remove", "vpii"), ("pa_dict_clear", "vp"),
+                ("pa_dict_pop", "ipiii"), ("pa_dict_popitem", "pp"),
+                ("pa_dict_pop_last", "ip"))),
+            "rt_dict_resize_icap": ("i", "iii", (("pa_dict_set", "vpii"),)),
+            "rt_dict_reserve_icap": ("i", "ii", (
+                ("pa_dict_copy", "pp"), ("pa_dict_update", "vpp"),
+                ("pa_dict_from_pairs", "ppiiiii"), ("pa_set_from_list", "ppiiii"))),
+            "rt_dict_own_to_list_kind": ("i", "i", (
+                ("pa_dict_keys", "pp"), ("pa_dict_values", "pp"))),
+        },
+        "fallbacks": (
+            "pa_dict_mark_flags", "pa_dict_new", "pa_dict_set",
+            "pa_dict_set_default_factory", "pa_dict_try_get",
+            "pa_dict_get_scalar", "pa_dict_get_opt",
+            "pa_dict_contains_numeric", "pa_dict_get_numeric",
+            "pa_dict_get_opt_numeric", "pa_dict_get_or_numeric",
+            "pa_dict_get_scalar_numeric",
+            "pa_dict_keys", "pa_dict_values", "pa_dict_items", "pa_dict_eq",
+            "pa_dict_update", "pa_dict_update_f64", "pa_dict_update_i2f",
+            "pa_dict_update_none", "pa_dict_update_bool",
+            "pa_dict_copy", "pa_dict_from_pairs", "pa_set_from_list",
+            "pa_dict_pop_dynamic", "pa_dict_pop", "pa_dict_popitem",
+            "pa_dict_pop_last", "pa_dict_remove", "pa_dict_version",
+            "pa_dict_clear", "pa_dict_bump",
+        ),
+        "uncataloged": {
+            "pa_dict_set_default_factory": "vpi",
+        },
+        "guards": {},
+    },
+    "list_core": {
+        "source": SOURCE.with_name("list_core.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_list_core.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_list_core.py",
+        "kernels": {
+            "rt_list_norm_idx": ("i", "ii", (
+                ("pa_list_get", "ipi"), ("pa_tuple_dynamic_get", "ipip"),
+                ("pa_list_set", "vpiii"))),
+            "rt_list_grow_cap": ("i", "ii", (("pa_list_copy_range", "vppiii"),)),
+            "rt_list_prep_plan": ("i", "iiioi", (("pa_list_prep", "vpiii"),)),
+            "rt_list_store_kind_plan": ("i", "iiiioi", (("pa_list_store_kind", "vpiii"),)),
+            "rt_list_bits_set_range": ("i", "xii", (("pa_list_fill", "vpiii"),)),
+            "rt_list_fill_words": ("i", "mii", (("pa_list_fill", "vpiii"),)),
+            "rt_list_slice_reuse_ok": ("i", "iiiiiiiiii", (("pa_list_slice_reuse_do", "ippiii"),)),
+            "rt_list_dyn_arg_ok": ("i", "ii", (("pa_dyn_list_arg_check", "vpi"),)),
+        },
+        "fallbacks": (
+            "pa_dyn_list_arg_check", "pa_list_prep", "pa_list_store_kind",
+            "pa_list_fill", "pa_list_copy_range", "pa_list_slice_reuse_do",
+            "pa_list_get", "pa_tuple_dynamic_get", "pa_list_set",
+            "pa_list_set_len",
+        ),
+        "uncataloged": {
+            "pa_list_store_kind": "vpiii",
+            "pa_list_slice_reuse_do": "ippiii",
+        },
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -1622,34 +1767,39 @@ def build(work):
                      "pa_rc_stats_on_fast", "str_seal",
                      "dt_destroy", "td_destroy", "rc_alloc", "rc_alloc_leaf",
                      "buffer_destroy", "template_destroy", "interp_destroy",
-                     "list_buf_grow", "pa_list_store_kind", "str_cp_at",
+                     "list_buf_grow", "str_cp_at",
                      "pa_rc_inc_unknown", "mix64", "pa_gc_incr_mark_fast",
                      "pa_probe_reuse_on", "pa_rc_dec_unknown", "pa_any_stats_on",
                      "pa_exc_is_registered", "pa_nanbox_on", "pa_stat_unknown_is_heap",
                      "pa_str_none", "pa_unknown_is_heap_slow", "rc_index_has",
                      "rc_index_off", "pa_char_str", "str_new_ascii",
-                     "format_double", "pa_any_int_box_value", "pa_file_write",
+                     "format_double", "pa_file_write",
                      "pa_rc_dec", "list_value_eq", "dq_destroy",
                      "pa_gc_write_barrier", "pa_str_encode", "str_count_cp",
-                     "pa_any_from_f64", "pa_dict_new", "pa_dict_set",
+                     "pa_any_from_f64",
                      "pa_file_read", "pa_nanbox_imm", "pa_tuple_new_filled",
-                     "pa_any_to_i64", "pa_str_true", "pa_str_false", "pa_rc_track",
-                     "pa_dict_keys", "pa_dict_remove", "pa_dict_clear",
-                     "pa_dict_copy", "pa_dict_update",
-                     "pa_any_to_f64", "pa_dynamic_scalar",
-                     "pa_any_is_str",
+                     "pa_str_true", "pa_str_false", "pa_rc_track",
+                     "pa_dynamic_scalar",
                      "pa_instance_truth", "pa_instance_str",
-                     "pa_nanbox_print_prep",
                      "pa_print_str", "pa_print_any", "pa_print_cpy_value",
                      "pa_print_i64", "path_destroy", "pa_str_from_cstr",
-                     "pa_is_class_obj", "pa_lang_gaps_rt", "pa_exc_value_str"})
+                     "pa_is_class_obj", "pa_lang_gaps_rt", "pa_exc_value_str",
+                     "gc_sweeping", "pa_stat_any_to_f64", "pa_stat_any_heap_legacy",
+                     "pa_stat_any_small_int", "pa_stat_any_raw_word",
+                     "pa_stat_any_raw_double_like", "pa_stat_any_tagged",
+                     "pa_nanbox_check_on", "unknown_kind_value_eq",
+                     "pa_dyn_call_float", "pa_instance_dunder_fn",
+                     "pa_is_instance_of", "dict_destroy", "dict_gc_release",
+                     "dict_key_eq", "chain_dict_eq", "pa_gc_mark_active",
+                     "pa_gc_defer_free", "pa_panic_div0", "pa_panic_overflow",
+                     "pa_pow_i64"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",
                           "floor", "trunc", "fmod", "copysign", "nextafter", "nearbyint", "modf",
                           "fma", "remainder", "hypot",
                           "strncmp", "strtod", "memchr", "memmem", "strchr", "strpbrk",
-                          "snprintf", "strlen", "fputs", "fwrite", "stdout", "__stack_chk_fail",
+                          "snprintf", "strlen", "fputs", "fwrite", "fprintf", "stdout", "stderr", "__stack_chk_fail",
                           "__divmodti4", "__floattidf",
                           "_GLOBAL_OFFSET_TABLE_"} | {
         "original_" + p for p in FALLBACKS}
@@ -1924,8 +2074,11 @@ def verify(work, candidate, aliases):
         internal = verify_calls(exe, aliases, runtime == candidate, probe=True)
         if runtime == REFERENCE:
             reference_power_calls = internal
-        elif internal != reference_power_calls:
-            raise ValueError("internal C calls to pa_pow_i64 changed target")
+        elif {n.removeprefix("pilot_") for n in internal
+              if not n.startswith("original_")} != reference_power_calls:
+            raise ValueError(
+                f"internal C calls to pa_pow_i64 changed target: "
+                f"ref={sorted(reference_power_calls)} cand={sorted(internal)}")
         if run(exe, "--hash", data=hash_input) != hash_oracle:
             raise ValueError(f"{label}: guarded byte hash mismatch")
         text_result = run(exe, "--text", unicode_bytes, data=text_input)
