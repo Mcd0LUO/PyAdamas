@@ -432,6 +432,15 @@ The P1 packages extend the pilot into the core data path:
   recursion-limit validation run as kernels.
 - `datetime_now_finish`: nanosecond-to-microsecond kernel and host-clock
   wrapper closing `rt_datetime.c` (25/25 bound).
+- `exc_finish`: exception values, handler stack, raise/unwind and traceback
+  attachment wrappers closing `rt_exc.c` (60/60 bound); exception-name
+  comparison runs as a kernel. The bridge takes over `rt_exc.c` non-pa
+  helpers so all units share one handler/exception-value state.
+- `core_finish`: allocator, GC deferral, heap routing, RC index, string
+  slab/pool, module import and remaining wrappers closing `rt_core.c` (20/20
+  bound); suffix-view size checking runs as a kernel. The bridge takes over
+  `rt_core.c` non-pa allocator/GC symbols so all units share one pool and
+  index state.
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,

@@ -1975,6 +1975,99 @@ P2_PACKAGES = {
         "uncataloged": {},
         "guards": {},
     },
+    "exc_finish": {
+        "source": SOURCE.with_name("exc_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_exc_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_exc_finish.py",
+        "kernels": {
+            "rt_exc_cstr_eq": ("i", "pp", ()),
+        },
+        "fallbacks": (
+            "pa_eh_enter", "pa_eh_leave", "pa_exc_accept", "pa_exc_accept_instance",
+            "pa_exc_accept_value", "pa_exc_chain_injected", "pa_exc_clear",
+            "pa_exc_ctx_load", "pa_exc_ctx_save", "pa_exc_depth",
+            "pa_exc_detach_values", "pa_exc_done", "pa_exc_enter",
+            "pa_exc_explicit_cause", "pa_exc_free_save_chain", "pa_exc_from_value",
+            "pa_exc_is_registered", "pa_exc_leave", "pa_exc_mark_saved",
+            "pa_exc_matches", "pa_exc_message", "pa_exc_prepare_reraise",
+            "pa_exc_register", "pa_exc_reraise", "pa_exc_reraise_value_if",
+            "pa_exc_shutdown", "pa_exc_take_value", "pa_exc_type_name",
+            "pa_exc_unwind", "pa_exc_unwind_handled", "pa_exc_value_args",
+            "pa_exc_value_cause", "pa_exc_value_context", "pa_exc_value_from_exc",
+            "pa_exc_value_new", "pa_exc_value_new_args", "pa_exc_value_str",
+            "pa_exc_value_suppressed", "pa_exc_value_type_name", "pa_frame_unwind",
+            "pa_gen_release_handlers", "pa_handler_discard",
+            "pa_handler_discard_record", "pa_handler_free", "pa_handler_leave",
+            "pa_handler_push", "pa_handler_rearm", "pa_handler_suspend", "pa_raise",
+            "pa_raise_args", "pa_raise_c", "pa_raise_instance",
+            "pa_raise_instance_prep", "pa_raise_own", "pa_raise_prep",
+            "pa_raise_value", "pa_raise_value_from", "pa_raise_value_from_prep",
+            "pa_recursion_guard", "pa_reraise",
+        ),
+        "takeover": (
+            "exc_clone", "exc_free", "exc_is_a", "exc_longjmp", "exc_new",
+            "exc_parent", "exc_print_uncaught", "exc_value_destroy",
+            "exc_value_gc_release",
+        ),
+        "uncataloged": {},
+        "guards": {},
+    },
+    "core_finish": {
+        "source": SOURCE.with_name("core_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_core_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_core_finish.py",
+        "kernels": {
+            "rt_core_suffix_fits": ("i", "iiii", (
+                ("pa_str_suffix_view", "ppii"),)),
+        },
+        "fallbacks": (
+            "pa_gc_defer_free", "pa_gc_mark_active", "pa_gc_remote_collect_active",
+            "pa_heap_drain_all", "pa_heap_per_m_mode", "pa_heap_route_free",
+            "pa_import_module", "pa_list_inline8_alloc_fast", "pa_mstat_dump",
+            "pa_rc_dtor_indirect", "pa_rc_dtor_instance", "pa_rc_owner_m",
+            "pa_rc_release_indirect", "pa_rc_release_instance", "pa_rc_track",
+            "pa_str_alloc_pool_fast", "pa_str_fast_mode_init", "pa_str_iadd_slot",
+            "pa_str_slab_index", "pa_str_suffix_view",
+        ),
+        "takeover": (
+            "dict_pool", "dict_pool_count", "dict_pool_put", "float_box_pool",
+            "float_box_pool_count", "float_box_pool_put", "gc_conservative",
+            "gc_conservative_count", "gc_defer_flush", "gc_globals",
+            "gc_globals_cap", "gc_incr_mark_on", "gc_leaf_mode", "gc_need_check",
+            "gc_n_globals", "gc_off_req", "gc_phase_dec", "gc_ready",
+            "gc_stack_top", "gc_strategy_name", "gc_sweeping", "gc_thread_req",
+            "gc_tracked_count", "gc_untracked_leaves", "gc_untracked_seen",
+            "gc_work", "gc_work_len", "g_heaps", "idx_ctx_shared",
+            "inst_pool_put", "leaf_index_shutdown", "list_inline4_pool_put",
+            "list_inline_pool_put", "list_pool", "list_pool_count",
+            "list_pool_put", "mstat_alloc_n", "mstat_cross_n", "mstat_free_n",
+            "mstat_on", "mstat_slot", "pa_alloc_fast", "pa_cur_m",
+            "pa_dyn_argbox", "pa_dyn_boxret", "pa_dyn_ret_f64",
+            "pa_gc_incr_mark_fast", "pa_gc_phase_fast", "pa_heap_per_m_fast",
+            "pa_list_inline4_pool", "pa_list_inline4_pool_count",
+            "pa_list_inline_pool", "pa_list_inline_pool_count", "panic_c",
+            "pa_rc_ops", "pa_rc_stats_on_fast", "pa_str_sso_fast",
+            "pa_strvec_enabled", "pa_tuple_itup_pool", "pa_tuple_itup_pool_count",
+            "pending_head", "pending_lock", "pending_unlock", "rc_alloc",
+            "rc_alloc_ex", "rc_alloc_leaf", "rc_alloc_untracked",
+            "rc_alloc_untracked_ex", "rc_fastpath_on", "rc_index",
+            "rc_index_cap", "rc_index_del", "rc_index_del_leaf", "rc_index_fill",
+            "rc_index_has", "rc_index_live", "rc_index_off", "rc_index_put",
+            "rc_index_put_leaf", "rc_index_readonly", "rc_index_rehash",
+            "rc_index_selftest", "rc_index_slot", "rc_link", "rc_page_shutdown",
+            "rc_stats_dump", "RC_TOMB", "rc_unlink", "stat_gc_freed",
+            "stat_gc_live", "stat_gc_major", "stat_gc_minor", "stat_gc_runs",
+            "stat_rc_cleanup", "stat_rc_dec", "stat_rc_dec_unknown",
+            "stat_rc_free", "stat_rc_inc", "stat_rc_inc_unknown", "stat_rc_temp",
+            "stat_take_calls", "stat_take_steps", "str_alloc_raw",
+            "str_alloc_raw_cap", "str_cp_index_free", "str_pool",
+            "str_pool_count", "str_pool_put", "str_return_slot",
+            "str_slab_shutdown", "str_sso_budget", "str_sso_free_fast",
+            "tuple_itup_pool_put", "untracked_index_del",
+        ),
+        "uncataloged": {"pa_str_suffix_view": "ppii"},
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -2209,12 +2302,14 @@ P2_FALLBACKS = []
 P2_UNCATALOGED = {}
 P2_GUARDS = {}
 P2_PUBLICS = []
+P2_TAKEOVER = []
 for _p2_name, _p2 in P2_PACKAGES.items():
     P2_SOURCES[_p2["source"]] = {}
     P2_BRIDGES.append(_p2["bridge"])
     P2_ORACLES[_p2_name] = _p2["oracle"]
     P2_FALLBACKS.extend(_p2["fallbacks"])
     P2_UNCATALOGED.update(_p2["uncataloged"])
+    P2_TAKEOVER.extend(_p2.get("takeover", ()))
     for _kernel, _entry in _p2["kernels"].items():
         if _kernel in P2_ABI:
             raise ValueError(f"duplicate P2 kernel: {_kernel}")
@@ -2575,6 +2670,10 @@ def build(work):
         one_symbol(exports, public, ("T",))
         if public not in aliases:
             aliases[public] = "pilot_" + public
+    for public in dict.fromkeys(P2_TAKEOVER):
+        one_symbol(exports, public, ("T", "D", "B", "R"))
+        if public in aliases:
+            raise ValueError(f"takeover symbol is also aliased: {public}")
     one_symbol(exports, "pa_bytes_concat", ("T",))
     aliases["pa_bytes_concat"] = "pilot_rt_bytes_concat"
     bridge = work / "bridge.o"
@@ -2587,78 +2686,60 @@ def build(work):
         adapters.append(obj)
     run("ld", "-r", "-o", bridge, *adapters)
     imports = {row[0] for row in symbols(bridge, "-u")}
-    required = {"pa_raise_c", "dict_hash_value", "panic_c", "slice_bounds", "str_alloc_raw",
-                "str_cp_to_byte", "str_seal_n", "pa_env_str_fused", "pa_rc_inc"} | {"kernel_" + name for name in WRAPPED}
+    required = {"dict_hash_value", "slice_bounds", "str_cp_to_byte", "str_seal_n", "pa_env_str_fused", "pa_rc_inc"} | {"kernel_" + name for name in WRAPPED}
     required.update({"pa_rt_join_flat",
                      "str_new", "str_new_bytes", "pa_cpu_avx2",
                      "pa_str_int_cache_limit", "pa_nanbox_int_tag",
-                     "pa_gc_phase_fast", "pa_rc_atomic_enabled", "pa_rc_dec_slow", "pa_rc_inc_slow",
-                     "pa_rc_stats_on_fast", "str_seal",
-                     "dt_destroy", "td_destroy", "rc_alloc", "rc_alloc_leaf",
-                     "buffer_destroy", "template_destroy", "interp_destroy",
+                     "pa_rc_atomic_enabled", "pa_rc_dec_slow", "pa_rc_inc_slow",
+                     "str_seal",
+                     "dt_destroy", "td_destroy", "buffer_destroy", "template_destroy", "interp_destroy",
                      "list_buf_grow", "str_cp_at",
-                     "mix64", "pa_gc_incr_mark_fast",
-                     "pa_probe_reuse_on", "pa_any_stats_on",
-                     "pa_exc_is_registered", "pa_nanbox_on", "pa_stat_unknown_is_heap",
-                     "rc_index_has",
-                     "rc_index_off", "str_new_ascii",
+                     "mix64", "pa_probe_reuse_on", "pa_any_stats_on",
+                     "pa_nanbox_on", "pa_stat_unknown_is_heap",
+                     "str_new_ascii",
                      "format_double",
                      "pa_rc_dec", "list_value_eq", "dq_destroy",
                      "pa_gc_write_barrier", "str_count_cp",
                      "pa_nanbox_imm",
-                     "pa_rc_track",
-                     "pa_gen_release_handlers", "pa_gen_slot_release",
-                     "pa_handler_discard_record", "pa_exc_clear", "pa_exc_node_depth",
-                     "pa_exc_reraise_value_if", "pa_exc_unwind", "pa_frame_top",
-                     "pa_gen_owner", "handler_top", "pa_eh_depth", "pa_raise_value",
-                     "_setjmp",
+                     "pa_gen_slot_release",
+                     "pa_exc_node_depth",
+                     "pa_frame_top",
+                     "pa_gen_owner", "handler_top", "pa_eh_depth", "_setjmp",
                      "path_destroy",
-                     "pa_lang_gaps_rt", "pa_exc_value_str",
-                     "gc_sweeping", "pa_stat_any_to_f64", "pa_stat_any_heap_legacy",
+                     "pa_lang_gaps_rt", "pa_stat_any_to_f64", "pa_stat_any_heap_legacy",
                      "pa_stat_any_small_int", "pa_stat_any_raw_word",
                      "pa_stat_any_raw_double_like", "pa_stat_any_tagged",
                      "pa_nanbox_check_on", "unknown_kind_value_eq",
                      "dict_destroy", "dict_gc_release",
-                     "dict_key_eq", "chain_dict_eq", "pa_gc_mark_active",
-                     "pa_gc_defer_free",
-                     "pa_pow_i64",
-                     "pa_strvec_enabled", "pa_text_span_on", "pa_region_on",
+                     "dict_key_eq", "chain_dict_eq", "pa_pow_i64",
+                     "pa_text_span_on", "pa_region_on",
                      "closure_destroy", "closure_gc_release", "pa_in_user_del",
                      "temp_len", "temp_stack",
                      "exit", "match_dtor",
-                     "exc_is_a", "pa_gc_unref_child", "strrchr",
-                     "pa_str_fast_mode_init", "rc_index_put", "rc_index_put_leaf",
-                     "rc_index_off", "rc_index_readonly", "pa_str_int_cache_limit",
+                     "pa_gc_unref_child", "strrchr",
+                     "pa_str_int_cache_limit",
                      "pa_rt_join_flat", "pa_rt_list_grow32", "pa_rt_list_grow64",
                      "pa_rt_dec_imm4", "pa_char_tab",
                      "pa_dyn_boundm_tramp", "strcmp", "vsnprintf",
-                     "atexit", "current_exc", "pa_exc_value_from_exc",
-                     "pa_exc_value_new", "pa_exc_value_new_args",
-                     "pa_gc_add_roots", "pa_mt_concurrent_mode",
+                     "atexit", "current_exc", "pa_gc_add_roots", "pa_mt_concurrent_mode",
                      "pa_stat_any_from_f64", "pa_stat_any_from_f64_hit",
                      "pa_stat_any_from_f64_alloc", "pa_nanbox_int_tag",
                      "pa_nanbox_imm", "list_destroy", "list_gc_release",
-                     "pa_alloc_fast", "pa_list_inline8_alloc_fast",
                      "pa_rc_dec_heap_batch", "pa_rc_dec_heap_batch_ranges",
                      "pa_rc_dec_heap_slice_fast", "pa_rc_slow_mode",
-                     "pa_tuple_itup_pool", "pa_tuple_itup_pool_count",
                      "pthread_mutex_init", "pthread_mutex_lock",
                      "pthread_mutex_unlock", "pthread_mutexattr_destroy",
                      "pthread_mutexattr_init", "pthread_mutexattr_settype",
-                     "pthread_once", "rc_alloc_ex", "rc_alloc_untracked",
-                     "rc_alloc_untracked_ex", "agen_drive", "await_new", "coro_step",
-                     "earliest_deadline", "exc_free", "exc_longjmp", "exc_new",
-                     "fire_due_timers", "frame_is_agen", "frame_is_coro", "is_await_obj",
+                     "pthread_once", "agen_drive", "await_new", "coro_step",
+                     "earliest_deadline", "fire_due_timers", "frame_is_agen", "frame_is_coro", "is_await_obj",
                      "list_clear_owned", "list_take_at", "loop_active_coro", "loop_ensure",
                      "loop_fds", "loop_pending", "loop_root", "loop_root_exc",
                      "loop_root_result", "loop_root_state", "loop_running", "loop_timers",
-                     "now_ms", "pa_exc_chain_injected", "pa_exc_from_value",
-                     "pending_exc", "poll_fds", "ready_pop", "ready_push",
+                     "now_ms", "pending_exc", "poll_fds", "ready_pop", "ready_push",
                      "timeout_destroy", "cancel_suspended", "coro_inject", "deliver_owned",
-                     "exc_clone", "pending_take", "start_awaitable", "wait_for_cancel",
+                     "pending_take", "start_awaitable", "wait_for_cancel",
                      "closedir", "fclose", "fopen", "fread", "fseek", "ftell", "mkdir",
-                     "opendir", "pa_exc_reraise",
-                     "pa_handler_leave", "pa_handler_push", "readdir", "stat",
+                     "opendir", "readdir", "stat",
                      "access", "chdir", "chmod", "close", "dup", "environ", "geteuid",
                      "getppid", "getuid", "lseek", "lstat", "open", "read", "rename",
                      "rmdir", "setenv", "statvfs", "sysconf", "system", "umask",
@@ -2666,12 +2747,19 @@ def build(work):
                      "fgetc", "fileno", "fseeko", "fstat", "ftello", "ftruncate",
                      "iconv", "iconv_close", "iconv_open", "isatty", "setvbuf",
                      "stdin", "str_seq_len", "_Unwind_Backtrace", "_Unwind_GetCFA",
-                     "_Unwind_GetIP", "__isoc23_strtoll", "dladdr", "fputc", "g_heaps",
-                     "gc_write_barrier", "pa_cur_m", "pa_diag_rc_on", "pa_rc_mode_refresh",
-                     "pa_weak_hook", "printf", "putc", "stat_rc_cleanup",
-                     "stat_rc_dec_unknown", "stat_rc_inc_unknown", "stat_rc_temp",
-                     "stat_take_calls", "stat_take_steps", "strtol", "sys_argv_list",
-                     "temp_cap"})
+                     "_Unwind_GetIP", "__isoc23_strtoll", "dladdr", "fputc",
+                     "gc_write_barrier", "pa_diag_rc_on", "pa_rc_mode_refresh",
+                     "pa_weak_hook", "printf", "putc", "strtol", "sys_argv_list",
+                     "temp_cap", "_longjmp", "abort", "await_destroy",
+                     "await_gc_release", "chan_destroy", "class_destroy",
+                     "class_gc_release", "current_exc_inst", "event_destroy",
+                     "exc_save_top", "file_destroy", "gc_alloc_black", "gc_collect",
+                     "gc_incr_step", "gc_mark", "gc_pend_add", "gen_destroy",
+                     "getrlimit", "lock_destroy", "pa_eh_current", "pa_eh_done",
+                     "pa_eh_mark_payload", "pa_eh_throw", "pa_has_del_classes",
+                     "pa_stack_floor", "pa_vt_gc_preempt_enabled", "pending_exc_args",
+                     "popen_destroy", "proc_destroy", "queue_destroy", "regex_dtor",
+                     "sem_destroy", "taskgroup_destroy", "tb_destroy", "vt_destroy"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",
@@ -2694,7 +2782,8 @@ def build(work):
     # Renaming would redirect internal C references (e.g. dynamic power) back
     # to C. Weak definitions in this copy let ld bind those to the strong kernels.
     base = work / "reference.o"
-    run("objcopy", *reference_aliases(exports), *(f"--weaken-symbol={p}" for p in aliases), REFERENCE, base)
+    weaken = [*aliases, *dict.fromkeys(P2_TAKEOVER)]
+    run("objcopy", *reference_aliases(exports), *(f"--weaken-symbol={p}" for p in weaken), REFERENCE, base)
     candidate = work / "rt.o"
     run("ld", "-r", "-o", candidate, base, bridge, *leaves)
     private = ["kernel_" + name for name in sorted(WRAPPED)]
