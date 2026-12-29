@@ -1154,6 +1154,36 @@ P2_PACKAGES = {
         },
         "guards": {},
     },
+    "str_methods_finish": {
+        "source": SOURCE.with_name("str_methods_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_str_methods_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_str_methods_finish.py",
+        "kernels": {
+            "rt_capwords": ("i", "piwi", (("pa_str_capwords", "pp"),)),
+            "rt_cp_scan": ("i", "piioi", (
+                ("pa_str_char_at", "ppi"), ("pa_str_char_at_cursor", "ppip"))),
+            "rt_cp_decode": ("i", "piioi", (("pa_str_char_at_cursor", "ppip"),)),
+        },
+        "fallbacks": (
+            "pa_len_bytes", "pa_str_capwords", "pa_str_char_at",
+            "pa_str_char_at_cursor", "pa_strvec_split", "pa_strvec_split_read",
+        ),
+        "uncataloged": {
+            "pa_str_char_at": "ppi",
+        },
+        "guards": {},
+    },
+    "str_codec_finish": {
+        "source": SOURCE.with_name("str_codec_finish.py"),
+        "bridge": ROOT / "bootstrap/runtime_selfhost_str_codec_finish.c",
+        "oracle": ROOT / "bootstrap/runtime_selfhost_str_codec_finish.py",
+        "kernels": {
+            "rt_codec_arg_tname": ("i", "iiii", (("pa_codec_arg_str", "piiii"),)),
+        },
+        "fallbacks": ("pa_str_encode", "pa_codec_arg_str"),
+        "uncataloged": {},
+        "guards": {},
+    },
     "deque": {
         "source": SOURCE.with_name("deque.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_deque.c",
@@ -1775,7 +1805,7 @@ def build(work):
                      "rc_index_off", "pa_char_str", "str_new_ascii",
                      "format_double", "pa_file_write",
                      "pa_rc_dec", "list_value_eq", "dq_destroy",
-                     "pa_gc_write_barrier", "pa_str_encode", "str_count_cp",
+                     "pa_gc_write_barrier", "str_count_cp",
                      "pa_any_from_f64",
                      "pa_file_read", "pa_nanbox_imm", "pa_tuple_new_filled",
                      "pa_str_true", "pa_str_false", "pa_rc_track",
@@ -1792,7 +1822,8 @@ def build(work):
                      "pa_is_instance_of", "dict_destroy", "dict_gc_release",
                      "dict_key_eq", "chain_dict_eq", "pa_gc_mark_active",
                      "pa_gc_defer_free", "pa_panic_div0", "pa_panic_overflow",
-                     "pa_pow_i64"})
+                     "pa_pow_i64", "pa_cp_str", "pa_strvec_push_span",
+                     "pa_strvec_enabled", "pa_text_span_on"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "frexp", "ldexp", "qsort", "clock_gettime", "getpid",
                           "ceil", "cos", "exp", "log", "pow", "sqrt", "strftime",

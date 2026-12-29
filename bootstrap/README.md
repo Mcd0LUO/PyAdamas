@@ -321,6 +321,21 @@ The P1 packages extend the pilot into the core data path:
   writer closing `rt_templ.c` (10/10 bound).
 - `list_compare_finish`: pointer-equality fast scan closing
   `rt_list_compare.c` (7/7 bound).
+- `sort_finish`: non-mutating sorted wrapper length gate closing `rt_sort.c`
+  (5/5 bound).
+- `class_guard_nested`: nested dynamic container annotation parser closing
+  `rt_class_guard.c` (3/3 bound).
+- `any_num_cmp`: mixed int/float comparison, dynamic arithmetic/bit-op
+  classification, NaN-box tag classification and small-int encoding helpers
+  (`rt_any.c` 37/43 bound; float cache, statistics and mode switches stay in C).
+- `dict_core`: core dictionary/set operations closing `rt_dict.c` (41/41 bound).
+- `list_core`: list index/grow/plan/bitmap/fill kernels (`rt_list.c` 17/24
+  bound; allocation, pools and ITUPLE suffix stay in C).
+- `str_methods_finish`: single-pass capwords, UTF-8 codepoint scan/decode and
+  packed/span split wrappers closing `rt_str_methods.c` (6/6 bound) and
+  `pa_len_bytes` closing `rt_str_bytes.c` (7/7 bound).
+- `str_codec_finish`: encode share check and codec argument type-name
+  classification closing `rt_str_codec.c` (5/5 bound).
 
 Low-level runtime modules that depend on atomics, TLS, `setjmp`/`longjmp`,
 stack/register scanning, OS syscalls or platform ABI (`rt_rc.c`, `rt_gc.c`,
