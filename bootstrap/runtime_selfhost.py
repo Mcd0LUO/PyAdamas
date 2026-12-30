@@ -1161,9 +1161,8 @@ P2_PACKAGES = {
         "oracle": ROOT / "bootstrap/runtime_selfhost_str_methods_finish.py",
         "kernels": {
             "rt_capwords": ("i", "piwi", (("pa_str_capwords", "pp"),)),
-            "rt_cp_scan": ("i", "piioi", (
+            "rt_cp_decode": ("i", "piioi", (
                 ("pa_str_char_at", "ppi"), ("pa_str_char_at_cursor", "ppip"))),
-            "rt_cp_decode": ("i", "piioi", (("pa_str_char_at_cursor", "ppip"),)),
         },
         "fallbacks": (
             "pa_len_bytes", "pa_str_capwords", "pa_str_char_at",

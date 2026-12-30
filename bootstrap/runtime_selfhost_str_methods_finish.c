@@ -7,7 +7,6 @@
 
 typedef const uint8_t* Bytes;
 extern int64_t kernel_rt_capwords(Bytes src, int64_t n, uint8_t* out, int64_t cap);
-extern int64_t kernel_rt_cp_scan(Bytes src, int64_t n, int64_t idx, int64_t* out, int64_t cap);
 extern int64_t kernel_rt_cp_decode(Bytes src, int64_t n, int64_t off, int64_t* out, int64_t cap);
 
 #define MARK(fn) extern __typeof__(fn) pilot_##fn __attribute__((alias(#fn)))
@@ -29,9 +28,10 @@ PyAdamasStr* pa_str_char_at(PyAdamasStr* s, int64_t i) {
     if (i < 0) i += s->pub;
     if (i < 0 || i >= s->pub) pa_raise_c("IndexError", "string index out of range");
     if (s->pub == s->len) return pa_char_str((unsigned char)s->data[i]);
-    int64_t info[2] = {0, 0};
-    int64_t cp = kernel_rt_cp_scan((Bytes)s->data, s->len, i, info, 2);
-    if (cp < 0) panic_c("invalid string index scan");
+    int64_t off = str_cp_to_byte(s, i);
+    int64_t wbuf[1] = {0};
+    int64_t cp = kernel_rt_cp_decode((Bytes)s->data, s->len, off, wbuf, 1);
+    if (cp < 0) panic_c("invalid string index decode");
     if (cp < 0x80) return pa_char_str(cp);
     return pa_cp_str((uint32_t)cp);
 }
@@ -45,18 +45,14 @@ PyAdamasStr* pa_str_char_at_cursor(PyAdamasStr* s, int64_t i, PyAdamasStrCursor*
     int64_t width = 0;
     int64_t cp = 0;
     if (cur && i == cur->cp + 1 && cur->off >= 0 && cur->off <= s->len) {
-        int64_t wbuf[1] = {0};
         off = cur->off;
-        cp = kernel_rt_cp_decode((Bytes)s->data, s->len, off, wbuf, 1);
-        if (cp < 0) panic_c("invalid string cursor decode");
-        width = wbuf[0];
     } else {
-        int64_t sbuf[2] = {0, 0};
-        cp = kernel_rt_cp_scan((Bytes)s->data, s->len, i, sbuf, 2);
-        if (cp < 0) panic_c("invalid string index scan");
-        off = sbuf[0];
-        width = sbuf[1];
+        off = str_cp_to_byte(s, i);
     }
+    int64_t wbuf[1] = {0};
+    cp = kernel_rt_cp_decode((Bytes)s->data, s->len, off, wbuf, 1);
+    if (cp < 0) panic_c("invalid string cursor decode");
+    width = wbuf[0];
     if (cur) {
         cur->cp = i;
         cur->off = off + width;
