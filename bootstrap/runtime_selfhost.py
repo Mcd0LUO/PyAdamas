@@ -159,7 +159,7 @@ P2_PACKAGES = {
         "kernels": {
             "rt_dd_parse_all": ("i", "pim", (("pa_dyn_check_nested", "vpp"),)),
         },
-        "fallbacks": ("pa_dyn_check_nested",),
+        "fallbacks": ("pa_dyn_check", "pa_dyn_check_dict", "pa_dyn_check_nested"),
         "uncataloged": {},
         "guards": {},
     },
@@ -263,9 +263,11 @@ P2_PACKAGES = {
             "pa_dyn_get_attr_need", "pa_dyn_get_attr_or", "pa_dyn_has_attr",
             "pa_dyn_lookup", "pa_dyn_lookup_slot", "pa_dyn_register_arity",
             "pa_dyn_register_meta", "pa_dyn_resolve_site", "pa_dyn_set_attr",
-            "pa_dyn_slot_in_vtable",
+            "pa_dyn_slot_in_vtable", "pa_dyn_slot_cached", "pa_dyn_fn_cached",
         ),
-        "uncataloged": {},
+        "uncataloged": {
+            "pa_dyn_slot_cached": "ippp", "pa_dyn_fn_cached": "pppp",
+        },
         "guards": {},
     },
     "lang_finish": {
@@ -575,37 +577,6 @@ P2_PACKAGES = {
             "tuple_itup_pool_put", "untracked_index_del",
         ),
         "uncataloged": {"pa_str_suffix_view": "ppii"},
-        "guards": {},
-    },
-    "class_dyn": {
-        "source": SOURCE.with_name("class_dyn.py"),
-        "bridge": ROOT / "bootstrap/runtime_selfhost_class_dyn.c",
-        "oracle": ROOT / "bootstrap/runtime_selfhost_class_dyn.py",
-        "kernels": {
-            "rt_qualname_tail": ("i", "pi", (
-                ("pa_class_name", "pp"), ("pa_class_name_any", "pi"),
-                ("pa_class_repr", "pp"), ("pa_instance_type_name", "pi"),
-                ("pa_instance_default_str", "pp"))),
-            "rt_own_has_slot": ("i", "qi", (("pa_super_lookup", "pppip"),)),
-            "rt_bytes_eq_dyn": ("i", "ppi", (
-                ("pa_is_named_class", "ipp"), ("pa_super_lookup", "pppip"))),
-            "rt_dyn_cache_slot": ("i", "qi", (
-                ("pa_dyn_slot_cached", "ippp"), ("pa_dyn_fn_cached", "pppp"))),
-            "rt_dyn_check_small_ints": ("i", "qi", (("pa_dyn_check", "vpii"),)),
-            "rt_dyn_dict_small_ints": ("i", "qi", (("pa_dyn_check_dict", "vpiiii"),)),
-        },
-        "fallbacks": (
-            "pa_class_name", "pa_class_name_any", "pa_class_repr",
-            "pa_instance_type_name", "pa_instance_default_str",
-            "pa_is_named_class", "pa_super_lookup",
-            "pa_dyn_slot_cached", "pa_dyn_fn_cached",
-            "pa_dyn_check", "pa_dyn_check_dict",
-        ),
-        "uncataloged": {
-            "pa_class_name": "pp", "pa_instance_type_name": "pi",
-            "pa_instance_default_str": "pp", "pa_super_lookup": "pppip",
-            "pa_dyn_slot_cached": "ippp", "pa_dyn_fn_cached": "pppp",
-        },
         "guards": {},
     },
 }

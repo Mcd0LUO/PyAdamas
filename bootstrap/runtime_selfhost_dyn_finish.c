@@ -1139,7 +1139,7 @@ static int64_t dyn_path_positional(void* obj, const char* name, int64_t argc) {
 
 #define MARK(fn) extern __typeof__(fn) pilot_##fn __attribute__((alias(#fn)))
 
-int64_t original_pa_dyn_slot_cached(int64_t* cache, int64_t* vt, const char* name) {
+int64_t pa_dyn_slot_cached(int64_t* cache, int64_t* vt, const char* name) {
     if (!cache || !vt || !name) return -1;
     const int64_t cid = (vt - 10)[7];
     if (cid != 0 && cache[0] == cid) return cache[1];
@@ -1154,8 +1154,8 @@ int64_t original_pa_dyn_slot_cached(int64_t* cache, int64_t* vt, const char* nam
     return slot;
 }
 
-void* original_pa_dyn_fn_cached(int64_t* cache, int64_t* vt, const char* name) {
-    int64_t slot = original_pa_dyn_slot_cached(cache, vt, name);
+void* pa_dyn_fn_cached(int64_t* cache, int64_t* vt, const char* name) {
+    int64_t slot = pa_dyn_slot_cached(cache, vt, name);
     if (slot < 0) return NULL;
     return (void*)(uintptr_t)vt[slot];
 }
@@ -1231,6 +1231,8 @@ __attribute__((used)) static int64_t pa_dyn_boundm_body(int64_t a0, int64_t a1, 
 }
 MARK(pa_dyn_attr_get);
 MARK(pa_dyn_attr_get_f);
+MARK(pa_dyn_fn_cached);
+MARK(pa_dyn_slot_cached);
 MARK(pa_dyn_call_float);
 MARK(pa_dyn_call_getitem);
 MARK(pa_dyn_call_kw);

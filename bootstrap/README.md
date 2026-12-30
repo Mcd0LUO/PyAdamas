@@ -254,8 +254,10 @@ The P1 packages extend the pilot into the core data path:
 - `dict_int`: `mix64` hashing and open-addressed integer dictionary lookup.
 - `dict_set_extra`: string dictionary probing and byte comparison, IEEE-754
   `float` hashing, order-slot walks and set equality/subset checks.
-- `class_dyn`: qualname tail extraction, own-slot lookup, byte comparison and
-  dynamic cache/small-int checks.
+- `class_dyn`: migrated to the `class_dyn_mod.py` self-hosted module
+  (qualname tail, class name/repr, instance type/default str, named-class
+  checks and `super` lookup); cached slot/fn and guard fast paths live in
+  `dyn_finish` and `class_guard_nested`.
 - `bigint_core`: arbitrary-precision magnitude compare, add, sub, schoolbook
   multiply and normalization (using read-only `ptr[u32]` mode `z` alongside
   read-write `ptr[u32]` mode `x`).
@@ -386,13 +388,14 @@ The P1 packages extend the pilot into the core data path:
 - `class_finish`: object/struct allocation, instance checks, dunder dispatch,
   class registry, exception/complex/str predicates and dynamic attribute
   wrappers closing `rt_class.c` (27/27 remaining exports, all `pa_class_*`/
-  instance helpers bound); `class_dyn` reads the shared cid-name registry.
+  instance helpers bound); `class_dyn_mod.py` reads the shared cid-name registry.
 - `core_str_finish`: immortal single-byte/True/False/None tables, BMP/astral
   codepoint caches, small-int decimal cache and cstr wrappers closing
   `rt_core_str.c` (9/9 bound).
 - `dyn_finish`: dynamic dispatch, inline call-site caches, attribute chain,
   property/field/method/kwargs and native-path wrappers closing `rt_dyn.c`
-  (16/16 remaining exports; `class_dyn` keeps the cached slot/fn fast paths).
+  (18/18 remaining exports; cached slot/fn fast paths moved here from retired
+  `class_dyn.c`).
 - `lang_finish`: exception-class singletons/subclass checks, `sys.exc_info`/
   traceback frames, qualname method registry, zero-arg dynamic dispatch and
   file-like instance wrappers closing `rt_lang.c` (31/31 bound).

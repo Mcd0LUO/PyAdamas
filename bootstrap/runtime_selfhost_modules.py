@@ -633,6 +633,16 @@ RUNTIME_MODULES = (
             ("pa_sh_cid_names_ptr", "pa_sh_cid_names"),
         ),
     },
+    # ── Phase 7 Wave 3 (class metadata, super lookup) ────────────────────────
+    {
+        "source": SELFHOST_DIR / "class_dyn_mod.py",
+        "exports": (
+            "pa_class_name", "pa_class_name_any", "pa_class_repr",
+            "pa_instance_type_name", "pa_instance_default_str",
+            "pa_is_named_class", "pa_super_lookup",
+        ),
+        "bss_globals": (),
+    },
 )
 
 MODULE_ALLOWED_IMPORTS = {

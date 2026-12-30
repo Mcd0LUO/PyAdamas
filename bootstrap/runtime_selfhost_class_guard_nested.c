@@ -310,13 +310,25 @@ void pa_dyn_check_nested(void* v, PyAdamasStr* desc) {
 MARK(pa_dyn_check_nested);
 
 /* --- Absorbed from retired runtime/rt_class_guard.c --- */
-#define pa_dyn_check original_pa_dyn_check
-#define pa_dyn_check_dict original_pa_dyn_check_dict
 #define pa_dyn_check_nested original_pa_dyn_check_nested
 // Annotation checks for dynamic values, including nested container descriptors.
 #include "rt_internal.h"
 
 void pa_dyn_check(void* v, int64_t kind, int64_t cid) {
+    if (kind == 5 && cid == 2 && !pa_any_stats_on && v &&
+        pa_unknown_is_heap((int64_t)(uintptr_t)v)) {
+        PyAdamasRc* h = (PyAdamasRc*)v - 1;
+        if (h->kind == PYADAMAS_RC_LIST) {
+            PyAdamasList* l = (PyAdamasList*)v;
+            if (l->elem_kind == 2) {
+                int ok = 1;
+                for (int64_t i = 0; i < l->len; ++i) {
+                    if (l->data[i] < 0 || l->data[i] >= 65536) { ok = 0; break; }
+                }
+                if (ok) return;
+            }
+        }
+    }
     if (kind == 1) {
         if (!v || !pa_isinstance(v, cid)) {
             pa_raise_c("TypeError", "dynamic value is not an instance of the annotated class");
@@ -539,6 +551,18 @@ static void dyn_dict_check_val(PyAdamasDict* d, int64_t kind, int64_t cid) {
 void pa_dyn_check_dict(void* v, int64_t kk, int64_t kc, int64_t vk, int64_t vc) {
     if (!v) return;
     PyAdamasDict* d = (PyAdamasDict*)v;
+    if (kk == 5 && kc == 2 && vk == 5 && vc == 2 && !pa_any_stats_on &&
+        !d->packed_keys && d->key_kind == 3 && d->val_own == 2 && d->len == d->nent) {
+        int ok = 1;
+        for (int32_t i = 0; i < d->nent; ++i) {
+            const PyAdamasDictEntry* e = &d->entries[i];
+            if (e->key < 0 || e->key >= 65536 || e->val < 0 || e->val >= 65536) {
+                ok = 0;
+                break;
+            }
+        }
+        if (ok) return;
+    }
     /* Prove both dynamic int views in one scan. Any high bit may denote a
        heap word or tag; defer to the ordered checks without caching across writes. */
     if (kk == 5 && kc == 2 && vk == 5 && vc == 2 && !pa_any_stats_on &&
@@ -897,5 +921,5 @@ void pa_dyn_check_nested(void* v, PyAdamasStr* desc) {
 }
 
 #undef pa_dyn_check_nested
-#undef pa_dyn_check_dict
-#undef pa_dyn_check
+MARK(pa_dyn_check);
+MARK(pa_dyn_check_dict);
