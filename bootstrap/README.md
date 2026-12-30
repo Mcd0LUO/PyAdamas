@@ -348,9 +348,10 @@ The P1 packages extend the pilot into the core data path:
 - `class_guard_nested`: migrated to the `class_guard_nested_mod.py` self-hosted
   module (`pa_dyn_check`, `pa_dyn_check_dict`, `pa_dyn_check_nested` with the
   descriptor parser in-module).
-- `any_num_cmp`: mixed int/float comparison, dynamic arithmetic/bit-op
-  classification, NaN-box tag classification and small-int encoding helpers
-  (`rt_any.c` 37/43 bound; float cache, statistics and mode switches stay in C).
+- `any_num_cmp`: migrated to the `any_num_cmp_mod.py` self-hosted module
+  (mixed int/float comparison, dynamic arithmetic/bit-op classification,
+  NaN-box tag classification, decode/boxing helpers); the four 16-byte
+  `PaAnyPair` `*_t` returns keep thin wrappers in `any_finish`.
 - `dict_core`: core dictionary/set operations closing `rt_dict.c` (41/41 bound).
 - `list_core`: list index/grow/plan/bitmap/fill kernels (`rt_list.c` 17/24
   bound; allocation, pools and ITUPLE suffix stay in C).
@@ -404,7 +405,8 @@ The P1 packages extend the pilot into the core data path:
   traceback RC objects.
 - `any_finish`: float-box direct-mapped cache with lazy GC roots, statistics
   init/dump and nanbox mode switches closing the remaining 6 exports of
-  `rt_any.c` (all `pa_any_*`/nanbox helpers bound).
+  `rt_any.c`, plus the 16-byte `PaAnyPair` return wrappers for
+  `any_num_cmp_mod.py` (all `pa_any_*`/nanbox helpers bound).
 - `core_print_finish`: recursive print mutex, value-kind dispatch kernel and
   `pa_print_cpy_value` wrapper closing `rt_core_print.c` (4/4 bound).
 - `list_finish`: list/tuple allocation, append kind/bitmap tracking, bitmap

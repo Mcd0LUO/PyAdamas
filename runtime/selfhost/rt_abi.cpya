@@ -99,6 +99,8 @@ class PaMatch:
 
 # ── Runtime core, RC, GC, exceptions ─────────────────────────────────────────
 def pa_raise_c(typ: str, msg: str) -> None: pass
+def pa_panic_div0() -> None: pass
+def pa_panic_overflow() -> None: pass
 def pa_raise_own(typ: ptr[PaStr], msg: ptr[PaStr]) -> None: pass
 @extern("pa_raise_c")
 def pa_raise_c_ptr(typ: str, msg: ptr) -> None: pass
@@ -122,6 +124,14 @@ pa_nanbox_on: int32
 pa_nanbox_int_tag: int32
 pa_any_stats_on: int32
 pa_stat_unknown_is_heap: int
+pa_stat_any_to_f64: int
+pa_stat_any_heap_legacy: int
+pa_stat_any_small_int: int
+pa_stat_any_raw_word: int
+pa_stat_any_raw_double_like: int
+pa_stat_any_tagged: int
+pa_nanbox_check_on: int32
+gc_sweeping: int32
 rc_index_off: int32
 
 # ── Strings, containers, hashing ─────────────────────────────────────────────
@@ -167,6 +177,35 @@ def pa_big_truth(a: int) -> int: pass
 def pa_big_cmp(a: int, b: int) -> int: pass
 def pa_big_abs(a: int) -> int: pass
 def pa_big_to_base(a: int, base: int) -> ptr[PaStr]: pass
+def pa_big_from_i64(v: int) -> int: pass
+def pa_big_from_u64(mag: int) -> int: pass
+def pa_big_from_f64(d: float) -> int: pass
+def pa_big_to_i64(a: int) -> int: pass
+def pa_big_to_f64(a: int) -> float: pass
+def pa_big_cmp_i64(a: int, b: int) -> int32: pass
+def pa_big_cmp_f64(a: int, d: float) -> int: pass
+def pa_big_add(a: int, b: int) -> int: pass
+def pa_big_sub(a: int, b: int) -> int: pass
+def pa_big_mul(a: int, b: int) -> int: pass
+def pa_big_floordiv(a: int, b: int) -> int: pass
+def pa_big_mod(a: int, b: int) -> int: pass
+def pa_big_truediv(a: int, b: int) -> float: pass
+def pa_big_neg(a: int) -> int: pass
+def pa_big_not(a: int) -> int: pass
+def pa_big_and(a: int, b: int) -> int: pass
+def pa_big_or(a: int, b: int) -> int: pass
+def pa_big_xor(a: int, b: int) -> int: pass
+def pa_big_pow(a: int, b: int) -> int: pass
+def pa_big_lshift(a: int, b: int) -> int: pass
+def pa_big_rshift(a: int, b: int) -> int: pass
+def pa_str_repeat(s: int, n: int) -> int: pass
+def pa_str_concat(a: int, b: int) -> int: pass
+def pa_pow_i64(base: int, exp: int) -> int: pass
+def pa_math_floor_div(x: float, y: float) -> float: pass
+def pa_math_float_mod(x: float, y: float) -> float: pass
+def pa_int_from_f64_check(v: float) -> None: pass
+def pa_dyn_call_float(obj: int, out: int) -> int32: pass
+def unknown_kind_value_eq(a: int, b: int, depth: int) -> int: pass
 def pa_complex_str(v: int) -> ptr[PaStr]: pass
 def pa_repr_any(v: int) -> ptr[PaStr]: pass
 def pa_str_any(v: int) -> ptr[PaStr]: pass

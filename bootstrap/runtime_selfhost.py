@@ -152,60 +152,6 @@ P2_PACKAGES = {
         "takeover": ("pa_ptag_in", "pa_ptag_len"),
         "guards": {},
     },
-    "any_num_cmp": {
-        "source": SOURCE.with_name("any_num_cmp.py"),
-        "bridge": ROOT / "bootstrap/runtime_selfhost_any_num_cmp.c",
-        "oracle": ROOT / "bootstrap/runtime_selfhost_any_num_cmp.py",
-        "kernels": {
-            "rt_num_cmp_i64_f64": ("i", "iu", (
-                ("pa_num_cmp_i64_f64", "iif"), ("pa_num_cmp_words", "iiiii"),
-                ("pa_num_probe_key", "iiip"))),
-            "rt_any_cmp_result": ("i", "ii", (
-                ("pa_any_cmp", "iiiiii"), ("pa_any_cmp_t", "iiiiii"))),
-            "rt_any_word_bitop": ("i", "iii", (
-                ("pa_any_big_binary", "iiiiii"), ("pa_any_big_binary_t", "diiiii"))),
-            "rt_any_int_floordiv_ok": ("i", "ii", (
-                ("pa_any_arith", "iiiiii"), ("pa_any_arith_t", "diiiiii"))),
-            "rt_any_encode_int_word": ("u", "iii", (
-                ("pa_any_encode_int", "ii"),)),
-            "rt_any_nanbox_tag_class": ("i", "uii", (
-                ("pa_nanbox_print_prep", "ii"), ("pa_any_is_str", "ii"),
-                ("pa_any_kind_probe", "ii"), ("pa_any_to_f64", "fi"),
-                ("pa_any_to_i64", "ii"), ("pa_any_index_i64", "ii"),
-                ("pa_any_to_big", "pi"))),
-            "rt_any_arith_use_float": ("i", "iii", (
-                ("pa_any_arith", "iiiiii"), ("pa_any_arith_t", "diiiiii"))),
-        },
-        "fallbacks": (
-            "pa_num_cmp_i64_f64", "pa_num_cmp_words", "pa_num_probe_key",
-            "pa_any_arith", "pa_any_arith_t", "pa_any_neg", "pa_any_neg_t",
-            "pa_any_cmp", "pa_any_cmp_t",
-            "pa_any_big_binary", "pa_any_big_binary_t",
-            "pa_any_invert", "pa_any_invert_t",
-            "pa_any_to_f64", "pa_any_to_f64_t",
-            "pa_any_to_i64", "pa_any_to_i64_t",
-            "pa_any_index_i64", "pa_any_to_big",
-            "pa_dyn_unbox_f64", "pa_any_box_int",
-            "pa_any_int_box_value", "pa_any_intlike_box_value",
-            "pa_any_is_str", "pa_any_is_float", "pa_any_is_float_t",
-            "pa_any_kind_probe", "pa_any_encode_int", "pa_any_encode_f64",
-            "pa_nanbox_print_prep",
-        ),
-        "uncataloged": {
-            "pa_num_cmp_words": "iiiii",
-            "pa_num_probe_key": "iiip",
-            "pa_dyn_unbox_f64": "fi",
-            "pa_any_box_int": "ii",
-            "pa_any_int_box_value": "iip",
-            "pa_any_intlike_box_value": "iip",
-            "pa_any_is_str": "ii",
-            "pa_any_kind_probe": "ii",
-            "pa_any_encode_int": "ii",
-            "pa_any_encode_f64": "if",
-            "pa_nanbox_print_prep": "ii",
-        },
-        "guards": {},
-    },
     "core_str_finish": {
         "source": SOURCE.with_name("core_str_finish.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_core_str_finish.c",
@@ -284,6 +230,8 @@ P2_PACKAGES = {
             "pa_any_from_f64", "pa_any_float_cache_shutdown",
             "pa_any_stats_dump", "pa_any_stats_init",
             "pa_nanbox_set_int_tag", "pa_nanbox_set_mode",
+            "pa_any_arith_t", "pa_any_neg_t",
+            "pa_any_big_binary_t", "pa_any_invert_t",
         ),
         "uncataloged": {},
         "guards": {},
@@ -1038,6 +986,8 @@ def build(work, *, use_reference=True):
     private.append("pa_call_fn1")
     private.append("pa_call_fn2")
     private.append("pa_call_fn3")
+    private.extend(("pa_any_arith_t_v", "pa_any_neg_t_v",
+                    "pa_any_big_binary_t_v", "pa_any_invert_t_v"))
     private.append("pilot_big_divmod_multi")
     private.append("pilot_class_name_by_cid")
     private.extend("pilot_" + public for public in dict.fromkeys((*P2_PUBLICS, *P2_FALLBACKS))

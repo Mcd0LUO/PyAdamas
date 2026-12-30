@@ -127,3 +127,43 @@ void pa_nanbox_set_int_tag(int on) {
     pa_nanbox_int_tag = (int)kernel_rt_any_flag_bool(on);
 }
 MARK(pa_nanbox_set_int_tag);
+
+/* 16-byte PaAnyPair return wrappers for any_num_cmp_mod.py helpers. */
+extern int64_t pa_any_arith_t_v(int64_t op, int64_t a, int64_t tag_a,
+                                int64_t b, int64_t tag_b, int64_t reuse_ok,
+                                int64_t* out_tag);
+extern int64_t pa_any_neg_t_v(int64_t v, int64_t tag, int64_t reuse_ok,
+                              int64_t* out_tag);
+extern int64_t pa_any_big_binary_t_v(int64_t op, int64_t a, int64_t tag_a,
+                                     int64_t b, int64_t tag_b, int64_t* out_tag);
+extern int64_t pa_any_invert_t_v(int64_t v, int64_t tag, int64_t* out_tag);
+
+PaAnyPair pa_any_arith_t(int64_t op, int64_t a, int64_t tag_a,
+                         int64_t b, int64_t tag_b, int64_t reuse_ok) {
+    PaAnyPair r;
+    r.v = pa_any_arith_t_v(op, a, tag_a, b, tag_b, reuse_ok, &r.tag);
+    return r;
+}
+MARK(pa_any_arith_t);
+
+PaAnyPair pa_any_neg_t(int64_t v, int64_t tag, int64_t reuse_ok) {
+    PaAnyPair r;
+    r.v = pa_any_neg_t_v(v, tag, reuse_ok, &r.tag);
+    return r;
+}
+MARK(pa_any_neg_t);
+
+PaAnyPair pa_any_big_binary_t(int64_t op, int64_t a, int64_t tag_a,
+                              int64_t b, int64_t tag_b) {
+    PaAnyPair r;
+    r.v = pa_any_big_binary_t_v(op, a, tag_a, b, tag_b, &r.tag);
+    return r;
+}
+MARK(pa_any_big_binary_t);
+
+PaAnyPair pa_any_invert_t(int64_t v, int64_t tag) {
+    PaAnyPair r;
+    r.v = pa_any_invert_t_v(v, tag, &r.tag);
+    return r;
+}
+MARK(pa_any_invert_t);
