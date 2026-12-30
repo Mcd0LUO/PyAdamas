@@ -2,9 +2,20 @@
 #include "rt_internal.h"
 
 extern int64_t kernel_rt_exc_cstr_eq(const uint8_t* a, const uint8_t* b);
-extern void* pa_stack_floor;
 
 #define MARK(fn) extern __typeof__(fn) pilot_##fn __attribute__((alias(#fn)))
+
+PA_MT_TLS PyAdamasHandler* handler_top;
+PA_MT_TLS PyAdamasFrame* pa_frame_top;
+PA_MT_TLS PyAdamasException* pending_exc;
+PA_MT_TLS PyAdamasException* current_exc;
+PA_MT_TLS PyAdamasExcSave* exc_save_top;
+PA_MT_TLS void* current_exc_inst;          /* rich exception instance, RC-owned */
+PA_MT_TLS PyAdamasList* pending_exc_args;  /* optional multi-arg tuple, RC-owned */
+PA_MT_TLS int pa_eh_depth;
+PA_MT_TLS int64_t pa_exc_node_depth;
+void* pa_gen_owner;
+void* pa_stack_floor = 0;
 
 /* Handler records are malloc-allocated outside RC/GC; skipped frames release
    their locals via pa_frame_unwind. */

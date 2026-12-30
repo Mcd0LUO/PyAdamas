@@ -192,15 +192,9 @@ class RuntimePilot(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no direct call to pa_str_concat_i64"):
                 pilot.verify_calls(pilot.REFERENCE, o2_only, False, opt="-O2")
 
-    def test_reject_ambiguous_or_offset_fallback(self):
-        public = "pa_str_method"
-        row = "0000 g F .text.pa_str_method 0020 pa_str_method"
-        exports = [[public, "T", "0"]]
-        with patch.object(pilot, "FALLBACKS", (public,)):
-            for table in ("", row + "\n" + row, row.replace("0000", "0010")):
-                with patch.object(pilot, "run", return_value=table):
-                    with self.assertRaisesRegex(ValueError, "fallback section"):
-                        pilot.reference_aliases(exports)
+    def test_retire_renames_only_closed_publics(self):
+        defined = ["helper", "pa_a", "pa_b"]
+        self.assertEqual(pilot.retire_renames(defined, {"pa_b", "pa_c"}), ["pa_b"])
 
     def test_text_vectors_include_boundary_and_empty_needle(self):
         inputs, results = pilot.text_vectors()

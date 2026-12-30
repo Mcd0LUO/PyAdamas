@@ -49,10 +49,16 @@ functions. Stack protection, GCD/LCM division guards and the byte kernels’
 pointer guard are scoped to the kernels that need them. Other services and object
 layouts remain C. This is not a standalone runtime or a fixed-point proof.
 
-The [pilot](runtime_selfhost.py) weakens only the selected C definitions in a copy.
-Strong definitions from the kernels and wrappers win at link time, including
-symbolic calls from C. This does not rewrite already inlined C code. It checks
-public exports and unresolved imports, then compares both runtimes with CPython
+The [pilot](runtime_selfhost.py) builds the candidate from the per-unit runtime
+objects instead of a weakened copy of the combined reference. Public definitions
+of closed modules are retired from the candidate: self-contained units whose
+bridges own every global symbol (`core`, `exc`, `any_types` and the other
+bridge-only units) are omitted, and in the remaining closed units old public
+functions are renamed to private `original_<public>` fallbacks and localized.
+The self-hosted bridges are therefore the only public implementations; old C
+code remains only as private fallback/helper code until those paths are ported.
+The reference `rt.o` stays the full C runtime for differential comparison. It
+checks public exports and unresolved imports, then compares both runtimes with CPython
 on deterministic inputs, including raw binary64 bit patterns, signed zeros,
 subnormals, infinities, NaNs, the 65!/66! wrap boundary and near-square integers.
 The C probe compares angle results bit-for-bit. It and the compiled `-O0` / `-O2`

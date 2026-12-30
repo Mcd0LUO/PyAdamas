@@ -53,7 +53,7 @@ static void unwind_handlers_to(PyAdamasHandler* stop) {
     handler_top = stop;
 }
 
-static void pilot_gen_destroy(void* g) {
+void gen_destroy(void* g) {
     /* Run pending finally/__exit__ on RC drop, swallowing exceptions raised during cleanup. */
     int64_t* p = (int64_t*)g;
     if (p[8]) {
@@ -78,7 +78,7 @@ static void pilot_gen_destroy(void* g) {
 void* pa_gen_new(int64_t n_slots, int64_t resume, int64_t release, int64_t kind) {
     if (n_slots < 0) panic_c("negative generator slot count");
     int64_t size = (PYADAMAS_GEN_HEADER + n_slots) * 8;
-    void* g = rc_alloc(size, pilot_gen_destroy, (void (*)(void*))(uintptr_t)release, PYADAMAS_RC_OBJ_GEN);
+    void* g = rc_alloc(size, gen_destroy, (void (*)(void*))(uintptr_t)release, PYADAMAS_RC_OBJ_GEN);
     int64_t* p = (int64_t*)g;
     p[0] = 0;      /* state */
     p[1] = 0;      /* status */
@@ -107,7 +107,7 @@ static void gen_check_idle(const int64_t* p) {
     if (p && p[1] == 5) pa_raise_c("ValueError", "generator already executing");
 }
 
-static int64_t pilot_gen_run(void* g, int64_t sent, int* done) {
+int64_t gen_run(void* g, int64_t sent, int* done) {
     int64_t* p = (int64_t*)g;
     gen_check_idle(p);
     if (p[1]) {
@@ -336,7 +336,7 @@ void pa_check_seq_send(int64_t sent) {
 
 int64_t pa_gen_next(void* g) {
     int done = 0;
-    int64_t v = pilot_gen_run(g, pa_dyn_none(), &done);
+    int64_t v = gen_run(g, pa_dyn_none(), &done);
     if (done) pa_raise_c("StopIteration", "");
     return v;
 }
@@ -344,7 +344,7 @@ int64_t pa_gen_next(void* g) {
 /* For-loop step: set ok=0 on exhaustion instead of raising. */
 int64_t pa_gen_next_opt(void* g, int64_t* ok) {
     int done = 0;
-    int64_t v = pilot_gen_run(g, pa_dyn_none(), &done);
+    int64_t v = gen_run(g, pa_dyn_none(), &done);
     if (ok) *ok = done ? 0 : 1;
     return v;
 }
@@ -361,7 +361,7 @@ int64_t pa_gen_send(void* g, int64_t sent, int64_t non_none) {
     /* Synchronous frames do not have an awaitable. Preserve explicit
        send(0) across resume without changing the sent machine word. */
     if (!p[6]) p[9] = non_none;
-    int64_t v = pilot_gen_run(g, sent, &done);
+    int64_t v = gen_run(g, sent, &done);
     if (!p[6]) p[9] = 0;
     if (done) pa_raise_c("StopIteration", "");
     return v;
@@ -375,7 +375,7 @@ int64_t pa_gen_send_opt(void* g, int64_t sent, int64_t* ok) {
         h->size < (int64_t)PYADAMAS_GEN_HEADER * 8 || kernel_rt_gen_is_await_magic(*(int64_t*)g))
         pa_raise_c("TypeError", "'yield from' expects a generator");
     int done = 0;
-    int64_t v = pilot_gen_run(g, sent, &done);
+    int64_t v = gen_run(g, sent, &done);
     if (ok) *ok = done ? 0 : 1;
     if (done) {
         // Subgenerator finished: transfer its return value from out to caller.
@@ -409,7 +409,7 @@ int64_t pa_gen_throw(void* g, PyAdamasExcValue* exc) {
     }
     p[8] = (int64_t)pa_exc_from_value(exc);
     int done = 0;
-    int64_t v = pilot_gen_run(g, pa_dyn_none(), &done);
+    int64_t v = gen_run(g, pa_dyn_none(), &done);
     if (done) pa_raise_c("StopIteration", "");
     return v;
 }
@@ -441,7 +441,7 @@ int64_t pa_gen_throw_opt(void* g, int64_t exc, int64_t* ok) {
     }
     p[8] = exc;
     int done = 0;
-    int64_t v = pilot_gen_run(g, pa_dyn_none(), &done);
+    int64_t v = gen_run(g, pa_dyn_none(), &done);
     if (ok) *ok = done ? 0 : 1;
     if (done) {
         int64_t rv = p[3];

@@ -11,6 +11,10 @@ extern int64_t kernel_rt_dyn_has_ref(int64_t tag, int64_t v);
 
 #define MARK(fn) extern __typeof__(fn) pilot_##fn __attribute__((alias(#fn)))
 
+/* Tag side-channel globals shared with generated call sites. */
+PA_MT_TLS int64_t pa_ptag_in;
+PA_MT_TLS int64_t pa_ptag_len;
+
 enum {
     PILOT_TYPE_NONE   = 0,
     PILOT_TYPE_BOOL   = 1,

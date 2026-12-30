@@ -783,6 +783,7 @@ P2_PACKAGES = {
             "pa_any_type": "iii",
             "pa_any_type_is": "iiii",
         },
+        "takeover": ("pa_ptag_in", "pa_ptag_len"),
         "guards": {},
     },
     "list_iter_core": {
@@ -1773,6 +1774,7 @@ P2_PACKAGES = {
             "pa_gen_release_report", "pa_gen_release_slots", "pa_gen_send",
             "pa_gen_send_opt", "pa_gen_throw", "pa_gen_throw_opt", "pa_next_default",
         ),
+        "takeover": ("gen_destroy", "gen_run"),
         "uncataloged": {"pa_gen_new": "piiii", "pa_dynamic_scalar": "iii"},
         "guards": {},
     },
@@ -2007,7 +2009,10 @@ P2_PACKAGES = {
         "takeover": (
             "exc_clone", "exc_free", "exc_is_a", "exc_longjmp", "exc_new",
             "exc_parent", "exc_print_uncaught", "exc_value_destroy",
-            "exc_value_gc_release",
+            "exc_value_gc_release", "current_exc", "current_exc_inst",
+            "exc_save_top", "handler_top", "pa_eh_depth", "pa_exc_node_depth",
+            "pa_frame_top", "pa_gen_owner", "pa_stack_floor", "pending_exc",
+            "pending_exc_args",
         ),
         "uncataloged": {},
         "guards": {},
@@ -2629,28 +2634,62 @@ def compile_leaves(work, source, kernels, exports):
         yield leaf
 
 
-def reference_aliases(exports):
-    # Accept only a section whose start is the original function. The linker
-    # can then resolve both the strong wrapper and its private C fallback.
-    table = run("objdump", "-t", REFERENCE).splitlines()
-    options = []
-    for public in FALLBACKS:
-        one_symbol(exports, public, ("T",))
-        rows = [line.split() for line in table if line.endswith(" " + public)]
-        section = ".text." + public
-        if (len(rows) != 1 or len(rows[0]) != 6 or rows[0][2] != "F"
-                or not rows[0][1].startswith("g")):
-            raise ValueError(f"unexpected fallback section for {public}")
-        value = int(rows[0][0], 16)
-        if rows[0][3] == section and value == 0:
-            options.extend(["--add-symbol", f"original_{public}={section}:0,global,function"])
-        elif rows[0][3] == ".text":
-            # Assembly-defined trampolines live in the shared .text section.
-            options.extend(["--add-symbol",
-                            f"original_{public}=.text:0x{value:x},global,function"])
-        else:
-            raise ValueError(f"unexpected fallback section for {public}")
-    return options
+DROPPED_UNITS = (
+    "core", "core_print", "core_unknown", "str_repr", "list_text", "dict_set",
+    "class_container", "complex", "random", "os", "os_system", "time", "json",
+    "json_parser", "json_writer", "functools", "hash", "debug", "any_types", "exc",
+    "gen",
+)
+
+
+def runtime_parts():
+    text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    match = re.search(r"set\(PYADAMAS_RT_PARTS ([^)]*)\)", text)
+    if not match:
+        raise ValueError("missing runtime parts list")
+    return match.group(1).split()
+
+
+def retire_renames(defined, closed):
+    return sorted(name for name in defined if name in closed)
+
+
+def retired_base(work, closed_publics, bridge):
+    # Retire old C public implementations: rename them to private original_*
+    # fallbacks in each unit object, and drop units whose bridges own every
+    # global symbol. Candidate public symbols come only from bridges and open units.
+    bridge_defined = {row[0] for row in symbols(bridge, "-g", "--defined-only")
+                      if len(row) >= 2 and row[1] in "TDBRVW"}
+    objects = []
+    renamed = set()
+    for part in runtime_parts():
+        obj = NATIVE / f"rt_{part}.o"
+        if not obj.exists():
+            raise ValueError(f"missing runtime object: {obj}")
+        rows = symbols(obj, "-g", "--defined-only")
+        defined = [row[0] for row in rows if len(row) >= 2 and row[1] in "TDBRVW"]
+        if part in DROPPED_UNITS:
+            missing = [name for name in defined
+                       if name not in closed_publics and name not in bridge_defined]
+            if missing:
+                raise ValueError(f"bridge does not own retired {part} symbols: {missing}")
+            continue
+        overlap = [name for name in defined
+                   if name not in closed_publics and name in bridge_defined]
+        if overlap:
+            raise ValueError(f"bridge and {part} both define: {overlap}")
+        renames = retire_renames(defined, closed_publics)
+        if not renames:
+            objects.append(obj)
+            continue
+        out = work / f"retired_{part}.o"
+        args = []
+        for name in renames:
+            args.extend(["--redefine-sym", f"{name}=original_{name}"])
+        run("objcopy", *args, obj, out)
+        renamed.update(renames)
+        objects.append(out)
+    return objects, renamed
 
 
 def build(work):
@@ -2702,9 +2741,7 @@ def build(work):
                      "pa_gc_write_barrier", "str_count_cp",
                      "pa_nanbox_imm",
                      "pa_gen_slot_release",
-                     "pa_exc_node_depth",
-                     "pa_frame_top",
-                     "pa_gen_owner", "handler_top", "pa_eh_depth", "_setjmp",
+                     "_setjmp",
                      "path_destroy",
                      "pa_lang_gaps_rt", "pa_stat_any_to_f64", "pa_stat_any_heap_legacy",
                      "pa_stat_any_small_int", "pa_stat_any_raw_word",
@@ -2721,7 +2758,7 @@ def build(work):
                      "pa_rt_join_flat", "pa_rt_list_grow32", "pa_rt_list_grow64",
                      "pa_rt_dec_imm4", "pa_char_tab",
                      "pa_dyn_boundm_tramp", "strcmp", "vsnprintf",
-                     "atexit", "current_exc", "pa_gc_add_roots", "pa_mt_concurrent_mode",
+                     "atexit", "pa_gc_add_roots", "pa_mt_concurrent_mode",
                      "pa_stat_any_from_f64", "pa_stat_any_from_f64_hit",
                      "pa_stat_any_from_f64_alloc", "pa_nanbox_int_tag",
                      "pa_nanbox_imm", "list_destroy", "list_gc_release",
@@ -2735,7 +2772,7 @@ def build(work):
                      "list_clear_owned", "list_take_at", "loop_active_coro", "loop_ensure",
                      "loop_fds", "loop_pending", "loop_root", "loop_root_exc",
                      "loop_root_result", "loop_root_state", "loop_running", "loop_timers",
-                     "now_ms", "pending_exc", "poll_fds", "ready_pop", "ready_push",
+                     "now_ms", "poll_fds", "ready_pop", "ready_push",
                      "timeout_destroy", "cancel_suspended", "coro_inject", "deliver_owned",
                      "pending_take", "start_awaitable", "wait_for_cancel",
                      "closedir", "fclose", "fopen", "fread", "fseek", "ftell", "mkdir",
@@ -2752,12 +2789,12 @@ def build(work):
                      "pa_weak_hook", "printf", "putc", "strtol", "sys_argv_list",
                      "temp_cap", "_longjmp", "abort", "await_destroy",
                      "await_gc_release", "chan_destroy", "class_destroy",
-                     "class_gc_release", "current_exc_inst", "event_destroy",
-                     "exc_save_top", "file_destroy", "gc_alloc_black", "gc_collect",
-                     "gc_incr_step", "gc_mark", "gc_pend_add", "gen_destroy",
+                     "class_gc_release", "event_destroy",
+                     "file_destroy", "gc_alloc_black", "gc_collect",
+                     "gc_incr_step", "gc_mark", "gc_pend_add",
                      "getrlimit", "lock_destroy", "pa_eh_current", "pa_eh_done",
                      "pa_eh_mark_payload", "pa_eh_throw", "pa_has_del_classes",
-                     "pa_stack_floor", "pa_vt_gc_preempt_enabled", "pending_exc_args",
+                     "pa_vt_gc_preempt_enabled",
                      "popen_destroy", "proc_destroy", "queue_destroy", "regex_dtor",
                      "sem_destroy", "taskgroup_destroy", "tb_destroy", "vt_destroy"})
     allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
@@ -2779,13 +2816,13 @@ def build(work):
     if required - imports or imports - allowed:
         raise ValueError(f"unexpected bridge dependencies: missing={sorted(required - imports)} "
                          f"extra={sorted(imports - allowed)}")
-    # Renaming would redirect internal C references (e.g. dynamic power) back
-    # to C. Weak definitions in this copy let ld bind those to the strong kernels.
-    base = work / "reference.o"
-    weaken = [*aliases, *dict.fromkeys(P2_TAKEOVER)]
-    run("objcopy", *reference_aliases(exports), *(f"--weaken-symbol={p}" for p in weaken), REFERENCE, base)
+    base_objects, renamed = retired_base(work, set(aliases), bridge)
+    orig_refs = {row[0].removeprefix("original_")
+                 for row in symbols(bridge, "-u") if row[0].startswith("original_")}
+    if orig_refs - renamed:
+        raise ValueError(f"unresolved fallback implementations: {sorted(orig_refs - renamed)}")
     candidate = work / "rt.o"
-    run("ld", "-r", "-o", candidate, base, bridge, *leaves)
+    run("ld", "-r", "-o", candidate, *base_objects, bridge, *leaves)
     private = ["kernel_" + name for name in sorted(WRAPPED)]
     private.extend("pilot_" + name for name in sorted(WRAPPED)
                    if name not in METHOD_KERNELS and name not in FORMAT_ABI and name not in P2_ABI)
@@ -2797,7 +2834,7 @@ def build(work):
     private.extend("pilot_" + public for _, _, publics in FORMAT_ABI.values() for public, _ in publics)
     private.extend("pilot_" + public for public in dict.fromkeys((*P2_PUBLICS, *P2_FALLBACKS))
                    if aliases.get(public) == "pilot_" + public)
-    private.extend("original_" + p for p in FALLBACKS)
+    private.extend("original_" + p for p in sorted(renamed))
     run("objcopy", *(f"--localize-symbol={s}" for s in private), candidate)
     if sorted(r[:2] for r in exports) != sorted(r[:2] for r in symbols(candidate, "-g", "--defined-only")):
         raise ValueError("public runtime exports changed")
