@@ -196,6 +196,20 @@ class RuntimePilot(unittest.TestCase):
         defined = ["helper", "pa_a", "pa_b"]
         self.assertEqual(pilot.retire_renames(defined, {"pa_b", "pa_c"}), ["pa_b"])
 
+    def test_run_uses_current_reference(self):
+        class Result:
+            stdout = ""
+
+        calls = []
+        def fake(args, **kwargs):
+            calls.append(kwargs["env"]["PYADAMAS_RT_O"])
+            return Result()
+        with patch.object(pilot.subprocess, "run", fake):
+            pilot.run("true")
+            with patch.object(pilot, "REFERENCE", pilot.ROOT / "custom-rt.o"):
+                pilot.run("true")
+        self.assertEqual(calls, [str(pilot.REFERENCE), str(pilot.ROOT / "custom-rt.o")])
+
     def test_text_vectors_include_boundary_and_empty_needle(self):
         inputs, results = pilot.text_vectors()
         rows = dict(zip(inputs.splitlines(), results.splitlines(), strict=True))
