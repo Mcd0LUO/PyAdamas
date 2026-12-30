@@ -246,14 +246,29 @@ if(PYADAMAS_COMPACT_RT)
   set(_rt_script "${CMAKE_SOURCE_DIR}/bootstrap/compact_rt.ld")
   set(_rt_layout -T "${_rt_script}")
 endif()
+set(PYADAMAS_RT_REFERENCE_OBJ "${CMAKE_BINARY_DIR}/rt_reference.o")
 add_custom_command(
-  OUTPUT "${PYADAMAS_RT_OBJ}"
-  COMMAND ${CMAKE_LINKER} -r ${_rt_layout} -o "${PYADAMAS_RT_OBJ}" ${PYADAMAS_RT_OBJS}
+  OUTPUT "${PYADAMAS_RT_REFERENCE_OBJ}"
+  COMMAND ${CMAKE_LINKER} -r ${_rt_layout} -o "${PYADAMAS_RT_REFERENCE_OBJ}" ${PYADAMAS_RT_OBJS}
   DEPENDS ${PYADAMAS_RT_OBJS} ${_rt_script}
-  COMMENT "Combining pyadamas runtime rt.o"
+  COMMENT "Combining reference pyadamas runtime rt_reference.o"
   VERBATIM
 )
-add_custom_target(pyadamas_rt ALL DEPENDS "${PYADAMAS_RT_OBJ}")
+file(GLOB _pa_selfhost_bridges CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost*.c")
+file(GLOB _pa_selfhost_kernels CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/selfhost/*.py")
+add_custom_command(
+  OUTPUT "${PYADAMAS_RT_OBJ}"
+  COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost_build.py"
+          --build-dir "${CMAKE_BINARY_DIR}" --output "${PYADAMAS_RT_OBJ}"
+  DEPENDS "${PYADAMAS_RT_REFERENCE_OBJ}" ${PYADAMAS_RT_OBJS}
+          ${_pa_selfhost_bridges} ${_pa_selfhost_kernels}
+          "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost.py"
+          "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost_build.py"
+          "${CMAKE_SOURCE_DIR}/bootstrap/seed.lock"
+  COMMENT "Building self-hosted pyadamas runtime rt.o"
+  VERBATIM
+)
+add_custom_target(pyadamas_rt ALL DEPENDS "${PYADAMAS_RT_OBJ}" "${PYADAMAS_RT_REFERENCE_OBJ}")
 endif()
 
 # Optional Linux AArch64 scalar profile. Never substitute host rt.o.
@@ -568,7 +583,7 @@ add_custom_target(clean-modcache
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$" AND _pa_enable_compiler)
   add_custom_target(pyadamas_rt_selfhost
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost.py"
-    DEPENDS compiler "${PYADAMAS_RT_OBJ}" ${PYADAMAS_RT_OBJS}
+    DEPENDS compiler "${PYADAMAS_RT_OBJ}" "${PYADAMAS_RT_REFERENCE_OBJ}" ${PYADAMAS_RT_OBJS}
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     COMMENT "Building and verifying opt-in self-hosted runtime pilot"
     VERBATIM

@@ -1,4 +1,4 @@
-"""Opt-in Linux x86-64 runtime pilot. Never replace the default rt.o."""
+"""Linux x86-64 self-hosted runtime builder and differential pilot."""
 import ast
 import hashlib
 import json
@@ -22,7 +22,7 @@ from src.shared.runtime_abi import runtime_entry  # noqa: E402
 SOURCE = ROOT / "runtime/selfhost/int_bits.py"
 NATIVE = ROOT / "build/native"
 COMPILER = NATIVE / "pyadamas"
-REFERENCE = NATIVE / "rt.o"
+REFERENCE = NATIVE / "rt_reference.o"
 OUT = ROOT / "build/runtime-selfhost"
 KERNELS = {
     "rt_bit_length": "pa_int_bit_length",
@@ -2365,7 +2365,9 @@ for _kernel, _guards in P2_GUARDS.items():
     CALL_GUARDS.setdefault(_kernel, set()).update(_guards)
 
 
-def run(*args, data=None, runtime=REFERENCE, env_extra=None):
+def run(*args, data=None, runtime=None, env_extra=None):
+    if runtime is None:
+        runtime = REFERENCE
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYADAMAS_", "BOOTSTRAP_"))}
     env.update(LC_ALL="C", PYADAMAS_RT_O=str(runtime), PYADAMAS_NO_PROGCACHE="1")
     if env_extra:

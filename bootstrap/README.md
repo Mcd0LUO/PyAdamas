@@ -7,11 +7,15 @@ pipeline see [architecture.md](../docs/design/architecture.md); for the platform
 matrix see [targets.md](../docs/reference/targets.md); for commands and options
 see [cli.md](../docs/guide/cli.md).
 
-## Opt-in runtime self-host pilot (Linux x86-64)
+## Self-hosted runtime (Linux x86-64)
 
-This experiment requires Python 3.14+, GNU binutils, a C compiler and an
-existing native build. It does not rebuild the compiler, change the seed,
-or select the candidate for normal builds. Run from the repository root:
+On Linux x86-64 the default runtime object `build/native/rt.o` is built from
+the self-hosted bridges and kernels in `runtime/selfhost/` by
+`bootstrap/runtime_selfhost_build.py`, using the locked native seed as the
+compiler. The combined full-C runtime is still built as `rt_reference.o` and is
+used only for differential verification. Windows/Win64 builds keep the C
+runtime. The verification pilot requires Python 3.14+, GNU binutils, a C
+compiler and an existing native build; run from the repository root:
 
 ```sh
 python3.14 -B bootstrap/test_runtime_selfhost.py
@@ -57,16 +61,18 @@ bridge-only units) are omitted, and in the remaining closed units old public
 functions are renamed to private `original_<public>` fallbacks and localized.
 The self-hosted bridges are therefore the only public implementations; old C
 code remains only as private fallback/helper code until those paths are ported.
-The reference `rt.o` stays the full C runtime for differential comparison. It
-checks public exports and unresolved imports, then compares both runtimes with CPython
-on deterministic inputs, including raw binary64 bit patterns, signed zeros,
-subnormals, infinities, NaNs, the 65!/66! wrap boundary and near-square integers.
-The C probe compares angle results bit-for-bit. It and the compiled `-O0` / `-O2`
-callers check public calls and candidate marker addresses. Use the result only after a successful
-run: `build/runtime-selfhost/verified.json` records input/output hashes and
-test coverage. A failed run can leave an older object without a valid report.
-Re-run after changing any input. Omit the per-command environment overrides
-to return to the normal C runtime. Reserve cold fixed-point checks for release.
+The reference `rt_reference.o` stays the full C runtime for differential
+comparison. It checks public exports and unresolved imports, then compares both
+runtimes with CPython on deterministic inputs, including raw binary64 bit
+patterns, signed zeros, subnormals, infinities, NaNs, the 65!/66! wrap boundary
+and near-square integers. The C probe compares angle results bit-for-bit. It
+and the compiled `-O0` / `-O2` callers check public calls and candidate marker
+addresses. Use the result only after a successful run:
+`build/runtime-selfhost/verified.json` records input/output hashes and test
+coverage. A failed run can leave an older object without a valid report. Re-run
+after changing any input. The default build already links the self-hosted
+candidate; the pilot's `PYADAMAS_RT_O` override selects the freshly verified
+candidate for manual experiments. Reserve cold fixed-point checks for release.
 
 ### R2 text and byte kernels
 
@@ -549,9 +555,11 @@ and self-host generations use the PE TLS runtime.
   Canonical IR, assembly, and rejection-diagnostic comparisons also use this
   seed. Seed archives are no longer stored in the repository; they are
   downloaded on demand according to `seed_url` / `win64_seed_url` in the lock
-  file from
-  [bootstrap-seeds-20261226](https://github.com/Mcd0LUO/PyAdamas/releases/tag/bootstrap-seeds-20261226)
-  into the local cache (Linux `~/.cache/pyadamas/seeds`, Windows
+  file: the Linux seed is published in
+  [bootstrap-seeds-20261230](https://github.com/Mcd0LUO/PyAdamas/releases/tag/bootstrap-seeds-20261230)
+  and the Win64 seed remains in
+  [bootstrap-seeds-20261226](https://github.com/Mcd0LUO/PyAdamas/releases/tag/bootstrap-seeds-20261226),
+  downloaded into the local cache (Linux `~/.cache/pyadamas/seeds`, Windows
   `%LOCALAPPDATA%\PyAdamas\seeds`).
 - `build.py` extracts into a private temporary directory and verifies chunk by
   chunk before setting executable permissions. Both downloaded archives and
@@ -665,7 +673,9 @@ and self-host generations use the PE TLS runtime.
   immutable), then update `seed_file`, `seed_sha256`, and `seed_url` (and the
   `win64_*` fields) in the lock file. Never promote unverified output
   automatically to the next seed. Platforms without an existing Linux seed still
-  need a bootstrap port first.
+  need a bootstrap port first. On Linux x86-64 the candidate links the
+  self-hosted `rt.o` built by `runtime_selfhost_build.py`; run the runtime
+  pilot before promoting a seed.
 
 ## Known bottlenecks and hard TODOs
 
