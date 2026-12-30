@@ -10,12 +10,20 @@ see [cli.md](../docs/guide/cli.md).
 ## Self-hosted runtime (Linux x86-64)
 
 On Linux x86-64 the default runtime object `build/native/rt.o` is built from
-the self-hosted bridges and kernels in `runtime/selfhost/` by
+the self-hosted bridges and kernels in `runtime/selfhost/` plus the 13
+explicitly retained low-level C units (`core_gc_stats`, `rc`, `gc`, `eh`,
+`subprocess`, `subprocess_posix`, `subprocess_win`, `personality`, `cffi`,
+`vthread`, `vthread_switch`, `net`, `net_win`) by
 `bootstrap/runtime_selfhost_build.py`, using the locked native seed as the
-compiler. The combined full-C runtime is still built as `rt_reference.o` and is
-used only for differential verification. Windows/Win64 builds keep the C
-runtime. The verification pilot requires Python 3.14+, GNU binutils, a C
-compiler and an existing native build; run from the repository root:
+compiler. All 65 other `runtime/rt_*.c` units (21 formerly dropped units plus
+44 units whose remaining helpers/fallbacks were folded into
+`bootstrap/runtime_selfhost_*.c`) have been deleted from `runtime/` and removed
+from `PYADAMAS_RT_PARTS` (`rt_win32_init.c` and `rt_win_abi.c` remain for
+Win64 ABI reference). As a result, `rt_reference.o` differential verification,
+Win64 full C runtime builds, `rt_asan.o`, `rt_allocdbg.o`, and
+`tools/tsan_build.sh` are unavailable until restored or ported. The
+verification pilot requires Python 3.14+, GNU binutils, a C compiler and an
+existing native build; run from the repository root:
 
 ```sh
 python3.14 -B bootstrap/test_runtime_selfhost.py

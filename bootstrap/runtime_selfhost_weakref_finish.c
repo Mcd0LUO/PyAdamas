@@ -9,7 +9,8 @@ extern int64_t kernel_rt_weakref_reuse_ok(int64_t shared, int64_t payload);
 
 #define MARK(fn) extern __typeof__(fn) pilot_##fn __attribute__((alias(#fn)))
 
-/* pa_weak_hook is defined by runtime/rt_core_weakref.c. */
+/* Optional weakref destruction hook; NULL when weakrefs are unused. */
+void (*pa_weak_hook)(void*);
 
 /* Weakref side table (doubly linked list): target is unowned and cleared on target death via pa_weak_hook. */
 typedef struct PaWeakRefObj {

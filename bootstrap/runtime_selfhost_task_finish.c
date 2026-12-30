@@ -11,7 +11,8 @@ extern int64_t kernel_rt_sem_has_permit(int64_t value);
 
 #define MARK(fn) extern __typeof__(fn) pilot_##fn __attribute__((alias(#fn)))
 
-static void pilot_cancel_chain(void* w);
+void cancel_chain(void* w);
+#define pilot_cancel_chain cancel_chain
 
 /* Closure ABI trampoline: passes closure pointer in %r10 with platform-specific arg registers. */
 /* Platform C callers pass (fn, arg) in (rdi, rsi) on SysV and (rcx, rdx) on Win64;
@@ -218,7 +219,7 @@ static void pilot_simple_wait_cancel(PyAdamasAwait* w) {
 }
 
 /* Propagate cancellation down the await chain (caller keeps w alive). */
-static void pilot_cancel_chain(void* w) {
+void cancel_chain(void* w) {
     if (!w) return;
     if (frame_is_coro(w)) {
         cancel_suspended(w, exc_new("CancelledError", ""));
@@ -422,15 +423,15 @@ typedef struct {
     int64_t kind;           /* 0 raw (float bits) / 1 heap ref */
 } PyAdamasQueue;
 
-static void pilot_event_destroy(void* p) {
+void event_destroy(void* p) {
     PyAdamasEvent* e = (PyAdamasEvent*)p;
     if (e->waiters) pa_rc_dec(e->waiters);
 }
-static void pilot_lock_destroy(void* p) {
+void lock_destroy(void* p) {
     PyAdamasLock* l = (PyAdamasLock*)p;
     if (l->waiters) pa_rc_dec(l->waiters);
 }
-static void pilot_queue_destroy(void* p) {
+void queue_destroy(void* p) {
     PyAdamasQueue* q = (PyAdamasQueue*)p;
     if (q->items) pa_rc_dec(q->items);
     if (q->getters) pa_rc_dec(q->getters);
@@ -438,6 +439,9 @@ static void pilot_queue_destroy(void* p) {
     if (q->pvalues) pa_rc_dec(q->pvalues);
     if (q->joiners) pa_rc_dec(q->joiners);
 }
+#define pilot_event_destroy event_destroy
+#define pilot_lock_destroy lock_destroy
+#define pilot_queue_destroy queue_destroy
 
 void* pa_event_new(void) {
     loop_ensure();
@@ -670,10 +674,11 @@ typedef struct {
     PyAdamasList* tasks; /* Task* (owned) */
 } PyAdamasTaskGroup;
 
-static void pilot_taskgroup_destroy(void* p) {
+void taskgroup_destroy(void* p) {
     PyAdamasTaskGroup* g = (PyAdamasTaskGroup*)p;
     if (g->tasks) pa_rc_dec(g->tasks);
 }
+#define pilot_taskgroup_destroy taskgroup_destroy
 
 void* pa_taskgroup_new(void) {
     loop_ensure();
@@ -726,10 +731,11 @@ typedef struct {
     PyAdamasList* waiters; /* Future* */
 } PyAdamasSem;
 
-static void pilot_sem_destroy(void* p) {
+void sem_destroy(void* p) {
     PyAdamasSem* s = (PyAdamasSem*)p;
     if (s->waiters) pa_rc_dec(s->waiters);
 }
+#define pilot_sem_destroy sem_destroy
 
 void* pa_sem_new(int64_t value) {
     loop_ensure();

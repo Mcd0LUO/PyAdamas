@@ -12,7 +12,7 @@ extern int64_t kernel_rt_lang_tail_off(const uint8_t* s, int64_t n);
 extern int64_t kernel_rt_lang_magic_eq(int64_t magic, int64_t want);
 
 /* Process-wide gate set by LangGapsEnable at entry when enabled; no-op when 0. */
-extern int pa_lang_gaps_rt;
+int pa_lang_gaps_rt;
 void pa_lang_gaps_enable(void) { pa_lang_gaps_rt = 1; }
 
 
@@ -331,10 +331,11 @@ typedef struct PyAdamasTb {
     PyAdamasTraceFrame* frames;  /* owned malloc chain, outer -> inner */
 } PyAdamasTb;
 
-static void pilot_tb_destroy(void* p) {
+void tb_destroy(void* p) {
     PyAdamasTb* tb = (PyAdamasTb*)p;
     pa_trace_free(tb->frames);
 }
+#define pilot_tb_destroy tb_destroy
 
 static PyAdamasTb* tb_new(PyAdamasTraceFrame* frames) {
     PyAdamasTb* tb = (PyAdamasTb*)rc_alloc((int64_t)sizeof(PyAdamasTb),

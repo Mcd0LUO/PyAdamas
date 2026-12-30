@@ -15,13 +15,104 @@ extern int64_t kernel_rt_core_str_astral_hash(int64_t cp);
 #define MARK(fn) extern __typeof__(fn) pilot_##fn __attribute__((alias(#fn)))
 
 /* Base runtime owns these globals; the bridge populates them. */
-extern PyAdamasStr* pa_char_tab[256];
-extern int64_t pa_str_int_cache_limit;
-extern int pa_env_str_fused;
-extern int pa_rt_join_flat;
-extern int pa_rt_list_grow32;
-extern int pa_rt_list_grow64;
-extern int pa_rt_dec_imm4;
+PyAdamasStr* pa_char_tab[256];
+int64_t pa_str_int_cache_limit;
+int pa_env_str_fused = 0;
+int pa_rt_join_flat = 1;
+int pa_rt_list_grow32 = 1;
+int pa_rt_list_grow64 = 1;
+int pa_rt_dec_imm4 = 1;
+
+int64_t str_count_cp(const char* p, int64_t n) {
+    int64_t k = 0;
+    int64_t i = 0;
+    while (i + 8 <= n) {
+        uint64_t w;
+        memcpy(&w, p + i, sizeof w);
+        if (w & 0x8080808080808080ULL) break;
+        k += 8;
+        i += 8;
+    }
+    for (; i < n; ++i)
+        if (((unsigned char)p[i] & 0xC0) != 0x80) ++k;
+    return k;
+}
+
+int str_seq_len(unsigned char b) {
+    if (b < 0x80) return 1;
+    if ((b & 0xE0) == 0xC0) return 2;
+    if ((b & 0xF0) == 0xE0) return 3;
+    if ((b & 0xF8) == 0xF0) return 4;
+    return 1;
+}
+
+uint32_t str_cp_at(const PyAdamasStr* s, int64_t off, int* plen) {
+    const unsigned char* p = (const unsigned char*)s->data + off;
+    unsigned char b = p[0];
+    int n = str_seq_len(b);
+    int64_t remain = s->len - off;
+    if (n > remain) n = (int)(remain > 0 ? remain : 1);
+    uint32_t cp;
+    switch (n) {
+        case 2: cp = ((uint32_t)(b & 0x1F) << 6) | (uint32_t)(p[1] & 0x3F); break;
+        case 3:
+            cp = ((uint32_t)(b & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) |
+                 (uint32_t)(p[2] & 0x3F);
+            break;
+        case 4:
+            cp = ((uint32_t)(b & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) |
+                 ((uint32_t)(p[2] & 0x3F) << 6) | (uint32_t)(p[3] & 0x3F);
+            break;
+        default: cp = b; n = 1; break;
+    }
+    if (plen) *plen = n;
+    return cp;
+}
+
+int64_t str_prev_cp(const PyAdamasStr* s, int64_t off) {
+    if (off <= 0) return 0;
+    int64_t b = off - 1;
+    while (b > 0 && ((unsigned char)s->data[b] & 0xC0) == 0x80) --b;
+    return b;
+}
+
+int str_cp_bytes(uint32_t cp) {
+    if (cp < 0x80) return 1;
+    if (cp < 0x800) return 2;
+    if (cp < 0x10000) return 3;
+    return 4;
+}
+
+PyAdamasStr* str_seal(PyAdamasStr* s) {
+    s->pub = str_count_cp(s->data, s->len);
+    return s;
+}
+
+PyAdamasStr* str_seal_n(PyAdamasStr* s, int64_t pub) {
+    if (pub < 0 || pub > s->len) panic_c("string seal: bad codepoint count");
+    s->pub = pub;
+    return s;
+}
+
+PyAdamasStr* str_new(const char* p, int64_t len) {
+    PyAdamasStr* s = str_alloc_raw(len);
+    memcpy((char*)s->data, p, (size_t)len);
+    return str_seal(s);
+}
+
+PyAdamasStr* str_new_bytes(const char* p, int64_t len) {
+    PyAdamasStr* s = str_alloc_raw(len);
+    memcpy((char*)s->data, p, (size_t)len);
+    s->pub = len;
+    return s;
+}
+
+PyAdamasStr* str_new_ascii(const char* p, int64_t len) {
+    PyAdamasStr* s = str_alloc_raw(len);
+    memcpy((char*)s->data, p, (size_t)len);
+    s->pub = len;
+    return s;
+}
 
 PyAdamasStr* pa_str_from_cstr(const char* p) {
     if (!p) p = "";

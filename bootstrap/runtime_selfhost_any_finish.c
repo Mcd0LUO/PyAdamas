@@ -10,21 +10,21 @@ extern int64_t kernel_rt_any_flag_bool(int64_t on);
 extern int64_t kernel_rt_any_stats_init_should(int64_t done);
 extern int64_t kernel_rt_any_stats_dump_action(int64_t dumped, int64_t stats_on);
 
-extern int pa_any_stats_on;
-extern int64_t pa_stat_any_from_f64;
-extern int64_t pa_stat_any_from_f64_hit;
-extern int64_t pa_stat_any_from_f64_alloc;
-extern int64_t pa_stat_any_to_f64;
-extern int64_t pa_stat_unknown_is_heap;
-extern int64_t pa_stat_any_heap_legacy;
-extern int64_t pa_stat_any_small_int;
-extern int64_t pa_stat_any_raw_word;
-extern int64_t pa_stat_any_raw_double_like;
-extern int64_t pa_stat_any_tagged;
-extern int pa_nanbox_check_on;
-extern int pa_nanbox_on;
-extern int pa_nanbox_int_tag;
-extern int pa_nanbox_imm;
+int pa_any_stats_on;
+int64_t pa_stat_any_from_f64;
+int64_t pa_stat_any_from_f64_hit;
+int64_t pa_stat_any_from_f64_alloc;
+int64_t pa_stat_any_to_f64;
+int64_t pa_stat_unknown_is_heap;
+int64_t pa_stat_any_heap_legacy;
+int64_t pa_stat_any_small_int;
+int64_t pa_stat_any_raw_word;
+int64_t pa_stat_any_raw_double_like;
+int64_t pa_stat_any_tagged;
+int pa_nanbox_check_on;
+int pa_nanbox_on;
+int pa_nanbox_int_tag;
+int pa_nanbox_imm;
 
 #define MARK(fn) extern __typeof__(fn) pilot_##fn __attribute__((alias(#fn)))
 

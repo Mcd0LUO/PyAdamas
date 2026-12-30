@@ -21,10 +21,9 @@ def main():
         source, args.build_dir / "bootstrap/seed-cache", bootstrap_build.host_seed(pin)[1])
     pilot.NATIVE = args.build_dir
     pilot.COMPILER = seed
-    pilot.REFERENCE = args.build_dir / "rt_reference.o"
     work = args.work or (args.build_dir / "runtime-selfhost-default")
     work.mkdir(parents=True, exist_ok=True)
-    candidate, _ = pilot.build(work)
+    candidate, _ = pilot.build(work, use_reference=False)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     candidate.replace(args.output)
     print(f"self-hosted runtime: {args.output}")

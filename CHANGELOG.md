@@ -16,6 +16,126 @@ recorded individually.
 <!-- Entries for 0.559-0.632 were lost in a file rollback on 2026-11-26 and were
 not recovered; see `git log --oneline 0.559..0.632`. -->
 
+## Unreleased
+
+- **Runtime C retirement & CMake cleanup**: retired 65 `runtime/rt_*.c` units
+  (21 previously dropped + 44 folded into `bootstrap/runtime_selfhost_*.c`),
+  leaving 13 Linux low-level C units in `PYADAMAS_RT_PARTS` plus 2 Win64
+  reference files (`rt_win32_init.c`, `rt_win_abi.c`). Rewrote `CMakeLists.txt`
+  (287 lines) around the self-hosted Linux `rt.o` build, dropping broken/retired
+  targets (`pyadamas_rt_win64`, `pyadamas_rt_asan`, `pyadamas_rt_debug`,
+  `pyadamas_rt_selfhost`, `dyn_meta_test`).
+- **Self-hosted runtime Phase 0 (non-leaf module pipeline)**: added
+  `runtime/selfhost/rt_abi.cpya` and `bootstrap/runtime_selfhost_modules.py`
+  to compile non-leaf PyAdamas modules (cross-function calls, immortal string
+  literals, `cimport` externs, private `.bss` globals) directly into `rt.o`
+  without C bridges or `src/` changes.
+- **Self-hosted runtime Phase 1 (complete)**: migrated 15 C bridges (plus
+  shrinking `runtime_selfhost_functools_finish.c` to the 2 register-ABI
+  trampolines `pa_call2`/`pa_call2_f`) into 8 PyAdamas modules (`hash_mod.py`,
+  `math_mod.py`, `complex_mod.py`, `buffer_mod.py`, `sha256_mod.py`,
+  `functools_mod.py`, `bigint_mod.py`, `random_mod.py`), eliminating all 4
+  `original_*` BigInt text-parsing fallbacks.
+- **Self-hosted runtime Phase 3 & Phase 4 (Wave 1+2 — clean/non-AVX subset)**:
+  migrated 15 additional C bridges (5 P3 + 10 P4) into 7 PyAdamas modules
+  (`str_util_mod.py`, `str_repr_mod.py`, `deque_mod.py`, `itertools_mod.py`,
+  `range_sb_mod.py`, `set_zip_mod.py`, `list_core_mod.py`), replacing `qsort`
+  in `most_common` with a stable pure-PyAdamas merge sort.
+- **Self-hosted runtime Phase 5 (complete) + Phase 6 Wave 1 + Phase 7 Wave 1–2**:
+  migrated 22 C bridges into 19 PyAdamas modules (6,540 lines, 270 exports):
+  Phase 5 retired all 13/13 bridges (12 pure P5 + `fd_finish.c` with P6W1) via
+  `datetime_mod.py` (840 lines), `time_mod.py` (306), `path_pure_mod.py` (680),
+  `os_system_mod.py` (246), `os_path_mod.py` (281), `os_mod.py` (466),
+  `sys_mod.py` (269), `file_mod.py` (1,232), and `path_mod.py` (480); Phase 6
+  Wave 1 added `async_await_mod.py` (269), `async_timer_mod.py` (228), and
+  `fd_mod.py` (100); Phase 7 Waves 1–2 added `del_mod.py` (30),
+  `closure_mod.py` (40), `any_nanbox_mod.py` (56), `templ_mod.py` (117),
+  `class_container_mod.py` (341), `core_print_mod.py` (127), and
+  `class_mod.py` (432). Extended `bootstrap/runtime_selfhost_modules.py` with
+  `exported_bss`/`weak_bss` (`objcopy --globalize-symbol`/`--weaken-symbol`)
+  and `.type @object`/`.size` directives so weak `.bss` symbols emit `V` in
+  `nm`. Fixed five runtime parity bugs during sweep and audit:
+  (1) `file_mod.py` used `str_new` instead of `str_new_bytes` in text mode so
+  `pub` holds UTF-8 code-point lengths (`pathlib_nonascii_text.py`);
+  (2) `sys_mod.py` fixed `pa_sys_float_info_i` slot order (`sys_float_info.py`);
+  (3) `class_container_mod.py` corrected `PA_TAG_*` numbering and added
+  `tag == 8/9/10` and `heap_kind == 40` in `pa_any_iter_list_t`;
+  (4) fixed `PYADAMAS_EXCVAL_MAGIC` (`0x4558435600000001`) and
+  `PYADAMAS_COMPLEX_MAGIC` (`0x434F4D5000000001`) plus `PyAdamasExcValue` size
+  (72 bytes) in `class_mod.py`, `core_print_mod.py`, and `async_await_mod.py`
+  (`exception_class_value_suppress.py`); and
+  (5) fixed `free_attached_exception` trace offsets (56/64 instead of 24/32) in
+  `async_await_mod.py`. Overall there are now 47 registered self-hosted
+  runtime modules (27,236 lines, 735 exports); `bootstrap/runtime_selfhost_*.c`
+  (excluding 2 probes) dropped from 100 files (39,501 lines) to 21 files
+  (12,310 lines; 79 files / -27,191 lines retired; 23 files / 12,935 lines
+  including 2 probes), with 17 irreducible low-level C bridges (TLS, `setjmp`,
+  inline ASM trampolines, CPUID/SIMD, RC/GC core, unwind) and 4 deferred
+  higher-level bridges (`class_dyn.c`, `lang_finish.c`,
+  `class_guard_nested.c`, `any_num_cmp.c`). `rt.o` keeps all 1,439 exported
+  symbols with zero undefined `pa_*` symbols and zero `src/` changes.
+- **Self-hosted runtime Phase 3 & Phase 4 (complete — final closure)**:
+  migrated all 15 remaining P3+P4 C bridges (`fmt_repr.c`, `format_extra.c`,
+  `stdlib_bytes.c`, `text.c`, `str_core_finish.c`, `str_extra.c`,
+  `str_methods_finish.c`, `dict_int.c`, `dict_set_extra.c`, `dict_core.c`,
+  `containers.c`, `list_compare_extra.c`, `list_slice.c`, `slice_finish.c`,
+  `list_finish.c`) into 6 PyAdamas modules (7,426 lines, 145 exports:
+  `fmt_mod.py` 1,327 lines / 11; `bytes_mod.py` 908 lines / 11;
+  `str_methods_mod.py` 1,893 lines / 19; `dict_mod.py` 1,790 lines / 61;
+  `slice_mod.py` 886 lines / 27; `list_mod.py` 622 lines / 16). Added the
+  3-instruction `pa_call_fn1` trampoline to
+  `runtime_selfhost_functools_finish.c`, inlined `original_pa_list_reverse` and
+  `original_pa_range_sum_f64` in `runtime_selfhost_reductions.c` (kept until P8
+  because it owns `pa_cpu_avx2`/`pa_cpu_avx512` for O2 vectorization), and
+  updated `bootstrap/test_tuple_pool.py` to inspect `list_mod.py`. Also fixed
+  two runtime lowering/ABI bugs: (1) injected `movl $<n_xmm>, %eax` before
+  `call snprintf` in `bootstrap/runtime_selfhost_modules.py` to satisfy SysV
+  varargs ABI (`fmt_mod.py`, `str_util_mod.py`, `str_numconv_mod.py`); and
+  (2) replaced `cimport` `ptr[T]` field reads in
+  `runtime/selfhost/list_core_mod.py` with raw word loads (`_rd64`), removing
+  all `pa_dyn_from_optional` calls (which turned NULL `heap_bits` into boxed
+  `None` and corrupted adjacent heap metadata in `list_store_kind_metadata.py`).
+  Overall there are now 28 self-hosted runtime modules (20,696 lines, 465
+  exports); `bootstrap/runtime_selfhost_*.c` (excluding 2 probes) dropped from
+  100 files (39,501 lines) to 43 files (18,979 lines; 57 files / -20,522 lines
+  retired), and `rt.o` keeps all 1,439 exported symbols with zero name/type
+  diffs and zero `src/` changes.
+- **Self-hosted runtime Phase 3 & Phase 4 (Wave 3+4 — codecs, numconv,
+  list_text, Timsort)**: migrated 7 more C bridges (`str_codec.c`,
+  `str_parse.c`, `formatting.c`, `str_numconv_finish.c`, `list_text_finish.c`,
+  `sort_scalar.c`, `sort_finish.c`, 2,158 lines) into 4 PyAdamas modules
+  (`str_codec_mod.py`, 381 lines; `list_text_mod.py`, 254 lines;
+  `str_numconv_mod.py`, 573 lines; `sort_mod.py`, 952 lines; 26 exports) and
+  added the localized 4-instruction raw function-pointer trampoline
+  `pa_call_fn2` to `runtime_selfhost_functools_finish.c` for `__lt__` vtable
+  dispatch. Overall there are now 22 self-hosted runtime modules (13,252
+  lines, 320 exports); `bootstrap/runtime_selfhost_*.c` (excluding 2 probes)
+  dropped from 100 files (39,501 lines) to 58 files (29,215 lines), and `rt.o`
+  keeps all 1,439 exported symbols with zero name/type diffs. Remaining P3 (7
+  files, 4,809 lines: `str_core_finish`, `text`, `fmt_repr`, `format_extra`,
+  `str_extra`, `str_methods_finish`, `stdlib_bytes`) and P4 (9 files, 5,668
+  lines: `dict_int`, `dict_set_extra`, `dict_core`, `containers`,
+  `list_compare_extra`, `list_slice`, `slice_finish`, `list_finish`, plus
+  `reductions` which owns `pa_cpu_avx2`/`pa_cpu_avx512` for O2 vectorization)
+  remain pending.
+- **Self-hosted runtime Phase 2 (complete — JSON + regex)**: migrated 5 C
+  bridges (`json_escape.c`, `json_parser.c`, `json_finish.c`,
+  `re_match_escape.c`, `re_finish.c`, 3,548 lines) into 3 PyAdamas modules
+  (`json_mod.py`, 2,152 lines; `re_match_mod.py`, 277 lines; `re_mod.py`,
+  2,419 lines; 41 exports incl. `regex_dtor`/`match_dtor`), replacing `qsort`
+  + `__thread` globals in JSON `sort_keys` with a stable pure-PyAdamas merge
+  sort, removing the retired `pilot_json_escape_str` localization hook, and
+  backing the 8-slot regex cache with module-local `.bss` + `pthread_mutex_t`
+  via `.data` pointer aliases in `runtime_selfhost_modules.py` (with zero new
+  `rt.o` imports). Overall there are now 18 self-hosted runtime modules
+  (11,092 lines, 294 exports); `bootstrap/runtime_selfhost_*.c` (excluding 2
+  probes) dropped from 100 files (39,501 lines) to 65 files (31,353 lines),
+  and `rt.o` keeps all 1,439 exported symbols with zero name/type diffs.
+- **Known compiler issue discovered**: `pyadamas asm -O2` can clobber `%rax`
+  with an immediate mask constant before saving a direct call's return value
+  in `u[na] = _mag_lshift_bits(...) & 0xffffffff` (worked around in
+  `bigint_mod.py` via a temporary local; `src/` not modified).
+
 ## [0.954.1.20261228] - 2026-12-28
 
 - **Windows release acceptance**: protect live values from index scratch

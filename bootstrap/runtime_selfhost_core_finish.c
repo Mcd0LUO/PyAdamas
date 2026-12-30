@@ -731,6 +731,8 @@ _Static_assert(sizeof(StrSlab) % 16 == 0, "slot alignment");
 static __thread StrSlab* str_partial[STR_SLAB_CLASSES];
 static int str_slab_on, str_views_on;
 int pa_strvec_enabled;
+int pa_text_span_on, pa_region_on, pa_probe_reuse_on;
+int pa_rc_suffix_itup_fast = 1;
 
 #if defined(__SANITIZE_ADDRESS__)
 #include <sanitizer/asan_interface.h>

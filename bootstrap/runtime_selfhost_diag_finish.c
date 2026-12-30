@@ -53,6 +53,7 @@ static __thread int64_t diag_dead;
 static __thread int64_t diag_overflow;
 static __thread int64_t diag_bytes_live;
 
+int pa_diag_rc_on = -1;   /* fast-path inline guard for rt_core */
 static __thread int64_t diag_min_size;
 static __thread int diag_kind_filter = -1;
 static __thread int diag_depth = 3;

@@ -17,13 +17,7 @@ extern int64_t kernel_rt_dyn_cache_slot(const int64_t* cache, int64_t cid);
 extern int64_t kernel_rt_dyn_check_small_ints(const int64_t* words, int64_t n);
 extern int64_t kernel_rt_dyn_dict_small_ints(const int64_t* entries, int64_t nent);
 
-extern __typeof__(pa_class_name) original_pa_class_name;
 extern PyAdamasStr* pilot_class_name_by_cid(int64_t v);
-extern __typeof__(pa_class_repr) original_pa_class_repr;
-extern __typeof__(pa_instance_type_name) original_pa_instance_type_name;
-extern __typeof__(pa_instance_default_str) original_pa_instance_default_str;
-extern __typeof__(pa_is_named_class) original_pa_is_named_class;
-extern __typeof__(pa_super_lookup) original_pa_super_lookup;
 extern __typeof__(pa_dyn_slot_cached) original_pa_dyn_slot_cached;
 extern __typeof__(pa_dyn_fn_cached) original_pa_dyn_fn_cached;
 extern __typeof__(pa_dyn_check) original_pa_dyn_check;

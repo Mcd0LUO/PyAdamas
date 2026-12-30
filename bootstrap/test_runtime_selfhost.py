@@ -219,11 +219,11 @@ class RuntimePilot(unittest.TestCase):
         self.assertIn("65 33 3 0 65", rows)
 
     def test_pointer_guard_dependencies_are_scoped(self):
-        pilot.check_dependencies({"pa_raise", "pa_frame_top"}, "rt_fnv")
+        pilot.check_dependencies({"pa_raise", "pa_frame_top"}, "rt_equal")
         with self.assertRaises(ValueError):
             pilot.check_dependencies({"pa_frame_top"}, "rt_gcd")
         with self.assertRaises(ValueError):
-            pilot.check_dependencies({"pa_hash_value"}, "rt_fnv")
+            pilot.check_dependencies({"pa_hash_value"}, "rt_equal")
 
     def test_pointer_scan_mask_is_required_and_unique(self):
         section = '\t.section .data.rel.ro,"aw",@progbits\n'

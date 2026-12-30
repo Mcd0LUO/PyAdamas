@@ -66,22 +66,39 @@ def extract_signatures(root: Path) -> dict[str, tuple[str, str]]:
             '_Static_assert(_Generic((PaAnyPair){0}, PaDynamic: 1, default: 0), "PaAnyPair");'
         )
     rows = {}
-    for result, name, args, end in _FUNCTION.findall(definitions):
-        if end != "{" or name not in declared:
-            continue
-        if name in rows:
-            raise ValueError(f"duplicate runtime definition: {name}")
-        params = [] if args.strip() == "void" else args.split(",")
-        types = [re.sub(r"\w+$", "", p.strip()).strip() for p in params]
-        try:
-            rows[name] = _category(result.strip()), "".join(map(_category, types))
-        except ValueError as error:
-            raise ValueError(f"{name}: {error}") from error
-        # Compare the entire function pointer type, not just a call (which would
-        # allow implicit conversions). This also checks pointer targets and arity.
-        probe.append(
-            f'_Static_assert(_Generic(&{name}, {result} (*)({args}): 1, default: 0), "{name}");'
+
+    def _collect(text: str, *, allow_override: bool) -> None:
+        local: dict[str, tuple[str, str]] = {}
+        for result, name, args, end in _FUNCTION.findall(text):
+            if end != "{" or name not in declared:
+                continue
+            if name in local or (not allow_override and name in rows):
+                raise ValueError(f"duplicate runtime definition: {name}")
+            params = [] if args.strip() == "void" else args.split(",")
+            types = [re.sub(r"\w+$", "", p.strip()).strip() for p in params]
+            try:
+                sig = _category(result.strip()), "".join(map(_category, types))
+            except ValueError as error:
+                raise ValueError(f"{name}: {error}") from error
+            local[name] = sig
+            rows[name] = sig
+            # Compare the entire function pointer type, not just a call (which would
+            # allow implicit conversions). This also checks pointer targets and arity.
+            probe.append(
+                f'_Static_assert(_Generic(&{name}, {result} (*)({args}): 1, default: 0), "{name}");'
+            )
+
+    _collect(definitions, allow_override=False)
+    # Retired runtime units live in bootstrap/runtime_selfhost_*.c on Linux.
+    if sys.platform != "win32":
+        bridge_dir = root.resolve() / "bootstrap"
+        bridges = sorted(
+            str(path) for path in bridge_dir.glob("runtime_selfhost_*.c")
+            if path.name not in ("runtime_selfhost_probe.c", "runtime_selfhost_write_probe.c")
         )
+        if bridges:
+            bridge_defs = _cc(runtime, "-E", "-P", "-I.", *bridges)
+            _collect(bridge_defs, allow_override=True)
     _cc(runtime, "-fsyntax-only", "-x", "c", "-", source="\n".join(probe))
     return rows
 

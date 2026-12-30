@@ -1,0 +1,572 @@
+# C ABI declarations for non-leaf self-hosted runtime modules (Phase 0+).
+cmodule("rt_abi")
+
+# ── Runtime object layouts (matching runtime/rt_api_layout.h) ────────────────
+class PaRcHeader:
+    next: ptr
+    prev: ptr
+    rc: uint32
+    size: uint32
+    kind: uint8
+    marked: uint8
+    pad: uint16
+    young_idx: uint32
+
+class PaStr:
+    pub: int
+    len: int
+    chash: int
+    data: ptr[uint8]
+
+class PaList:
+    len: int
+    cap: int
+    data: ptr[int]
+    elem_kind: int
+    heap_bits: ptr[uint64]
+    bits_cap: int
+
+class PaComplex:
+    magic: int
+    re: float
+    im: float
+
+class PaBuffer:
+    magic: int
+    data: ptr
+    len: int
+    elem_kind: int
+
+class PaBig:
+    nd: int
+
+class PaTimespec:
+    tv_sec: int
+    tv_nsec: int
+
+class PaRange:
+    start: int
+    stop: int
+    step: int
+    len: int
+
+class PaDeque:
+    magic: int
+    data: ptr[int]
+    cap: int
+    head: int
+    len: int
+    elem_kind: int
+    maxlen: int
+
+class PaDictEntry:
+    hash: int
+    key: int
+    val: int
+    prev: int32
+    next: int32
+
+class PaDict:
+    len: int
+    entries: ptr
+    index: ptr
+    order: ptr
+    cap: int32
+    icap: int32
+    nent: int32
+    itomb: int32
+    free_head: int32
+    ord_len: int32
+    head: int32
+    tail: int32
+    key_kind: int32
+    key_own: int32
+    val_own: int32
+    saw_heap: int32
+    hash_slot: int
+    eq_slot: int
+
+class ReName:
+    name: ptr[uint8]
+    group: int32
+
+class PaMatch:
+    text: ptr[PaStr]
+    ngroups: int
+    caps: ptr[int]
+    names: ptr[ReName]
+    nnames: int32
+
+# ── Runtime core, RC, GC, exceptions ─────────────────────────────────────────
+def pa_raise_c(typ: str, msg: str) -> None: pass
+def pa_raise_own(typ: ptr[PaStr], msg: ptr[PaStr]) -> None: pass
+@extern("pa_raise_c")
+def pa_raise_c_ptr(typ: str, msg: ptr) -> None: pass
+def panic_c(msg: str) -> None: pass
+def rc_alloc(size: int, dtor: ptr, release: ptr, kind: int) -> ptr: pass
+def pa_rc_inc(p: ptr) -> None: pass
+def pa_rc_dec(p: ptr) -> None: pass
+def pa_rc_inc_unknown(v: int) -> int: pass
+def pa_rc_dec_unknown(v: int) -> None: pass
+def pa_rc_temp(p: ptr) -> None: pass
+def pa_rc_temp_take(p: ptr) -> None: pass
+def pa_rc_mark() -> int: pass
+def pa_rc_cleanup(mark: int) -> None: pass
+def pa_gc_write_barrier(v: int) -> None: pass
+def pa_unknown_is_heap_slow(v: int) -> int32: pass
+def rc_index_has(h: ptr) -> int32: pass
+def buffer_destroy(p: ptr) -> None: pass
+def dq_destroy(p: ptr) -> None: pass
+pa_gc_incr_mark_fast: int32
+pa_nanbox_on: int32
+pa_nanbox_int_tag: int32
+pa_any_stats_on: int32
+pa_stat_unknown_is_heap: int
+rc_index_off: int32
+
+# ── Strings, containers, hashing ─────────────────────────────────────────────
+def str_alloc_raw(n: int) -> ptr[PaStr]: pass
+def str_seal(s: ptr[PaStr]) -> ptr[PaStr]: pass
+def str_seal_n(s: ptr[PaStr], n: int) -> ptr[PaStr]: pass
+def str_new(data: ptr, n: int) -> ptr[PaStr]: pass
+def str_new_bytes(data: ptr, n: int) -> ptr[PaStr]: pass
+@extern("str_new_bytes")
+def str_new_bytes_c(data: str, n: int) -> ptr[PaStr]: pass
+@extern("str_new")
+def str_new_c(data: str, n: int) -> ptr[PaStr]: pass
+def str_new_ascii(data: ptr, n: int) -> ptr[PaStr]: pass
+@extern("str_new_ascii")
+def str_new_ascii_c(data: str, n: int) -> ptr[PaStr]: pass
+def pa_char_str(code: int) -> ptr[PaStr]: pass
+def pa_str_eq(a: ptr[PaStr], b: ptr[PaStr]) -> int: pass
+def pa_str_cmp(a: ptr[PaStr], b: ptr[PaStr]) -> int: pass
+def pa_str_char_at(s: ptr[PaStr], i: int) -> ptr[PaStr]: pass
+def pa_file_write(f: ptr, s: ptr[PaStr]) -> int: pass
+def pa_file_read(f: ptr, n: int) -> ptr[PaStr]: pass
+def pa_str_true() -> ptr[PaStr]: pass
+def pa_str_false() -> ptr[PaStr]: pass
+def pa_str_none() -> ptr[PaStr]: pass
+def pa_any_is_str(v: int) -> int32: pass
+def pa_any_is_none(v: int) -> int32: pass
+def pa_any_type(v: int, tag: int) -> int: pass
+def pa_any_to_i64(v: int) -> int: pass
+def pa_any_to_f64(v: int) -> float: pass
+def pa_any_from_f64(d: float) -> int: pass
+def pa_any_index(v: int, i: int) -> int: pass
+def pa_minmax_by_keys(seq: ptr[PaList], keys: ptr[PaList], is_max: int, dflt: ptr, has_dflt: int) -> int: pass
+def pa_any_as_list(v: int) -> ptr[PaList]: pass
+def pa_zipn_list(lists: ptr[PaList]) -> ptr[PaList]: pass
+def list_buf_grow(l: ptr[PaList], new_cap: int) -> None: pass
+def list_value_eq(kind: int, a: int, b: int) -> int: pass
+def pa_list_extend(dst: ptr[PaList], src: ptr[PaList]) -> None: pass
+def pa_dict_new(key_kind: int, key_own: int, val_own: int, hash_slot: int, eq_slot: int) -> ptr[PaDict]: pass
+def pa_dict_get_or(d: ptr[PaDict], k: int, dflt: int) -> int: pass
+def pa_dict_try_get(d: ptr[PaDict], k: int, out: ptr[int]) -> int: pass
+def pa_any_int_box_value(v: int, out: ptr[int]) -> int32: pass
+def pa_big_truth(a: int) -> int: pass
+def pa_big_cmp(a: int, b: int) -> int: pass
+def pa_big_abs(a: int) -> int: pass
+def pa_big_to_base(a: int, base: int) -> ptr[PaStr]: pass
+def pa_complex_str(v: int) -> ptr[PaStr]: pass
+def pa_repr_any(v: int) -> ptr[PaStr]: pass
+def pa_str_any(v: int) -> ptr[PaStr]: pass
+def pa_instance_truth(p: ptr) -> int: pass
+def pa_nanbox_print_prep(v: int) -> int: pass
+def pa_print_any(v: int) -> None: pass
+def pa_print_cpy_value(v: int) -> None: pass
+def pa_print_i64(v: int) -> None: pass
+def str_cp_to_byte(s: ptr[PaStr], cp: int) -> int: pass
+def pa_str_from_u64(v: int) -> ptr[PaStr]: pass
+def pa_any_intlike_box_value(v: int, out: ptr[int]) -> int32: pass
+def pa_num_cmp_words(a: int, ak: int, b: int, bk: int) -> int32: pass
+def pa_path_cmp(a: int, b: int) -> int: pass
+def pa_instance_dunder_fn(obj: ptr, which: int) -> ptr: pass
+def list_destroy(l: ptr) -> None: pass
+def pa_dict_set(d: ptr[PaDict], k: int, v: int) -> None: pass
+def pa_dict_key_at(d: ptr[PaDict], i: int) -> int: pass
+def pa_dict_val_at(d: ptr[PaDict], i: int) -> int: pass
+def pa_dict_keys(d: ptr[PaDict]) -> ptr[PaList]: pass
+def pa_dict_contains(d: ptr[PaDict], k: int) -> int: pass
+def pa_dict_remove(d: ptr[PaDict], k: int, own_dec: int) -> int: pass
+def pa_dict_clear(d: ptr[PaDict]) -> None: pass
+def pa_dict_copy(d: ptr[PaDict]) -> ptr[PaDict]: pass
+def pa_dict_update(dst: ptr[PaDict], src: ptr[PaDict]) -> None: pass
+def pa_dynamic_scalar(v: int, flags: int) -> int: pass
+def pa_dyn_bool(b: int) -> int: pass
+def pa_dyn_none() -> int: pass
+def pa_str_to_list(s: ptr[PaStr]) -> ptr[PaList]: pass
+def pa_rc_track(p: ptr) -> None: pass
+def pa_list_set(l: ptr[PaList], i: int, v: int, heap: int) -> None: pass
+def pa_list_set_len(l: ptr[PaList], n: int) -> None: pass
+def pa_list_del_index(l: ptr, i: int) -> None: pass
+def pa_list_contains(l: ptr, v: int, heap: int) -> int32: pass
+def pa_print_f64(v: float) -> None: pass
+def pa_list_slice_assign(dst: ptr[PaList], start: int, stop: int, step: int, src: ptr[PaList]) -> None: pass
+def pa_list_get(l: ptr[PaList], i: int) -> int: pass
+def pa_list_store_kind(l: ptr[PaList], i: int, v: int, heap: int) -> None: pass
+def pa_list_prep(l: ptr[PaList], v: int, vk: int, owned: int) -> None: pass
+def pa_str_encode(s: ptr[PaStr]) -> ptr[PaStr]: pass
+def pa_cp_str(c: int32) -> ptr[PaStr]: pass
+def pa_small_int_str(v: int) -> ptr[PaStr]: pass
+def str_cp_at(s: ptr[PaStr], byte_off: int, out_len: ptr[int32]) -> uint32: pass
+def str_count_cp(s: ptr, n: int) -> int: pass
+def pa_text_reserve(a: ptr, extra: int) -> ptr: pass
+def pa_text_release(a: ptr) -> None: pass
+pa_strvec_enabled: int32
+pa_str_int_cache_limit: int
+def pa_str_from_f64(d: float) -> ptr[PaStr]: pass
+def pa_str_from_i64(v: int) -> ptr[PaStr]: pass
+def pa_str_from_bool(v: int) -> ptr[PaStr]: pass
+def pa_str_from_none() -> ptr[PaStr]: pass
+def pa_repr_str(s: ptr[PaStr]) -> ptr[PaStr]: pass
+def pa_repr_bytes(s: ptr) -> ptr[PaStr]: pass
+def pa_big_str(a: int) -> ptr[PaStr]: pass
+def pa_instance_str(p: ptr, is_repr: int) -> ptr[PaStr]: pass
+def pa_instance_default_str(p: ptr) -> ptr[PaStr]: pass
+def pa_is_class_obj(p: ptr) -> int: pass
+def pa_class_repr(p: ptr) -> ptr[PaStr]: pass
+def pa_path_str(p: ptr) -> ptr[PaStr]: pass
+def pa_exc_value_str(p: ptr) -> ptr[PaStr]: pass
+def pa_print_str(s: ptr[PaStr]) -> None: pass
+pa_lang_gaps_rt: int32
+pa_rc_stats_on_fast: int32
+pa_rc_atomic_enabled: int32
+def format_double(buf: ptr, n: int, v: float) -> None: pass
+def pa_tuple_new_filled(n: int, elem_kind: int, a0: int, a1: int, a2: int, a3: int) -> ptr: pass
+def pa_list_new(cap: int, elem_kind: int) -> ptr[PaList]: pass
+def pa_list_append(l: ptr[PaList], v: int, heap: int) -> None: pass
+def pa_list_copy(l: ptr[PaList]) -> ptr[PaList]: pass
+def pa_list_drop_bits(l: ptr[PaList]) -> None: pass
+def dict_hash_value(kind: int, value: int) -> int: pass
+
+# ── Closures & BigInt cross-module entry points ──────────────────────────────
+def pa_call1(fn: ptr, a: int) -> int: pass
+def pa_call_fn1(fn: ptr, a: int) -> int: pass
+def pa_call_fn2(fn: ptr, a: int, b: int) -> int: pass
+def pa_call2(fn: ptr, a: int, b: int) -> int: pass
+def pa_call2_f(fn: ptr, a: float, b: float) -> float: pass
+def pa_str_suffix_view(src: ptr, off: int, count: int) -> ptr: pass
+def pa_str_slab_index(h: ptr, create: int32) -> ptr: pass
+def str_prev_cp(s: ptr, off: int) -> int: pass
+def pa_sb_finish(sb: ptr) -> int: pass
+def pa_sb_finish2(sb: ptr) -> int: pass
+def pa_bytes_decode(s: ptr) -> ptr: pass
+def pa_list_reverse(l: ptr) -> None: pass
+def pa_strvec_push_span(l: ptr, bytes: ptr, n: int) -> None: pass
+def pa_dict_get(d: ptr, key: int) -> int: pass
+def pa_dict_get_numeric(d: ptr, key: int) -> int: pass
+def pa_dict_contains_str(d: ptr, key: int) -> int32: pass
+def pa_dict_contains_numeric(d: ptr, key: int) -> int32: pass
+def pa_dict_items(d: ptr) -> ptr: pass
+def pa_range_len(r: ptr) -> int: pass
+def pa_range_contains(r: ptr, v: int) -> int32: pass
+def pa_str_contains(hay: ptr, needle: ptr) -> int32: pass
+def pa_builtin_iter_list(v: ptr) -> ptr: pass
+def pa_dyn_call_getitem(obj: ptr, idx: int, out: ptr) -> int32: pass
+def pa_dyn_lookup(obj: ptr, name: ptr) -> ptr: pass
+@extern("pa_dyn_lookup")
+def pa_dyn_lookup_cstr(obj: ptr, name: str) -> ptr: pass
+def pa_is_named_class(obj: ptr, qualname: ptr) -> int32: pass
+def pa_exc_is_registered(name: ptr) -> int32: pass
+def exc_is_a(got: ptr, want: ptr) -> int32: pass
+def pa_complex_eq(a: ptr, b: ptr) -> int32: pass
+def pilot_class_name_by_cid(v: int) -> ptr: pass
+def pthread_mutexattr_init(attr: ptr) -> int32: pass
+def pthread_mutexattr_settype(attr: ptr, typ: int32) -> int32: pass
+def pthread_mutexattr_destroy(attr: ptr) -> int32: pass
+def pthread_mutex_init(m: ptr, attr: ptr) -> int32: pass
+pa_sh_print_lock_ptr: int
+pa_sh_cid_names_ptr: int
+def pa_gc_mark_active() -> int32: pass
+def pa_gc_defer_free(p: ptr) -> None: pass
+def pa_gc_unref_child(p: ptr) -> None: pass
+def pa_gc_add_roots(roots: ptr, n_roots: int) -> None: pass
+def pa_i64_to_buf(dst: ptr, v: int) -> int: pass
+def pa_u64_to_buf(dst: ptr, v: int) -> int: pass
+def pa_mt_concurrent_mode() -> int32: pass
+def pa_fileinst_read(v: ptr, n: int) -> ptr: pass
+def pa_fileinst_readline(v: ptr, n: int) -> ptr: pass
+def pa_fileinst_readlines(v: ptr, hint: int) -> ptr: pass
+def pa_fileinst_write(v: ptr, s: ptr) -> int: pass
+def pa_fileinst_writelines(v: ptr, l: ptr) -> None: pass
+def pa_fileinst_seek(v: ptr, off: int, whence: int) -> int: pass
+def pa_fileinst_tell(v: ptr) -> int: pass
+def pa_fileinst_truncate(v: ptr, size: int) -> int: pass
+def pa_fileinst_close(v: ptr) -> None: pass
+def pa_fileinst_flush(v: ptr) -> None: pass
+def pa_fileinst_closed(v: ptr) -> int: pass
+def pa_fileinst_fileno(v: ptr) -> int: pass
+def pa_fileinst_isatty(v: ptr) -> int: pass
+def pa_fileinst_readable(v: ptr) -> int: pass
+def pa_fileinst_writable(v: ptr) -> int: pass
+def pa_fileinst_seekable(v: ptr) -> int: pass
+def pa_fileinst_name(v: ptr) -> ptr: pass
+def pa_fileinst_mode(v: ptr) -> ptr: pass
+def pa_fileinst_encoding(v: ptr) -> ptr: pass
+def pa_fileinst_errors(v: ptr) -> ptr: pass
+def str_seq_len(c: int32) -> int32: pass
+def pa_str_from_cstr(s: str) -> ptr: pass
+def dt_destroy(p: ptr) -> None: pass
+def td_destroy(p: ptr) -> None: pass
+def path_destroy(p: ptr) -> None: pass
+def pa_num_probe_key(key: int, kind: int, out: ptr) -> int32: pass
+def pa_big_exact_f64(b: ptr, out: ptr) -> int32: pass
+def chain_elem_eq(kind: int, x: int, y: int, chain: ptr, clen: int, level: int) -> int32: pass
+def chain_dict_eq(a: ptr, b: ptr, chain: ptr, clen: int, level: int) -> int: pass
+def chain_set_eq(a: ptr, b: ptr, chain: ptr, clen: int, level: int) -> int: pass
+def pa_num_cmp_i64_f64(a: int, b: float) -> int32: pass
+def rc_alloc_leaf(size: int, dtor: ptr, release: ptr, kind: int) -> ptr: pass
+def rc_alloc_ex(size: int, dtor: ptr, release: ptr, kind: int, extra: int) -> ptr: pass
+def rc_alloc_untracked(size: int, dtor: ptr, release: ptr, kind: int) -> ptr: pass
+def rc_alloc_untracked_ex(size: int, dtor: ptr, release: ptr, kind: int, extra: int) -> ptr: pass
+def pa_list_inline8_alloc_fast() -> ptr: pass
+def pa_rc_dec_heap_batch(data: ptr, n: int) -> None: pass
+def pa_rc_dec_heap_batch_ranges(data: ptr, a0: int, b0: int, a1: int, b1: int) -> None: pass
+def pa_rc_dec_heap_slice_fast(data: ptr, n: int) -> None: pass
+pa_env_str_fused: int32
+pa_text_span_on: int32
+pa_region_on: int32
+pa_probe_reuse_on: int32
+pa_rt_join_flat: int32
+pa_rt_list_grow32: int32
+pa_rt_list_grow64: int32
+pa_alloc_fast: int32
+pa_rc_slow_mode: int32
+pa_rc_suffix_itup_fast: int32
+
+# ── Standard libc helpers ────────────────────────────────────────────────────
+def malloc(n: int) -> ptr: pass
+def calloc(nmemb: int, size: int) -> ptr: pass
+def realloc(p: ptr, size: int) -> ptr: pass
+def free(p: ptr) -> None: pass
+def memcpy(dst: ptr, src: ptr, n: int) -> ptr: pass
+@extern("memcpy")
+def memcpy_cstr(dst: ptr, src: str, n: int) -> ptr: pass
+def memmove(dst: ptr, src: ptr, n: int) -> ptr: pass
+def memcmp(a: ptr, b: ptr, n: int) -> int32: pass
+def memset(dst: ptr, v: int32, n: int) -> ptr: pass
+def memchr(s: ptr, c: int32, n: int) -> ptr: pass
+def memmem(hay: ptr, hlen: int, needle: ptr, nlen: int) -> ptr: pass
+def strlen(s: ptr) -> int: pass
+@extern("strlen")
+def strlen_cstr(s: str) -> int: pass
+def strncmp(a: ptr, b: str, n: int) -> int32: pass
+def strtod(s: ptr, endptr: ptr) -> float: pass
+def nearbyint(x: float) -> float: pass
+def snprintf(buf: ptr, n: int, fmt: str, *args: unknown) -> int32: pass
+@extern("snprintf")
+def snprintf_i64(buf: ptr, n: int, fmt: str, v: int) -> int32: pass
+@extern("snprintf")
+def snprintf_ii(buf: ptr, n: int, fmt: str, a: int, b: int) -> int32: pass
+@extern("snprintf")
+def snprintf_iii(buf: ptr, n: int, fmt: str, a: int, b: int, c: int) -> int32: pass
+@extern("snprintf")
+def snprintf_ciii(buf: ptr, n: int, fmt: str, a: int32, b: int, c: int, d: int) -> int32: pass
+@extern("snprintf")
+def snprintf_iiii(buf: ptr, n: int, fmt: str, a: int, b: int, c: int, d: int) -> int32: pass
+@extern("snprintf")
+def snprintf_isiii(buf: ptr, n: int, fmt: str, a: int, b: str, c: int, d: int, e: int) -> int32: pass
+@extern("snprintf")
+def snprintf_si(buf: ptr, n: int, fmt: str, a: str, b: int) -> int32: pass
+@extern("snprintf")
+def snprintf_sii(buf: ptr, n: int, fmt: str, a: str, b: int32, c: int, d: int) -> int32: pass
+@extern("snprintf")
+def snprintf_ccis(buf: ptr, n: int, fmt: str, a: str, b: int, c: int, d: str) -> int32: pass
+@extern("snprintf")
+def snprintf_ciis(buf: ptr, n: int, fmt: str, a: str, b: int, c: int, d: str) -> int32: pass
+@extern("snprintf")
+def snprintf_cpij(buf: ptr, n: int, fmt: str, a: str, b: ptr, c: int, d: int) -> int32: pass
+@extern("snprintf")
+def snprintf_ciij(buf: ptr, n: int, fmt: str, a: str, b: int, c: int, d: int) -> int32: pass
+@extern("snprintf")
+def snprintf_f64(buf: ptr, n: int, fmt: str, v: float) -> int32: pass
+@extern("snprintf")
+def snprintf_if(buf: ptr, n: int, fmt: str, n0: int32, v: float) -> int32: pass
+@extern("snprintf")
+def snprintf_pif(buf: ptr, n: int, fmt: ptr, n0: int32, v: float) -> int32: pass
+@extern("snprintf")
+def snprintf_s(buf: ptr, n: int, fmt: str, a: ptr) -> int32: pass
+@extern("snprintf")
+def snprintf_cstr(buf: ptr, n: int, fmt: str, a: str) -> int32: pass
+@extern("snprintf")
+def snprintf_cc(buf: ptr, n: int, fmt: str, a: str, b: str) -> int32: pass
+@extern("snprintf")
+def snprintf_ics(buf: ptr, n: int, fmt: str, a: int, b: str, c: ptr) -> int32: pass
+@extern("snprintf")
+def snprintf_ss(buf: ptr, n: int, fmt: str, a: ptr, b: ptr) -> int32: pass
+@extern("snprintf")
+def snprintf_ssi(buf: ptr, n: int, fmt: str, a: ptr, b: ptr, c: int) -> int32: pass
+@extern("snprintf")
+def snprintf_iss(buf: ptr, n: int, fmt: str, a: int, b: ptr, c: ptr) -> int32: pass
+@extern("snprintf")
+def snprintf_pcp(buf: ptr, n: int, fmt: str, a: ptr, b: str, c: ptr) -> int32: pass
+def clock_gettime(clk_id: int32, tp: ptr[PaTimespec]) -> int32: pass
+def nanosleep(req: ptr, rem: ptr) -> int32: pass
+def time(tloc: ptr) -> int: pass
+def localtime_r(timep: ptr, result: ptr) -> ptr: pass
+def gmtime_r(timep: ptr, result: ptr) -> ptr: pass
+def strptime(s: ptr, fmt: ptr, tm: ptr) -> ptr: pass
+def strftime(s: ptr, maxsz: int, fmt: ptr, tm: ptr) -> int: pass
+def mktime(tm: ptr) -> int: pass
+def __errno_location() -> ptr: pass
+def getpid() -> int32: pass
+def getuid() -> int32: pass
+def geteuid() -> int32: pass
+def getppid() -> int32: pass
+def umask(mask: int32) -> int32: pass
+def sysconf(name: int32) -> int: pass
+@extern("open")
+def open_cstr(path: str, flags: int32, mode: int32) -> int32: pass
+@extern("open")
+def open_p(path: ptr, flags: int32, mode: int32) -> int32: pass
+def read(fd: int32, buf: ptr, count: int) -> int: pass
+def write(fd: int32, buf: ptr, count: int) -> int: pass
+def close(fd: int32) -> int32: pass
+def lseek(fd: int32, offset: int, whence: int32) -> int: pass
+def dup(oldfd: int32) -> int32: pass
+def strerror(errnum: int32) -> ptr: pass
+def uname(buf: ptr) -> int32: pass
+def system(cmd: ptr) -> int32: pass
+def getenv(name: ptr) -> ptr: pass
+@extern("getenv")
+def getenv_cstr(name: str) -> ptr: pass
+def setenv(name: ptr, value: ptr, overwrite: int32) -> int32: pass
+def unsetenv(name: ptr) -> int32: pass
+def strchr(s: ptr, c: int32) -> ptr: pass
+def getcwd(buf: ptr, size: int) -> ptr: pass
+def realpath(path: ptr, resolved: ptr) -> ptr: pass
+def mkdir(path: ptr, mode: int32) -> int32: pass
+def rmdir(path: ptr) -> int32: pass
+def unlink(path: ptr) -> int32: pass
+def rename(oldpath: ptr, newpath: ptr) -> int32: pass
+def access(path: ptr, mode: int32) -> int32: pass
+def chdir(path: ptr) -> int32: pass
+def chmod(path: ptr, mode: int32) -> int32: pass
+def stat(path: ptr, buf: ptr) -> int32: pass
+def lstat(path: ptr, buf: ptr) -> int32: pass
+def statvfs(path: ptr, buf: ptr) -> int32: pass
+def opendir(name: ptr) -> ptr: pass
+def readdir(dirp: ptr) -> ptr: pass
+def closedir(dirp: ptr) -> int32: pass
+def pa_file_open(path: ptr, fd: int, mode: ptr, buffering: int, newline: int, closefd: int) -> ptr: pass
+def pa_file_config(f: ptr, enc: ptr, errors: ptr) -> None: pass
+def pa_file_close(f: ptr) -> None: pass
+def pa_path_new(s: ptr) -> ptr: pass
+def pa_handler_push() -> ptr: pass
+def pa_handler_leave(h: ptr) -> None: pass
+def _setjmp(env: ptr) -> int32: pass
+def pa_exc_reraise() -> None: pass
+def exc_new(typ: str, msg: str) -> ptr: pass
+def exc_free(e: ptr) -> None: pass
+def pa_trace_free(t: ptr) -> None: pass
+def loop_ensure() -> None: pass
+def pending_take(w: ptr) -> ptr: pass
+def deliver_owned(a: ptr, w: ptr, val: int, exc: ptr, own: int) -> None: pass
+def ready_push(c: ptr) -> None: pass
+def start_awaitable(w: ptr, waiter: ptr) -> None: pass
+def list_take_at(l: ptr, i: int) -> int: pass
+def cancel_suspended(target: ptr, exc: ptr) -> None: pass
+def cancel_chain(w: ptr) -> None: pass
+def await_new(kind: int) -> ptr: pass
+def frame_is_coro(p: ptr) -> int32: pass
+def is_await_obj(p: ptr) -> int32: pass
+def pa_asyncio_create_task(aw: ptr, result_kind: int) -> ptr: pass
+def poll(fds: ptr, nfds: int, timeout: int32) -> int32: pass
+loop_pending: int
+loop_timers: int
+loop_fds: int
+loop_active_coro: int
+pa_nanbox_imm: int32
+pa_sh_in_user_del_ptr: int
+def fseek(stream: ptr, offset: int, whence: int32) -> int32: pass
+def ftell(stream: ptr) -> int: pass
+def pa_os_path_normpath(s: ptr) -> ptr: pass
+def fwrite(ptr: ptr, size: int, nmemb: int, stream: ptr) -> int: pass
+def fread(ptr: ptr, size: int, nmemb: int, stream: ptr) -> int: pass
+def fputc(c: int32, stream: ptr) -> int32: pass
+def fputs(s: ptr, stream: ptr) -> int32: pass
+@extern("fputs")
+def fputs_cstr(s: str, stream: ptr) -> int32: pass
+def fgetc(stream: ptr) -> int32: pass
+def fflush(stream: ptr) -> int32: pass
+def fopen(path: ptr, mode: ptr) -> ptr: pass
+def fdopen(fd: int32, mode: ptr) -> ptr: pass
+def fclose(stream: ptr) -> int32: pass
+def fseeko(stream: ptr, offset: int, whence: int32) -> int32: pass
+def ftello(stream: ptr) -> int: pass
+def ftruncate(fd: int32, length: int) -> int32: pass
+def fileno(stream: ptr) -> int32: pass
+def isatty(fd: int32) -> int32: pass
+def setvbuf(stream: ptr, buf: ptr, mode: int32, size: int) -> int32: pass
+def fstat(fd: int32, buf: ptr) -> int32: pass
+def exit(status: int32) -> None: pass
+def iconv_open(tocode: ptr, fromcode: ptr) -> ptr: pass
+@extern("iconv_open")
+def iconv_open_cc(tocode: str, fromcode: ptr) -> ptr: pass
+@extern("iconv_open")
+def iconv_open_cp(tocode: ptr, fromcode: str) -> ptr: pass
+def iconv(cd: ptr, inbuf: ptr, inbytesleft: ptr, outbuf: ptr, outbytesleft: ptr) -> int: pass
+def iconv_close(cd: ptr) -> int32: pass
+def strcmp(a: ptr, b: str) -> int32: pass
+stdin: int
+stdout: int
+stderr: int
+environ: int
+pa_sh_sys_argv_list_ptr: int
+pa_sh_sys_state_ptr: int
+pa_sh_sys_streams_ptr: int
+def pthread_mutex_lock(m: ptr) -> int32: pass
+def pthread_mutex_unlock(m: ptr) -> int32: pass
+
+# ── libm functions ───────────────────────────────────────────────────────────
+def sin(x: float) -> float: pass
+def cos(x: float) -> float: pass
+def tan(x: float) -> float: pass
+def log(x: float) -> float: pass
+def log2(x: float) -> float: pass
+def log10(x: float) -> float: pass
+def exp(x: float) -> float: pass
+def exp2(x: float) -> float: pass
+def expm1(x: float) -> float: pass
+def log1p(x: float) -> float: pass
+def pow(x: float, y: float) -> float: pass
+def fmod(x: float, y: float) -> float: pass
+def atan2(y: float, x: float) -> float: pass
+def hypot(x: float, y: float) -> float: pass
+def acos(x: float) -> float: pass
+def asin(x: float) -> float: pass
+def atan(x: float) -> float: pass
+def acosh(x: float) -> float: pass
+def asinh(x: float) -> float: pass
+def atanh(x: float) -> float: pass
+def cbrt(x: float) -> float: pass
+def cosh(x: float) -> float: pass
+def sinh(x: float) -> float: pass
+def tanh(x: float) -> float: pass
+def erf(x: float) -> float: pass
+def erfc(x: float) -> float: pass
+def tgamma(x: float) -> float: pass
+def lgamma(x: float) -> float: pass
+def sqrt(x: float) -> float: pass
+def floor(x: float) -> float: pass
+def ceil(x: float) -> float: pass
+def trunc(x: float) -> float: pass
+def fabs(x: float) -> float: pass
+def copysign(x: float, y: float) -> float: pass
+def nextafter(x: float, y: float) -> float: pass
+def remainder(x: float, y: float) -> float: pass
+def ldexp(x: float, exp: int32) -> float: pass
+def frexp(x: float, exp: ptr[int32]) -> float: pass
+def fma(x: float, y: float, z: float) -> float: pass
+def modf(x: float, iptr: ptr[float]) -> float: pass
+
+# ── Self-hosted module globals (.bss emitted by compile_module) ──────────────
+pa_sh_rng_ptr: int
+pa_sh_rng_ready: int
+pa_sh_re_cache_ptr: int
+pa_sh_re_cache_stamp: int
+pa_sh_re_cache_mutex_ptr: int
+pa_sh_spare_text: int
+pa_sh_spare_text_mutex_ptr: int
+pa_sh_slice_marker_ptr: int
+

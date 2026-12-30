@@ -11,6 +11,9 @@ extern int64_t kernel_rt_temp_take_scan(const int64_t* stack, int64_t n, int64_t
 /* Expression temporary stack: newly created heap values enter with rc=1 (ownership
    transferred from producer) and are bulk-released at statement/loop/function marks. */
 /* Per-M TLS state; vthread switches save/restore globals via vt_save/load_globals. */
+PA_MT_TLS void** temp_stack;
+PA_MT_TLS int64_t temp_len;
+PA_MT_TLS int64_t temp_cap;
 
 int64_t pa_rc_mark(void) { pa_any_stats_init(); return temp_len; }
 

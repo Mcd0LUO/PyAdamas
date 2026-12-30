@@ -1138,6 +1138,97 @@ static int64_t dyn_path_positional(void* obj, const char* name, int64_t argc) {
 }
 
 #define MARK(fn) extern __typeof__(fn) pilot_##fn __attribute__((alias(#fn)))
+
+int64_t original_pa_dyn_slot_cached(int64_t* cache, int64_t* vt, const char* name) {
+    if (!cache || !vt || !name) return -1;
+    const int64_t cid = (vt - 10)[7];
+    if (cid != 0 && cache[0] == cid) return cache[1];
+    int64_t slot = slot_in_vtable(vt, name);
+    if (slot >= 0) {
+        cache[0] = cid;
+        cache[1] = slot;
+    }
+    if (dyn_dbg())
+        fprintf(stderr, "[dyn] cached %s cid=%lld slot=%lld\n", name, (long long)cid,
+                (long long)slot);
+    return slot;
+}
+
+void* original_pa_dyn_fn_cached(int64_t* cache, int64_t* vt, const char* name) {
+    int64_t slot = original_pa_dyn_slot_cached(cache, vt, name);
+    if (slot < 0) return NULL;
+    return (void*)(uintptr_t)vt[slot];
+}
+
+typedef int64_t (*PaDynBoundFn1)(int64_t);
+typedef int64_t (*PaDynBoundFn2)(int64_t, int64_t);
+typedef int64_t (*PaDynBoundFn3)(int64_t, int64_t, int64_t);
+typedef int64_t (*PaDynBoundFn4)(int64_t, int64_t, int64_t, int64_t);
+typedef int64_t (*PaDynBoundFn5)(int64_t, int64_t, int64_t, int64_t, int64_t);
+typedef int64_t (*PaDynBoundFn6)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+
+static int64_t dyn_boundm_dispatch(int64_t impl, int64_t self, int64_t argc,
+                                   int64_t a0, int64_t a1, int64_t a2, int64_t a3,
+                                   int64_t a4) {
+    switch (argc) {
+        case 0: return ((PaDynBoundFn1)(uintptr_t)impl)(self);
+        case 1: return ((PaDynBoundFn2)(uintptr_t)impl)(self, a0);
+        case 2: return ((PaDynBoundFn3)(uintptr_t)impl)(self, a0, a1);
+        case 3: return ((PaDynBoundFn4)(uintptr_t)impl)(self, a0, a1, a2);
+        case 4: return ((PaDynBoundFn5)(uintptr_t)impl)(self, a0, a1, a2, a3);
+        default: return ((PaDynBoundFn6)(uintptr_t)impl)(self, a0, a1, a2, a3, a4);
+    }
+}
+
+__attribute__((naked)) int64_t pa_dyn_boundm_tramp(int64_t, int64_t, int64_t, int64_t,
+                                                   int64_t, int64_t) {
+    __asm__ __volatile__("movq %r10, %r9");
+    __asm__ __volatile__("jmp pa_dyn_boundm_body");
+}
+
+__attribute__((used)) static int64_t pa_dyn_boundm_body(int64_t a0, int64_t a1, int64_t a2, int64_t a3,
+                                  int64_t a4, uintptr_t env) {
+    if (!env) dyn_fail("TypeError", "bound method value: missing closure environment");
+    int64_t* clos = (int64_t*)env;
+    PyAdamasList* self_cell = (PyAdamasList*)(uintptr_t)clos[2];
+    PyAdamasList* meta = (PyAdamasList*)(uintptr_t)clos[3];
+    const int64_t self = self_cell->data[0];
+    const int64_t impl = meta->data[0];
+    const int64_t argc = meta->data[1];
+    const int64_t mflags = meta->data[2];
+    const int64_t want_f64 = pa_dyn_ret_f64;
+    if (want_f64) pa_dyn_ret_f64 = 0;
+    const int64_t boxret = pa_dyn_boxret;
+    if (boxret) pa_dyn_boxret = 0;
+    const int64_t argbox = pa_dyn_argbox;
+    if (argbox) pa_dyn_argbox = 0;
+    int64_t args[5] = {a0, a1, a2, a3, a4};
+    int64_t boxes[5];
+    int nbox = 0;
+    if (!boxret && !want_f64) {
+        int64_t argmask = (mflags >> 8) & 0x1F;
+        for (int j = 0; j < 5; ++j) {
+            if (!((argmask >> j) & 1)) continue;
+            int64_t bits = args[j];
+            double d;
+            memcpy(&d, &bits, sizeof d);
+            int64_t box = pa_any_from_f64(d);
+            boxes[nbox++] = box;
+            args[j] = box;
+        }
+    }
+    int64_t r = dyn_boundm_dispatch(impl, self, argc, args[0], args[1], args[2], args[3],
+                                    args[4]);
+    for (int j = 0; j < nbox; ++j) pa_rc_dec_unknown(boxes[j]);
+    if (want_f64 || (!boxret && (mflags & 2))) {
+        double d = pa_any_to_f64(r);
+        pa_rc_dec_unknown(r);
+        int64_t bits;
+        memcpy(&bits, &d, sizeof bits);
+        return bits;
+    }
+    return r;
+}
 MARK(pa_dyn_attr_get);
 MARK(pa_dyn_attr_get_f);
 MARK(pa_dyn_call_float);
