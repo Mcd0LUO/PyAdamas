@@ -31,12 +31,16 @@ Documented boundaries:
   URLError (an OSError subclass with .reason).
 - Only http/https are supported; any other scheme raises URLError (unknown url
   type).
+- Header names/values and the request method are validated before reaching
+  libcurl: CR/LF (and ':' in header names, whitespace in methods) raise
+  ValueError. urlretrieve creates its temporary file with mkstemp/fdopen.
 - Long-tail pieces such as urllib.parse integration and OpenerDirector handlers
   are not implemented.
 """
 
 cimport _curlc as _c
 from urllib.error import URLError, HTTPError, HTTPMessage
+import os
 import tempfile
 from typing import cast
 
@@ -215,6 +219,10 @@ class Request:
         return self.full_url
 
     def add_header(self, key: str, val: str) -> None:
+        if key.find("\r") >= 0 or key.find("\n") >= 0 or key.find(":") >= 0:
+            raise ValueError("invalid header name")
+        if val.find("\r") >= 0 or val.find("\n") >= 0:
+            raise ValueError("invalid header value")
         self.headers[key.capitalize()] = val
 
     def has_header(self, header_name: str) -> bool:
@@ -275,9 +283,19 @@ def urlopen(url: object, data: object = None, timeout: float = -1.0, *,
     lines: list[str] = []
     has_ct = False
     for k in hd:
+        if k.find("\r") >= 0 or k.find("\n") >= 0 or k.find(":") >= 0:
+            raise ValueError("invalid header name")
+        if hd[k].find("\r") >= 0 or hd[k].find("\n") >= 0:
+            raise ValueError("invalid header value")
         lines.append(k + ": " + hd[k])
         if k.lower() == "content-type":
             has_ct = True
+    mi_scan: int = 0
+    while mi_scan < len(m):
+        mc: str = m[mi_scan]
+        if mc == "\r" or mc == "\n" or mc == " " or mc == "\t":
+            raise ValueError("invalid method")
+        mi_scan += 1
     if blen >= 0 and not has_ct:
         lines.append("Content-Type: application/x-www-form-urlencoded")
     hstr = "\n".join(lines)
@@ -325,9 +343,10 @@ def urlretrieve(url: object, filename: object = None,
     target: str = ""
     if isinstance(filename, str):
         target = filename
+        outf = open(target, "wb")
     else:
-        target = tempfile.mktemp(prefix="urllib-")
-    outf = open(target, "wb")
+        fd, target = tempfile.mkstemp(prefix="urllib-")
+        outf = os.fdopen(fd, "wb")
     outf.write(cast(str, body))
     outf.close()
     if not (reporthook is None):

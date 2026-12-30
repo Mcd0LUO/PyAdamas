@@ -162,13 +162,176 @@ def re_pattern_groups(s: str) -> int:
             continue
         if c == "(":
             if i + 1 < n and s[i + 1] == "?":
-                # (?P<name>...) captures; (?P=name) is a backreference.
+                # (?P<name>...) and (?<name>...) capture; (?P=name) and (?<=...) do not.
                 if i + 3 < n and s[i + 2] == "P" and s[i + 3] == "<":
+                    groups += 1
+                elif i + 3 < n and s[i + 2] == "<" and s[i + 3] != "=" and s[i + 3] != "!":
                     groups += 1
             else:
                 groups += 1
         i += 1
     return groups
+
+def re_str_const_node(n: Node) -> int:
+    if n.kind != "LEAF" or n.head[0:9] != "Constant(":
+        return 0
+    inner: str = const_inner(n.head)
+    if len(inner) < 2:
+        return 0
+    q: str = inner[0]
+    if q != chr(34) and q != chr(39):
+        return 0
+    return 1
+
+def re_str_const_text(n: Node) -> str:
+    inner: str = const_inner(n.head)
+    body: str = inner[1:len(inner) - 1]
+    return decode_str_inner(body)
+
+def re_compile_literal(n: Node) -> str:
+    # Pattern text for re.compile(literal[, flags]) / compile(literal[, flags]).
+    if n.kind != "CALL" and not (n.kind == "LABELED" and n.head == "Call"):
+        return ""
+    fk: list[Node] = maybe_grp(n, "func:")
+    if len(fk) != 1:
+        return ""
+    ok: int = 0
+    if fk[0].kind == "LEAF" and fk[0].head == "Name(compile)":
+        ok = 1
+    elif fk[0].kind == "BIN" and fk[0].head == "Attribute(.compile)" and len(fk[0].kids) == 1:
+        if fk[0].kids[0].kind == "LEAF" and fk[0].kids[0].head == "Name(re)":
+            ok = 1
+    if ok == 0:
+        return ""
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) < 1 or len(args) > 2:
+        return ""
+    if re_str_const_node(args[0]) == 0:
+        return ""
+    return re_str_const_text(args[0])
+
+def re_target_names(t: Node, out: list[str]) -> None:
+    if t.kind == "LEAF" and t.head.startswith("Name("):
+        out.append(head_args(t.head))
+        return
+    if t.kind == "SEQ" or (t.kind == "BIN" and t.head == "Starred"):
+        for k in t.kids:
+            re_target_names(k, out)
+
+def re_pat_lit_add(m: IrMod, nm: str, lit: str) -> None:
+    if nm in m.re_pat_bad:
+        return
+    if nm in m.re_pat_lits:
+        if m.re_pat_lits[nm] != lit:
+            m.re_pat_bad.add(nm)
+        return
+    m.re_pat_lits[nm] = lit
+
+def re_pat_scan_node(m: IrMod, n: Node) -> None:
+    if n.kind == "MATCH":
+        # Match case captures are raw pattern text, not AST names.
+        m.re_pat_bad.add("*")
+    if n.kind == "FUNCDEF":
+        m.re_pat_bad.add(head_args(n.head))
+        for a in n.args_info:
+            m.re_pat_bad.add(a.name)
+    if n.kind == "CLASSDEF":
+        m.re_pat_bad.add(head_args(n.head))
+    if n.kind == "LEAF" and (n.head.startswith("Import ") or n.head.startswith("ImportFrom(")):
+        for nm in n.imp_names:
+            if nm == "*":
+                m.re_pat_bad.add("*")
+            else:
+                m.re_pat_bad.add(nm)
+        for nm in n.labels:
+            if nm == "*":
+                m.re_pat_bad.add("*")
+            else:
+                m.re_pat_bad.add(nm)
+    if n.kind == "LABELED" and (n.head == "Assign" or n.head == "AnnAssign"):
+        tg: list[Node] = maybe_grp(n, "target:")
+        vg: list[Node] = maybe_grp(n, "value:")
+        if len(tg) > 0 and len(vg) > 0:
+            tnames: list[str] = []
+            for t in tg:
+                re_target_names(t, tnames)
+            lit: str = ""
+            if len(tg) == 1 and len(vg) == 1 and tg[0].kind == "LEAF" and tg[0].head.startswith("Name("):
+                lit = re_compile_literal(vg[0])
+            if lit != "" and len(tnames) == 1:
+                re_pat_lit_add(m, tnames[0], lit)
+            else:
+                for nm in tnames:
+                    m.re_pat_bad.add(nm)
+    if n.kind == "LABELED" and n.head.startswith("AugAssign("):
+        tnames2: list[str] = []
+        for t in maybe_grp(n, "target:"):
+            re_target_names(t, tnames2)
+        for nm in tnames2:
+            m.re_pat_bad.add(nm)
+    if n.kind == "FOR":
+        tnames3: list[str] = []
+        for t in maybe_grp(n, "target:"):
+            re_target_names(t, tnames3)
+        for nm in tnames3:
+            m.re_pat_bad.add(nm)
+    if n.kind == "WITH":
+        for nm in n.labels:
+            if nm != "" and nm != "__pa_invalid_with_target__":
+                m.re_pat_bad.add(nm)
+    if n.kind == "TRY":
+        for g in n.groups:
+            if g.label.startswith("except ") and g.label.endswith(":"):
+                enm: str = g.label[7:len(g.label) - 1]
+                if enm != "":
+                    m.re_pat_bad.add(enm)
+    if n.kind == "BIN" and n.head == "NamedExpr" and len(n.kids) > 0:
+        tnames4: list[str] = []
+        re_target_names(n.kids[0], tnames4)
+        for nm in tnames4:
+            m.re_pat_bad.add(nm)
+    for k in n.kids:
+        re_pat_scan_node(m, k)
+    for g in n.groups:
+        for k in g.kids:
+            re_pat_scan_node(m, k)
+    for d in n.dec_exprs:
+        re_pat_scan_node(m, d)
+
+def re_pat_scan_module(m: IrMod, stmts: list[Node]) -> None:
+    m.re_pat_lits = {}
+    m.re_pat_bad = set()
+    for st in stmts:
+        re_pat_scan_node(m, st)
+    if "*" in m.re_pat_bad:
+        m.re_pat_lits = {}
+        m.re_pat_bad = set(["*"])
+
+def re_pat_lit_lookup(m: IrMod, n: Node) -> str:
+    if n.kind == "CALL" or (n.kind == "LABELED" and n.head == "Call"):
+        return re_compile_literal(n)
+    if n.kind == "LEAF" and n.head.startswith("Name("):
+        nm: str = head_args(n.head)
+        if nm in m.re_pat_bad:
+            return ""
+        return m.re_pat_lits.get(nm, "")
+    return ""
+
+def re_pat_groups_of_receiver(m: IrMod, recv: Node) -> int:
+    lit: str = re_pat_lit_lookup(m, recv)
+    if lit == "":
+        return -1
+    return re_pattern_groups(lit)
+
+def re_tuple_list_ty(ng: int) -> str:
+    rt: str = "list[tuple["
+    k: int = 0
+    while k < ng:
+        if k > 0:
+            rt += ", "
+        rt += "str"
+        k += 1
+    return rt + "]]"
 
 def re_lit_group_count(n: Node) -> int:
     # Only string literals can be counted statically.
@@ -190,14 +353,7 @@ def re_findall_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     ng: int = re_lit_group_count(args[0])
     if ng < 2:
         return "list[str]"
-    rt: str = "list[tuple["
-    k: int = 0
-    while k < ng:
-        if k > 0:
-            rt += ", "
-        rt += "str"
-        k += 1
-    return rt + "]]"
+    return re_tuple_list_ty(ng)
 
 
 def re_mod_args(n: Node, mod: str, member: str) -> list[Node]:

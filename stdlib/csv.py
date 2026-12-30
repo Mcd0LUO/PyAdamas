@@ -293,6 +293,8 @@ class DictWriter:
                  extrasaction: str = "raise", escapechar: str = "",
                  doublequote: bool = True, skipinitialspace: bool = False,
                  strict: bool = False) -> None:
+        if extrasaction != "raise" and extrasaction != "ignore":
+            raise ValueError("extrasaction (" + extrasaction + ") must be 'raise' or 'ignore'")
         self.fieldnames = fieldnames
         self.restval = restval
         self.extrasaction = extrasaction
@@ -414,6 +416,8 @@ class DictWriterText:
             raise Error("delimiter must be a 1-character string")
         if len(quotechar) != 1:
             raise Error("quotechar must be a 1-character string")
+        if extrasaction != "raise" and extrasaction != "ignore":
+            raise ValueError("extrasaction (" + extrasaction + ") must be 'raise' or 'ignore'")
         self.fieldnames = fieldnames
         self.delimiter = delimiter
         self.quotechar = quotechar

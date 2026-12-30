@@ -20,7 +20,7 @@ class FocusTests(unittest.TestCase):
         self.enterContext(contextlib.chdir(ROOT))
 
     def test_changed_first_and_stable_family_order(self):
-        paths = ["runtime/rt_sort.c", "src/lower/call2.py", "./tests/run/call_binding_errors.py",
+        paths = ["runtime/selfhost/sort_mod.py", "src/lower/call2.py", "./tests/run/call_binding_errors.py",
                  "tests/run/call_binding_errors.py"]
         expected = ["call_binding_errors", "star_argument_order", "call_keyword_conflicts",
                     "sort_nested_comparator", "sort_path_key", "sort_merge_workspace"]
@@ -32,7 +32,8 @@ class FocusTests(unittest.TestCase):
             self.assertEqual(dev.select_cases(paths[::-1]), [f"tests/run/{n}.py" for n in expected])
 
     def test_storage_and_abi(self):
-        self.assertEqual(dev.affected(["runtime/rt_list.c", "src/backend/machine_abi.py"]), 0)
+        self.assertEqual(dev.affected(["runtime/selfhost/list_compare_finish.py", "runtime/rt_gc.c",
+                                       "src/backend/machine_abi.py"]), 0)
         text = self.output.getvalue()
         for word in ("container_numeric_precision.py", "rc_ownership_transfer.py",
                      "test_machine_abi_argument_banks", "runtime: ASan", "gate: --merge"):

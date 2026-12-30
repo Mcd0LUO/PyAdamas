@@ -138,7 +138,7 @@ def fixed_low(k: str) -> int:
     if k == 'u32':
         return 0
     if k == 'i64':
-        return -9223372036854775807
+        return -9223372036854775807 - 1
     return 0
 
 

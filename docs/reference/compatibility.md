@@ -202,39 +202,29 @@ documents it here; minimal repro: `f = open(0, "rb", 0); chunk2: bytes = f.read(
 (both check and build report a type error; at runtime the value is str). When
 the decision changes, this page must be updated too.
 
-### Open Item: Float Division by Zero Does Not Raise
+### Deliberate Contract: Float True Division Follows IEEE 754
 
 | Expression | PyAdamas | CPython |
 |---|---|---|
 | `1.0 / 0.0` | `inf` | `ZeroDivisionError` |
 | `-1.0 / 0.0` | `-inf` | `ZeroDivisionError` |
 | `0.0 / 0.0` | `nan` | `ZeroDivisionError` |
-| `1 / 0` (int; the result type of `/` is float) | `inf` | `ZeroDivisionError` |
-| `1.0 // 0.0` / `1.0 % 0.0` | `inf` / `nan` | `ZeroDivisionError` |
+| `1 / 0` (int operands; `/` result type is float) | `inf` | `ZeroDivisionError` |
+| `1.0 // 0.0` / `1.0 % 0.0` | `ZeroDivisionError` | `ZeroDivisionError` |
+| `0.0 ** -1.0` | `ZeroDivisionError` | `ZeroDivisionError` |
 | `1 // 0` / `1 % 0` (integer path) | `ZeroDivisionError` | `ZeroDivisionError` |
 
-Float division emits `divsd` directly with no zero check, so IEEE 754 produces
-`inf` / `nan`; integer `//` and `%` still raise `ZeroDivisionError` (see the
-"Runtime errors" row above). Re-verified on current HEAD: `1.0 / 0.0` prints
-`inf` and is not caught by `try: ... except ZeroDivisionError`.
+Float true division emits `divsd` directly with no zero check, so IEEE 754
+produces `inf` / `nan`; it is **deliberately not changed** to raise
+`ZeroDivisionError`, because adding a per-division zero check would tax every
+float division on the hot path. Float `//`, `%`, and `**` go through checked
+runtime helpers and raise `ZeroDivisionError`, as do integer `//` / `%` and
+`INT64_MIN / -1` (see the "Runtime errors" row above).
 
-**Impact**:
-
-1. Numeric code that relies on "division by zero raises" for input
-   validation/defense silently gets `inf` / `nan` and propagates it downward;
-   printing shows `inf` / `nan` (different from CPython output).
-2. Differential tests against CPython must avoid division by zero in test data
-   (hit when writing vectorized cases: CPython raises `ZeroDivisionError` at
-   `0/0` first, while PyAdamas keeps computing into out-of-bounds).
-3. Benchmarks such as `nbody` / `spectral_norm` have positive divisors and are
-   unaffected.
-
-**Is it known/deliberate**: not deliberate -- the "Runtime errors" row only
-promises `ZeroDivisionError` is catchable; it does not say float division does
-not raise. There are two ways to eliminate the difference: add a `comisd` +
-branch to every float division (hot-path cost), or report a compile-time error
-only when the divisor is the literal 0 / statically provably 0 (covers common
-typos). Currently **unfixed**, pending a decision.
+**Consequences**: code that relies on `1.0 / 0.0` raising must test the divisor
+itself; differential tests against CPython must avoid float `/` by zero in
+shared test data (CPython raises, PyAdamas keeps IEEE `inf` / `nan`). This is a
+recorded language contract, not an unfixed defect.
 
 ### int64 Overflow, Out-of-Range Conversions and Out-of-Range Arithmetic
 

@@ -373,23 +373,40 @@ def print_emit_end(m: IrMod, f: IrFn, env: Env, fslot: int, kw_end: list[Node], 
 
 def print_emit_flush(m: IrMod, f: IrFn, env: Env, fslot: int, file_reg: int,
                      kw_flush: list[Node], flush_v: int) -> None:
-    if kw_flush:
-        if not m.policy.single_evaluation:
-            gen_expr(m, f, env, kw_flush[0])
-        if kw_flush[0].head != "Constant(False)":
-            skip_flush: int = -1
-            if flush_v >= 0 and expr_type(m, env, kw_flush[0]) == IR_BOOL:
-                do_flush: int = fn_new_block(f, "print.flush")
-                skip_flush = fn_new_block(f, "print.flushed")
-                e_branch(m, f, flush_v, do_flush, skip_flush)
-                fn_switch(f, do_flush)
-            if fslot >= 0:
-                e_call_rt_void(m, f, "pa_file_flush", [file_reg])
-            else:
-                e_call_rt_void(m, f, "pa_print_flush", [])
-            if skip_flush >= 0:
-                e_jump(m, f, skip_flush)
-                fn_switch(f, skip_flush)
+    if not kw_flush:
+        return
+    if not m.policy.single_evaluation:
+        # Legacy canonical serialization keeps its exact instruction stream.
+        gen_expr(m, f, env, kw_flush[0])
+        if kw_flush[0].head == "Constant(False)":
+            return
+        if fslot >= 0:
+            e_call_rt_void(m, f, "pa_file_flush", [file_reg])
+        else:
+            e_call_rt_void(m, f, "pa_print_flush", [])
+        return
+    h: str = kw_flush[0].head
+    if h == "Constant(False)":
+        return
+    if flush_v < 0:
+        return
+    fty: str = expr_type(m, env, kw_flush[0])
+    if fty == IR_NONE:
+        return
+    skip_flush: int = -1
+    if h != "Constant(True)":
+        cond: int = truth_val(m, f, env, flush_v, fty)
+        do_flush: int = fn_new_block(f, "print.flush")
+        skip_flush = fn_new_block(f, "print.flushed")
+        e_branch(m, f, cond, do_flush, skip_flush)
+        fn_switch(f, do_flush)
+    if fslot >= 0:
+        e_call_rt_void(m, f, "pa_file_flush", [file_reg])
+    else:
+        e_call_rt_void(m, f, "pa_print_flush", [])
+    if skip_flush >= 0:
+        e_jump(m, f, skip_flush)
+        fn_switch(f, skip_flush)
 
 
 def gen_print(m: IrMod, f: IrFn, env: Env, n: Node) -> int:

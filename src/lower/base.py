@@ -926,6 +926,9 @@ class IrMod:
         self.facts: LoweringFacts = LoweringFacts()
         self.mixed_globals: list[str] = []
         self.annotated_globals: set[str] = set()
+        # Conservative compile-time pattern variable map for re.Pattern.findall.
+        self.re_pat_lits: dict[str, str] = {}
+        self.re_pat_bad: set[str] = set()
         # Each lowering owns its container literals and usage evidence; never passed
         # between modules.
         self.empty_literals: set[str] = set()

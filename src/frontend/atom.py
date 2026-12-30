@@ -310,7 +310,12 @@ def _Parser_parse_with(self: Parser, is_async: bool) -> Node:
         if self.at('as'):
             self.adv()
             wt: Node = self.parse_target()
-            self.collect_target_heads(wt, as_targets)
+            if wt.kind == 'LEAF' and wt.head.startswith('Name('):
+                as_targets.append(wt.head[5:len(wt.head) - 1])
+            else:
+                # Lowering only supports a single name target; keep a sentinel
+                # so it fails closed instead of silently skipping the assignment.
+                as_targets.append('__pa_invalid_with_target__')
         if not self.eat(','):
             break
         if paren_items and self.at(')'):

@@ -140,7 +140,8 @@ def is_fp_ty_l(t: str) -> bool:
 
 def arith_ty(lt: str, rt: str, op: str) -> str:
     # usual arithmetic conversions: + - * // % ** yield float when either side is
-    # float; true division / is always float. bool/float mixing is rejected by typecheck.
+    # float (bool is a subtype of int and converts to float like int); true division
+    # / is always float.
     if op == "/":
         return IR_FLOAT
     # Integer arithmetic/bitwise ops with either side big keep result big
@@ -148,8 +149,6 @@ def arith_ty(lt: str, rt: str, op: str) -> str:
     if lt == "big" or rt == "big":
         return "big"
     if is_fp_ty_l(lt) or is_fp_ty_l(rt):
-        if lt == IR_BOOL or rt == IR_BOOL:
-            unsup("bool/float arithmetic")
         return IR_FLOAT
     # Bitwise/shift integer promotion: & | ^ take the promoted width type;
     # << >> follow the left operand type (C rule).

@@ -155,6 +155,28 @@ def class_layout_nodes(m: IrMod, body: list[Node]) -> list[Node]:
                 layouts.append(st)
     return layouts
 
+def dc_field_option_error(tg: Node, dv: Node) -> None:
+    # field(...) options beyond default/default_factory (or positional args) are not modeled.
+    if dv.kind != "CALL":
+        return
+    fk: list[Node] = maybe_grp(dv, "func:")
+    if len(fk) != 1:
+        return
+    nm: str = ""
+    if is_name_expr(fk[0]):
+        nm = head_args(fk[0].head)
+    elif is_attribute_expr(fk[0]):
+        nm = fk[0].head[11:len(fk[0].head) - 1]
+    if nm != "field":
+        return
+    for g in dv.groups:
+        if g.label == "args:" and len(g.kids) > 0:
+            unsup("dataclass field " + head_args(tg.head) + " positional field() arguments are not supported")
+        if g.label.startswith("keyword "):
+            kn: str = g.label[8:len(g.label) - 1]
+            if kn != "default" and kn != "default_factory":
+                unsup("dataclass field " + head_args(tg.head) + " option '" + kn + "' is not supported")
+
 def dc_init_node(st: Node, bs: list[Node]) -> Node:
     # Synthesize __init__(self, f1: T1, ...) body = self.f1 = f1 ... (field declaration order).
     # Only literal defaults are accepted; call sites fill them in declaration order.
@@ -182,6 +204,7 @@ def dc_init_node(st: Node, bs: list[Node]) -> Node:
                     defs.append(dv)
                     ndef += 1
                 else:
+                    dc_field_option_error(tg, dv)
                     unsup("dataclass field " + head_args(tg.head) +
                           " default is not a literal constant")
             else:
@@ -434,12 +457,26 @@ def mi_finalize_layout(scope_ctx: PyImportContext, ci: Cls) -> None:
         if b != lb and b >= 0 and b < len(scope_ctx.registry.items):
             bc: Cls = scope_ctx.registry.items[b]
             start: int = len(nf)
+            skipped: int = 0
             j: int = 0
             while j < len(bc.fields):
                 if not cls_name_in(nf, bc.fields[j]):
                     nf.append(bc.fields[j])
                     nft.append(bc.field_tys[j])
+                else:
+                    skipped += 1
                 j += 1
+            if skipped > 0:
+                # Offset thunks shift self by one block start; dropping a duplicate
+                # breaks the base's local field indices unless the whole base layout
+                # equals the prefix at the same positions (e.g. a diamond ancestor).
+                if len(nf) > start:
+                    unsup("multiple inheritance conflicting field layout: " + bc.name)
+                k0: int = 0
+                while k0 < len(bc.fields):
+                    if k0 >= len(nf) or nf[k0] != bc.fields[k0] or nft[k0] != bc.field_tys[k0]:
+                        unsup("multiple inheritance conflicting field layout: " + bc.name)
+                    k0 += 1
             if len(nf) > start:
                 ci.blk_cids.append(b)
                 ci.blk_starts.append(start)

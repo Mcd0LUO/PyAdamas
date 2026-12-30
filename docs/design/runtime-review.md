@@ -15,18 +15,18 @@ runtime manifest in [CMakeLists.txt](../../CMakeLists.txt) matches the actual
 
 | Finding | Status | Evidence |
 |---|---|---|
-| Regex `sub`/`subn`/callback/split loops skipped characters after an empty match instead of retrying at the same position | Fixed | [rt_re.c](../../runtime/rt_re.c) shared cursor `run_subprogram` with `reject_empty` retry position; `re_skip_char` removed; [regex_empty_retry.py](../../tests/run/regex_empty_retry.py), [regex_negative_counts.py](../../tests/run/regex_negative_counts.py) |
-| Regex negative `count`/`maxsplit` were treated as unlimited | Fixed | [rt_re.c](../../runtime/rt_re.c) count/maxsplit handling for module functions and compiled patterns; [regex_negative_counts.py](../../tests/run/regex_negative_counts.py) |
-| Regex `lastindex`/`lastgroup` used the highest participating group | Fixed | [rt_re.c](../../runtime/rt_re.c) records group completion order for the VM; [regex_nested_lastgroup.py](../../tests/run/regex_nested_lastgroup.py) |
+| Regex `sub`/`subn`/callback/split loops skipped characters after an empty match instead of retrying at the same position | Fixed | `rt_re.c` shared cursor `run_subprogram` with `reject_empty` retry position; `re_skip_char` removed; [regex_empty_retry.py](../../tests/run/regex_empty_retry.py), [regex_negative_counts.py](../../tests/run/regex_negative_counts.py) |
+| Regex negative `count`/`maxsplit` were treated as unlimited | Fixed | `rt_re.c` count/maxsplit handling for module functions and compiled patterns; [regex_negative_counts.py](../../tests/run/regex_negative_counts.py) |
+| Regex `lastindex`/`lastgroup` used the highest participating group | Fixed | `rt_re.c` records group completion order for the VM; [regex_nested_lastgroup.py](../../tests/run/regex_nested_lastgroup.py) |
 | Regex VM/cache state was global and `pa_re_purge` was empty | Fixed | `ReCtx` holds per-match flags/cursor; `re_cache` uses pointer slots with `atomic_flag` locking, refcounted leases and stamps; `pa_re_purge` releases entries; [rt_internal.h](../../runtime/rt_internal.h) comment synchronized; [regex_reentrant_purge.py](../../tests/run/regex_reentrant_purge.py), [runtime_parallel_regex.py](../../tests/run/runtime_parallel_regex.py) |
-| Datetime lost microseconds on add/diff/construct/replace/format | Fixed | [rt_datetime.c](../../runtime/rt_datetime.c) stores `microsecond` in `PyAdamasDateTime`, normalizes timedelta conversion and formats fractional seconds; [datetime_microsecond_roundtrip.py](../../tests/run/datetime_microsecond_roundtrip.py), [datetime_replace_fields.py](../../tests/run/datetime_replace_fields.py) |
-| Datetime construction/arithmetic lacked year bounds | Fixed | [rt_datetime.c](../../runtime/rt_datetime.c) `dt_make` rejects years outside `1..9999`; overflow raises `OverflowError`; [datetime_year_bounds.py](../../tests/run/datetime_year_bounds.py) |
-| Sort could observe a modified list or lose key ownership after user comparisons | Fixed | [rt_sort.c](../../runtime/rt_sort.c) `PaSortContext`, index permutation and scratch workspace, compare-all-then-check-length, `list modified during sort` error, stable reverse; [sort_nested_comparator.py](../../tests/run/sort_nested_comparator.py), [sort_path_key.py](../../tests/run/sort_path_key.py), [runtime_parallel_sort.py](../../tests/run/runtime_parallel_sort.py), [sort_allocation_failure.c](../../tests/runtime/sort_allocation_failure.c) |
+| Datetime lost microseconds on add/diff/construct/replace/format | Fixed | `rt_datetime.c` stores `microsecond` in `PyAdamasDateTime`, normalizes timedelta conversion and formats fractional seconds; [datetime_microsecond_roundtrip.py](../../tests/run/datetime_microsecond_roundtrip.py), [datetime_replace_fields.py](../../tests/run/datetime_replace_fields.py) |
+| Datetime construction/arithmetic lacked year bounds | Fixed | `rt_datetime.c` `dt_make` rejects years outside `1..9999`; overflow raises `OverflowError`; [datetime_year_bounds.py](../../tests/run/datetime_year_bounds.py) |
+| Sort could observe a modified list or lose key ownership after user comparisons | Fixed | `rt_sort.c` `PaSortContext`, index permutation and scratch workspace, compare-all-then-check-length, `list modified during sort` error, stable reverse; [sort_nested_comparator.py](../../tests/run/sort_nested_comparator.py), [sort_path_key.py](../../tests/run/sort_path_key.py), [runtime_parallel_sort.py](../../tests/run/runtime_parallel_sort.py), [sort_allocation_failure.c](../../tests/runtime/sort_allocation_failure.c) |
 | `splitlines` only recognized CR/LF | Fixed | [rt_str_common.h](../../runtime/rt_str_common.h) `sm_splitlines` handles `\v`, `\f`, `0x1c..0x1e`, `0x85`, `0x2028`, `0x2029`, `keepends` and text/bytes differences; [str_splitlines_boundaries.py](../../tests/run/str_splitlines_boundaries.py), [bytes_splitlines_boundaries.py](../../tests/run/bytes_splitlines_boundaries.py), [splitlines_keepends.py](../../tests/run/splitlines_keepends.py), [splitlines_long_input.py](../../tests/run/splitlines_long_input.py), [stdlib_splitlines.py](../../tests/run/stdlib_splitlines.py) |
-| Mixed int/float/big comparison and dictionary keys lost precision | Fixed | [rt_any.c](../../runtime/rt_any.c) `numeric_compare`, `pa_num_cmp_i64_f64`, `pa_num_cmp_words`, `pa_num_probe_key`; [rt_dict.c](../../runtime/rt_dict.c) key hash/equality; [op_a.py](../../src/lower/op_a.py) exact mixed comparison gated by `numeric_protocol`; [dynamic_numeric_precision.py](../../tests/run/dynamic_numeric_precision.py), [container_numeric_precision.py](../../tests/run/container_numeric_precision.py), [static_numeric_precision.py](../../tests/run/static_numeric_precision.py), [numeric_lookup_precision.py](../../tests/run/numeric_lookup_precision.py), [big_numeric_precision.py](../../tests/run/big_numeric_precision.py) |
-| Runtime caches and weakref ownership under isolated M:N concurrency | Fixed for audited paths | [rt_core_str.c](../../runtime/rt_core_str.c), [rt_core_weakref.c](../../runtime/rt_core_weakref.c), [rt_gc_internal.h](../../runtime/rt_gc_internal.h), [rt_any.c](../../runtime/rt_any.c), [rt_dyn.c](../../runtime/rt_dyn.c), [rt_vthread.c](../../runtime/rt_vthread.c); [runtime_parallel_caches.py](../../tests/run/runtime_parallel_caches.py) |
-| Dynamic list equality rejected deep acyclic values | Fixed | [rt_list_compare.c](../../runtime/rt_list_compare.c) `eq_lists` tracks active pairs instead of a depth cutoff; [container_eq_deep.py](../../tests/run/container_eq_deep.py), [container_eq_cycle.py](../../tests/run/container_eq_cycle.py) |
-| Explicit-separator `rsplit` grew a scratch array per hit | Fixed | [rt_str_methods.c](../../runtime/rt_str_methods.c) appends suffixes directly and reverses the result once; [str_rsplit.py](../../tests/run/str_rsplit.py) |
+| Mixed int/float/big comparison and dictionary keys lost precision | Fixed | `rt_any.c` `numeric_compare`, `pa_num_cmp_i64_f64`, `pa_num_cmp_words`, `pa_num_probe_key`; `rt_dict.c` key hash/equality; [op_a.py](../../src/lower/op_a.py) exact mixed comparison gated by `numeric_protocol`; [dynamic_numeric_precision.py](../../tests/run/dynamic_numeric_precision.py), [container_numeric_precision.py](../../tests/run/container_numeric_precision.py), [static_numeric_precision.py](../../tests/run/static_numeric_precision.py), [numeric_lookup_precision.py](../../tests/run/numeric_lookup_precision.py), [big_numeric_precision.py](../../tests/run/big_numeric_precision.py) |
+| Runtime caches and weakref ownership under isolated M:N concurrency | Fixed for audited paths | `rt_core_str.c`, `rt_core_weakref.c`, [rt_gc_internal.h](../../runtime/rt_gc_internal.h), `rt_any.c`, `rt_dyn.c`, [rt_vthread.c](../../runtime/rt_vthread.c); [runtime_parallel_caches.py](../../tests/run/runtime_parallel_caches.py) |
+| Dynamic list equality rejected deep acyclic values | Fixed | `rt_list_compare.c` `eq_lists` tracks active pairs instead of a depth cutoff; [container_eq_deep.py](../../tests/run/container_eq_deep.py), [container_eq_cycle.py](../../tests/run/container_eq_cycle.py) |
+| Explicit-separator `rsplit` grew a scratch array per hit | Fixed | `rt_str_methods.c` appends suffixes directly and reverses the result once; [str_rsplit.py](../../tests/run/str_rsplit.py) |
 | Runtime module split | Integrated | Section 3 documents module ownership and deliberate exceptions to the size guideline |
 
 Verification: `cc -std=gnu11 -O2 -ffp-contract=off -Wall -Wextra -Werror -I runtime -fsyntax-only`
@@ -38,10 +38,10 @@ new runtime tests. Platform-specific (Win64/ASan/TSan) runs remain separate.
 
 | Existing implementation | Acceptance to keep |
 |---|---|
-| [rt_any.c](../../runtime/rt_any.c) numeric comparison, [rt_dict.c](../../runtime/rt_dict.c) keys and [op_a.py](../../src/lower/op_a.py) mixed comparison | `i = 9007199254740993`, `d = 9007199254740992.0`: `i == d`, `i > d`, `d in [i]` are `False, True, False`. Keep reflection, NaN, dynamic tags, containers and hash consistency covered; distinguish seed compatibility via `numeric_protocol` |
-| [rt_sort.c](../../runtime/rt_sort.c) `PaSortContext`, path families and shared permutation workspace | Plain/key sort, stable reverse, nested sort and exception cleanup. `[Path("z"), Path("a")]` sorted by identity key gives `a, z`; allocation failure must not silently drop keys |
+| `rt_any.c` numeric comparison, `rt_dict.c` keys and [op_a.py](../../src/lower/op_a.py) mixed comparison | `i = 9007199254740993`, `d = 9007199254740992.0`: `i == d`, `i > d`, `d in [i]` are `False, True, False`. Keep reflection, NaN, dynamic tags, containers and hash consistency covered; distinguish seed compatibility via `numeric_protocol` |
+| `rt_sort.c` `PaSortContext`, path families and shared permutation workspace | Plain/key sort, stable reverse, nested sort and exception cleanup. `[Path("z"), Path("a")]` sorted by identity key gives `a, z`; allocation failure must not silently drop keys |
 | [CMakeLists.txt](../../CMakeLists.txt) `pa_runtime_object` depfiles and per-source fortify | In an isolated build directory, changing a private header rebuilds only actual consumers; cover normal, ASan, Debug, Win64 and seed variants. Declared depfiles are not an incremental-build measurement |
-| [rt_core.c](../../runtime/rt_core.c) RC page hints and [rt_core_str.c](../../runtime/rt_core_str.c) integer-string cache | [rc_page_hint.py](../../tests/run/rc_page_hint.py); audit M:N and reentrancy before treating any `static` as safe |
+| `rt_core.c` (retired; see [runtime_selfhost_core_finish.c](../../bootstrap/runtime_selfhost_core_finish.c)) RC page hints and `rt_core_str.c` integer-string cache | [rc_page_hint.py](../../tests/run/rc_page_hint.py); audit M:N and reentrancy before treating any `static` as safe |
 
 ### Isolated workers, deep lists and right splits
 
@@ -84,7 +84,7 @@ separator workload only; the whitespace algorithm is unchanged.
 
 The Path pilot moved the private `PyAdamasPath` layout, magic value, platform
 helpers, `path_destroy`, `pa_any_path_str` and `pa_path_*` to
-[rt_path.c](../../runtime/rt_path.c). A Path still owns its string; the RC
+`rt_path.c`. A Path still owns its string; the RC
 dispatch table, constructor pinning and exception cleanup are unchanged.
 No new external helper is required. The Linux variants, TSan and
 [netbench](../../tools/netbench/build_rt.sh) use the CMake parts list. The
@@ -103,7 +103,7 @@ The sorting unit owns Timsort, tuple plans, dynamic key classification,
 stable permutations and keyed min/max. The five existing entries are
 `pa_list_sort`, `pa_sorted_list`, `pa_list_sort_by_inplace`,
 `pa_list_sorted_by` and `pa_minmax_by_keys`. The pool, bitmap invalidation
-and list destruction stay in [rt_list.c](../../runtime/rt_list.c).
+and list destruction stay in `rt_list.c`.
 [rt_list_internal.h](../../runtime/rt_list_internal.h) shares the capacity
 rounding allowance and the bit-preserving float decoder, not mutable state.
 
@@ -144,20 +144,20 @@ private headers carry shared layouts and stateless helpers, not mutable caches.
 
 | Owner | Separate units | Boundary |
 |---|---|---|
-| [rt_str.c](../../runtime/rt_str.c) | [rt_str_repr.c](../../runtime/rt_str_repr.c), [rt_str_codec.c](../../runtime/rt_str_codec.c), [rt_str_numconv.c](../../runtime/rt_str_numconv.c), [rt_str_methods.c](../../runtime/rt_str_methods.c), [rt_str_bytes.c](../../runtime/rt_str_bytes.c) | Text arenas, basic operations and search; codepoint indexing stays with method dispatch. |
-| [rt_json.c](../../runtime/rt_json.c) | [rt_json_parser.c](../../runtime/rt_json_parser.c), [rt_json_writer.c](../../runtime/rt_json_writer.c) | Dynamic access and conversion. The parser owns token positions; formatting options and sorting state belong to the writer. |
-| [rt_dict.c](../../runtime/rt_dict.c) | [rt_dict_str.c](../../runtime/rt_dict_str.c), [rt_dict_set.c](../../runtime/rt_dict_set.c) | Order, growth, hash and equality. Specialized string probes share row encoding with generic storage. |
-| [rt_any.c](../../runtime/rt_any.c) | [rt_any_types.c](../../runtime/rt_any_types.c) | Numeric decoding, comparison and float caches. Type predicates and dynamic ownership share one tag contract. |
-| [rt_class.c](../../runtime/rt_class.c) | [rt_class_guard.c](../../runtime/rt_class_guard.c), [rt_class_container.c](../../runtime/rt_class_container.c) | Metadata, attributes and MRO, separate from annotation checks and dynamic collection access. |
-| [rt_dyn.c](../../runtime/rt_dyn.c) | [rt_dyn_bound.c](../../runtime/rt_dyn_bound.c) | Lookup caches and invocation. Bound-method trampolines adapt the calling convention. |
-| [rt_os.c](../../runtime/rt_os.c) | [rt_os_path.c](../../runtime/rt_os_path.c), [rt_os_system.c](../../runtime/rt_os_system.c) | Filesystem operations, descriptors and traversal. Path strings and process services are independent of Path objects. |
+| `rt_str.c` | `rt_str_repr.c` (retired), `rt_str_codec.c`, `rt_str_numconv.c`, `rt_str_methods.c`, `rt_str_bytes.c` | Text arenas, basic operations and search; codepoint indexing stays with method dispatch. |
+| `rt_json.c` (retired) | `rt_json_parser.c` (retired), `rt_json_writer.c` (retired) | Dynamic access and conversion. The parser owns token positions; formatting options and sorting state belong to the writer. |
+| `rt_dict.c` | `rt_dict_str.c`, `rt_dict_set.c` (retired) | Order, growth, hash and equality. Specialized string probes share row encoding with generic storage. |
+| `rt_any.c` | `rt_any_types.c` (retired) | Numeric decoding, comparison and float caches. Type predicates and dynamic ownership share one tag contract. |
+| `rt_class.c` | `rt_class_guard.c`, `rt_class_container.c` (retired) | Metadata, attributes and MRO, separate from annotation checks and dynamic collection access. |
+| `rt_dyn.c` | `rt_dyn_bound.c` | Lookup caches and invocation. Bound-method trampolines adapt the calling convention. |
+| `rt_os.c` (retired) | `rt_os_path.c`, `rt_os_system.c` (retired) | Filesystem operations, descriptors and traversal. Path strings and process services are independent of Path objects. |
 | [rt_subprocess.c](../../runtime/rt_subprocess.c) | [rt_subprocess_posix.c](../../runtime/rt_subprocess_posix.c), [rt_subprocess_win.c](../../runtime/rt_subprocess_win.c) | Result ownership and pipe accessors. Only one backend defines process creation, waiting and communication on each target. |
 | [rt_net.c](../../runtime/rt_net.c) | [rt_net_win.c](../../runtime/rt_net_win.c) | POSIX descriptors, prefetch and send buffers stay with their park/resume logic. Winsock owns its own initialization and tracking. |
 | [rt_vthread.c](../../runtime/rt_vthread.c) | [rt_vthread_switch.c](../../runtime/rt_vthread_switch.c) | Scheduling, blocked channels and intrusive wait queues share one owner. Register offsets are checked beside the switch assembly. |
-| [rt_re.c](../../runtime/rt_re.c) | [rt_re_match.c](../../runtime/rt_re_match.c) | Compilation and cache misses share program analysis and destruction. One cursor owns the lease across callbacks. Match objects own copied captures and names. |
-| [rt_async.c](../../runtime/rt_async.c) | [rt_async_await.c](../../runtime/rt_async_await.c), [rt_async_timer.c](../../runtime/rt_async_timer.c) | One process-wide root set and scheduler. Awaitable lifetime and gather move together; timer expiry and timeout cancellation share the timer implementation. |
-| [rt_core.c](../../runtime/rt_core.c) | [rt_core_weakref.c](../../runtime/rt_core_weakref.c), [rt_core_str.c](../../runtime/rt_core_str.c), [rt_core_print.c](../../runtime/rt_core_print.c), [rt_core_gc_stats.c](../../runtime/rt_core_gc_stats.c), [rt_core_unknown.c](../../runtime/rt_core_unknown.c) | Allocation, slabs and the inline RC index update share bitmap, generation and TLS state. Cross-M pending frees drain on allocation and shutdown. Weakref nodes still belong to the selected heap. |
-| [rt_exc.c](../../runtime/rt_exc.c) | None | Active handlers, exception roots, unwinding and shutdown cleanup use the same private state. Keep nonlocal jumps under the existing fortify exception. |
+| `rt_re.c` | `rt_re_match.c` | Compilation and cache misses share program analysis and destruction. One cursor owns the lease across callbacks. Match objects own copied captures and names. |
+| `rt_async.c` | `rt_async_await.c`, `rt_async_timer.c` | One process-wide root set and scheduler. Awaitable lifetime and gather move together; timer expiry and timeout cancellation share the timer implementation. |
+| `rt_core.c` (retired) | `rt_core_weakref.c`, `rt_core_str.c`, `rt_core_print.c` (retired), [rt_core_gc_stats.c](../../runtime/rt_core_gc_stats.c), `rt_core_unknown.c` (retired) | Allocation, slabs and the inline RC index update share bitmap, generation and TLS state. Cross-M pending frees drain on allocation and shutdown. Weakref nodes still belong to the selected heap. |
+| `rt_exc.c` (retired) | None | Active handlers, exception roots, unwinding and shutdown cleanup use the same private state. Keep nonlocal jumps under the existing fortify exception. |
 
 `format_double` now lives alongside `pa_str_from_f64` rather than in the event
 loop. String and byte dispatch share one line-break rule but retain separate
@@ -212,14 +212,14 @@ did not apply because baseline scaling was below 1.25x.
 
 | Current file | Lines | Responsibility |
 |---|---:|---|
-| [rt_datetime.c](../../runtime/rt_datetime.c) | 403 | Pilot complete: date, datetime and timedelta only |
-| [rt_path.c](../../runtime/rt_path.c) | 986 | Pilot complete: path operations and platform adapters |
-| [rt_list.c](../../runtime/rt_list.c) | 1,173 | Storage, buffer pools, mutation, RC and GC release |
-| [rt_list_text.c](../../runtime/rt_list_text.c) | 182 | String vectors, arena growth and byte builders |
-| [rt_list_iter.c](../../runtime/rt_list_iter.c) | 263 | Materialized zip/enumerate, strict checks and runtime self-tests |
-| [rt_list_reduce.c](../../runtime/rt_list_reduce.c) | 179 | CPU dispatch, bit operations, integer reductions and compensated float sum |
-| [rt_list_compare.c](../../runtime/rt_list_compare.c) | 216 | Dynamic and typed equality, membership, index and count |
-| [rt_sort.c](../../runtime/rt_sort.c) | 690 | Complete: sort plans, comparators, stable permutation and keyed min/max |
+| `rt_datetime.c` | 403 | Pilot complete: date, datetime and timedelta only |
+| `rt_path.c` | 986 | Pilot complete: path operations and platform adapters |
+| `rt_list.c` | 1,173 | Storage, buffer pools, mutation, RC and GC release |
+| `rt_list_text.c` (retired) | 182 | String vectors, arena growth and byte builders |
+| `rt_list_iter.c` | 263 | Materialized zip/enumerate, strict checks and runtime self-tests |
+| `rt_list_reduce.c` | 179 | CPU dispatch, bit operations, integer reductions and compensated float sum |
+| `rt_list_compare.c` | 216 | Dynamic and typed equality, membership, index and count |
+| `rt_sort.c` | 690 | Complete: sort plans, comparators, stable permutation and keyed min/max |
 
 ### Execution constraints
 

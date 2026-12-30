@@ -841,6 +841,7 @@ def analyze_module(mod: Node, srcpath: str, program_tags: int, links: list[str],
     m.facts.has_callback = m.semantic.c_imports.has_callback
     mod_scan_imports(m.imports, body)
     pymod_scan_imports(m.imports, body, srcpath)
+    re_pat_scan_module(m, body)
     prescan_classes(m, body)
     precompute_funcs(m, body)
     # Force re.Pattern.sub repl callback's first param to re.Match before

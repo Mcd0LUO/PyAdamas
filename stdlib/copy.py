@@ -37,7 +37,7 @@ def copy_set(s: set) -> set:
     return set(s)
 
 
-def _deepcopy_memo(x: Any, memo: dict) -> Any:
+def _deepcopy_memo(x: Any, memo: dict, tmemo: dict) -> Any:
     if isinstance(x, list):
         key = id(x)
         if key in memo:
@@ -46,7 +46,7 @@ def _deepcopy_memo(x: Any, memo: dict) -> Any:
         memo[key] = out
         i: int = 0
         while i < len(x):
-            out.append(_deepcopy_memo(x[i], memo))
+            out.append(_deepcopy_memo(x[i], memo, tmemo))
             i += 1
         return out
     if isinstance(x, dict):
@@ -56,8 +56,8 @@ def _deepcopy_memo(x: Any, memo: dict) -> Any:
         out_d: dict = {}
         memo[key] = out_d
         for k in x:
-            nk = _deepcopy_memo(k, memo)
-            out_d[nk] = _deepcopy_memo(x[k], memo)
+            nk = _deepcopy_memo(k, memo, tmemo)
+            out_d[nk] = _deepcopy_memo(x[k], memo, tmemo)
         return out_d
     if isinstance(x, set):
         key = id(x)
@@ -66,43 +66,53 @@ def _deepcopy_memo(x: Any, memo: dict) -> Any:
         out_s: set = set()
         memo[key] = out_s
         for v in x:
-            out_s.add(_deepcopy_memo(v, memo))
+            out_s.add(_deepcopy_memo(v, memo, tmemo))
         return out_s
     if isinstance(x, tuple):
+        key = id(x)
+        if key in tmemo:
+            return tmemo[key]
         items: list = []
         changed = False
         for item in x:
-            ni = _deepcopy_memo(item, memo)
+            ni = _deepcopy_memo(item, memo, tmemo)
             if ni is not item:
                 changed = True
             items.append(ni)
         if not changed:
             return x
-        return tuple(items)
+        tval: tuple[object, ...] = tuple(items)
+        tmemo[key] = tval
+        return tval
     return x
 
 
 def deepcopy_list(xs: list) -> list:
     """Deep copy of a list (recurses into list/dict/set/tuple, with a cycle memo)."""
     memo: dict = {}
-    return _deepcopy_memo(xs, memo)
+    tmemo: dict = {}
+    return _deepcopy_memo(xs, memo, tmemo)
 
 
 def deepcopy_dict(d: dict) -> dict:
     """Deep copy of a dict (both keys and values are copied recursively)."""
     memo: dict = {}
-    return _deepcopy_memo(d, memo)
+    tmemo: dict = {}
+    return _deepcopy_memo(d, memo, tmemo)
 
 
 def deepcopy_set(s: set) -> set:
     """Deep copy of a set (elements are copied recursively)."""
     memo: dict = {}
-    return _deepcopy_memo(s, memo)
+    tmemo: dict = {}
+    return _deepcopy_memo(s, memo, tmemo)
 
 
 def deepcopy_any(x: Any) -> Any:
     """Copy recursively by runtime type; scalars and unknown arguments come back as-is."""
-    return _deepcopy_memo(x, {})
+    memo: dict = {}
+    tmemo: dict = {}
+    return _deepcopy_memo(x, memo, tmemo)
 
 
 def copy(x: Any) -> Any:

@@ -46,9 +46,11 @@ Behavior boundaries:
 - No extraction filtering: CPython 3.12+ data_filter is not implemented, and
   there are no filter parameters beyond filter=/numeric_owner=/set_attrs
   (extract/extractall write the file, then chmod and utime it). Names are
-  sanitized first (strip leading '/', drop ''/'.'/'..' components, as in
-  zipfile), so a member such as `../x` lands under the extraction root instead of
-  raising OutsideDestinationError (CPython's default filter raises FilterError).
+  sanitized first (strip leading separators/drives, treat both '/' and '\\' as
+  separators and drop ''/'.'/'..' components), so a member such as `../x` lands
+  under the extraction root instead of raising OutsideDestinationError.
+  Extraction refuses existing symlink ancestors, a symlink at a regular member's
+  destination, and symlink targets that resolve above the extraction root.
   uid/gid are never applied (no chown).
 - Stream modes: r| and w| behave like plain r/w (whole-archive I/O) and do not
   emulate _Stream chunking. `ignore_zeros` only skips zero blocks and keeps
@@ -920,7 +922,9 @@ class TarFile:
         base: str = path
         if len(base) == 0:
             base = "."
-        target: str = _osp.join(base, _safe_name(ti.name))
+        rel: str = _safe_name(ti.name)
+        target: str = _osp.join(base, rel)
+        _validate_extract_member(base, rel, ti)
         self._extract_member(ti, target, set_attrs)
 
     def extractall(self, path: str = ".", members: object = None) -> None:
@@ -937,7 +941,9 @@ class TarFile:
             for m in ms:
                 chosen.append(self._resolve_member(m))
         for ti in chosen:
-            target: str = _osp.join(base, _safe_name(ti.name))
+            rel: str = _safe_name(ti.name)
+            target: str = _osp.join(base, rel)
+            _validate_extract_member(base, rel, ti)
             if ti.isdir():
                 # Directory attributes come last: extracting children resets mtime.
                 dirs.append(ti)
@@ -948,7 +954,7 @@ class TarFile:
         while i >= 0:
             d: TarInfo = dirs[i]
             dp: str = _osp.join(base, _safe_name(d.name))
-            if _osp.isdir(dp):
+            if not _path_is_link(dp) and _osp.isdir(dp):
                 self._chmod(d, dp)
                 self._utime(d, dp)
             i -= 1
@@ -1182,10 +1188,75 @@ def _readlink_path(path: str) -> str:
 
 
 def _safe_name(name: str) -> str:
-    """Sanitize a member name: strip leading '/' and drop ''/'.'/'..' components."""
+    """Sanitize a member name: strip leading separators/drives and drop special components."""
     parts: list[str] = []
-    for p in name.split("/"):
-        if p == "" or p == "." or p == "..":
-            continue
-        parts.append(p)
+    raw: list[str] = name.replace("\\", "/").split("/")
+    seen: bool = False
+    i: int = 0
+    while i < len(raw):
+        p: str = raw[i]
+        if len(p) > 0 and p != "." and p != "..":
+            if not (not seen and len(p) == 2 and p[1] == ":"):
+                parts.append(p)
+                seen = True
+        i += 1
     return "/".join(parts)
+
+
+def _path_is_link(path: str) -> bool:
+    try:
+        st: list[int] = _stat_path(path, False)
+        return (st[6] & 4) != 0
+    except OSError:
+        return False
+
+
+def _validate_extract_member(base: str, rel: str, ti: TarInfo) -> None:
+    # Refuse existing symlink ancestors and (for regular members) a symlink at the target.
+    parts: list[str] = rel.split("/")
+    if len(rel) == 0:
+        parts = []
+    cur: str = base
+    i: int = 0
+    while i + 1 < len(parts):
+        cur = _osp.join(cur, parts[i])
+        if _path_is_link(cur):
+            raise ExtractError("refusing to extract through symlink: " + parts[i])
+        i += 1
+    if len(parts) == 0:
+        if ti.issym() or ti.islnk():
+            raise ExtractError("refusing to create a link at the extraction root")
+        return
+    final: str = _osp.join(cur, parts[len(parts) - 1])
+    if not ti.issym() and not ti.islnk() and _path_is_link(final):
+        raise ExtractError("refusing to extract over symlink: " + parts[len(parts) - 1])
+    if ti.issym() and not _linkname_within(rel, ti.linkname):
+        raise ExtractError("symlink target escapes extraction root: " + ti.name)
+
+
+def _linkname_within(rel: str, linkname: str) -> bool:
+    # Relative symlink target must not resolve above the extraction root.
+    ln: str = linkname.replace("\\", "/")
+    if len(ln) == 0 or ln[0] == "/":
+        return False
+    if len(ln) >= 2 and ln[1] == ":":
+        return False
+    parts: list[str] = rel.split("/")
+    stack: list[str] = []
+    i: int = 0
+    while i + 1 < len(parts):
+        if len(parts[i]) > 0:
+            stack.append(parts[i])
+        i += 1
+    segs: list[str] = ln.split("/")
+    j: int = 0
+    while j < len(segs):
+        s: str = segs[j]
+        if s == "..":
+            if len(stack) == 0:
+                return False
+            stack.pop()
+        elif len(s) > 0 and s != ".":
+            stack.append(s)
+        j += 1
+    return True

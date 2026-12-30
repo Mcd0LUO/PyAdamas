@@ -134,6 +134,8 @@ def dict_scalar_join(m: IrMod, env: Env, args: list[Node], vt: str) -> bool:
 
 
 def dict_get_ty(m: IrMod, env: Env, n: Node, bty: str) -> str:
+    if call_has_keywords(n) == 1:
+        unsup("dict.get() takes no keyword arguments")
     ad: list[Node] = maybe_grp(n, "args:")
     if dict_scalar_join(m, env, ad, m.semantic.types.dict_value(bty)):
         return "unknown"
@@ -147,6 +149,8 @@ def dict_get_ty(m: IrMod, env: Env, n: Node, bty: str) -> str:
 def gen_dict_get(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, bty: str) -> int:
     # Evaluate receiver, key, default in order. A numeric lookup must not
     # narrow the probe as if assigning it into the key domain.
+    if call_has_keywords(n) == 1:
+        unsup("dict.get() takes no keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1 and len(args) != 2:
         unsup("dict.get argument count")
@@ -238,6 +242,8 @@ def gen_bytes_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                           attr: str) -> int:
     # Bytes method surface (op codes share str's StrOp values).
     # decode is handled earlier by the existing branch in call_a.
+    if call_has_keywords(n) == 1:
+        unsup("bytes." + attr + " takes no keyword arguments")
     args: list[Node] = maybe_grp(n, "args:")
     ret: str = bytes_method_ret_ty(attr)
     if attr == "hex":
@@ -834,6 +840,20 @@ def gen_call_bind(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, fi: int,
                     bty[pos_i] = ety
                     pos_i += 1
                     idx2 += 1
+                # Leftover elements not consumed by fixed positional parameters
+                # still feed the *args list.
+                if hv == 1 and m.policy.call_binding:
+                    rs: int = e_call_rt(m, f, "pa_list_slice", stt,
+                                        [s, e_const_int(m, f, idx2),
+                                         e_const_int(m, f, INT64_MIN_V),
+                                         e_const_int(m, f, 1)])
+                    rc_temp_push_borrowed(m, f, rs)
+                    if vlist < 0:
+                        z0b: int = e_const_int(m, f, 0)
+                        zkb: int = e_const_int(m, f, vk)
+                        vlist = e_call_rt(m, f, "pa_list_new", lty, [z0b, zkb])
+                        rc_temp_push(m, f, vlist)
+                    meth_star_extend(m, f, vlist, rs, stt, ety, vty, lty)
                 i += 1
                 continue
             if hv == 0:

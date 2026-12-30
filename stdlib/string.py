@@ -243,11 +243,7 @@ def capwords(s: str, sep: str = None) -> str:
     else:
         words = s.split(sep)
         joiner = sep
-    out: str = ""
-    first: bool = True
+    parts: list[str] = []
     for w in words:
-        if not first:
-            out = out + joiner
-        out = out + w.capitalize()
-        first = False
-    return out
+        parts.append(w.capitalize())
+    return joiner.join(parts)

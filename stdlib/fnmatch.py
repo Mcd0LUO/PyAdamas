@@ -12,6 +12,7 @@ fnmatch/fnmatchcase, which anchor both ends. The generated regex text differs
 from CPython's, but the match outcomes are identical.
 """
 
+import os
 import re
 
 # re.escape's ASCII escape set (CPython 3.7+ and this re.escape agree:
@@ -107,24 +108,31 @@ def _fullmatch(p, name: str) -> bool:
     return m.end() == len(name)
 
 
+def _normcase(s: str) -> str:
+    """os.path.normcase equivalent: lower-case and '\\' on Windows, identity elsewhere."""
+    if os.name == "nt":
+        return s.replace("/", "\\").lower()
+    return s
+
+
 def fnmatch(name: str, pat: str) -> bool:
     """Return True if the single filename matches the pattern."""
-    return _fullmatch(_compile(pat), name)
+    return _fullmatch(_compile(_normcase(pat)), _normcase(name))
 
 
 def fnmatchcase(name: str, pat: str) -> bool:
-    """Case-sensitive match (no case folding is applied, so equal to fnmatch())."""
-    return fnmatch(name, pat)
+    """Case-sensitive match with no platform path normalisation."""
+    return _fullmatch(_compile(pat), name)
 
 
 def filter(names: list[str], pat: str) -> list[str]:
     """Return the subset of names that match pat."""
     out: list = []
-    p = _compile(pat)
+    p = _compile(_normcase(pat))
     i: int = 0
     n: int = len(names)
     while i < n:
-        if _fullmatch(p, names[i]):
+        if _fullmatch(p, _normcase(names[i])):
             out.append(names[i])
         i += 1
     return out

@@ -37,6 +37,7 @@ Design constraints:
   a finally block).
 """
 
+import os
 from os.path import exists
 
 # Sentinel for an omitted fallback / read_file(source): default arguments in
@@ -59,6 +60,38 @@ def _is_unset(x: object) -> bool:
 DEFAULTSECT: str = "DEFAULT"
 MAX_INTERPOLATION_DEPTH: int = 10
 _NOVALUE: str = "\x00__configparser_no_value__"
+
+
+def _preferred_encoding() -> str:
+    """Approximate locale.getpreferredencoding(False) from POSIX locale variables."""
+    loc: str = os.getenv("LC_ALL", "")
+    if loc == "":
+        loc = os.getenv("LC_CTYPE", "")
+    if loc == "":
+        loc = os.getenv("LANG", "")
+    if loc == "":
+        return "utf-8"
+    at: int = loc.find("@")
+    if at >= 0:
+        loc = loc[0:at]
+    if loc == "C" or loc == "POSIX":
+        return "utf-8"
+    dot: int = loc.find(".")
+    if dot < 0 or dot + 1 >= len(loc):
+        return "utf-8"
+    enc: str = loc[dot + 1:len(loc)]
+    norm: str = enc.lower().replace("_", "").replace("-", "")
+    if norm == "utf8":
+        return "utf-8"
+    if norm == "latin1" or norm == "iso88591":
+        return "latin-1"
+    if norm == "gbk" or norm == "gb2312" or norm == "cp936":
+        return "gbk"
+    if norm == "gb18030":
+        return "gb18030"
+    if norm == "ascii" or norm == "usascii" or norm == "ansix341968":
+        return "ascii"
+    return enc
 
 
 def _is_novalue(v: str) -> bool:
@@ -429,11 +462,15 @@ class RawConfigParser:
             files.append(one)
         else:
             files = filenames
-        enc: str = "utf-8"
-        if not (encoding is None):
+        enc: str = ""
+        if encoding is None:
+            enc = _preferred_encoding()
+        else:
             wanted: str = encoding
             if len(wanted) > 0:
                 enc = wanted
+            else:
+                enc = _preferred_encoding()
         out: list[str] = []
         for fn in files:
             if not exists(fn):

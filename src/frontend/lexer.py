@@ -464,6 +464,11 @@ class Lexer:
                 plen += 1
             if plen > 0 and self.is_quote_ch(self.peek_at(plen)):
                 prefix: str = self.src[self.pos:self.pos + plen]
+                lp: str = prefix.lower()
+                if not (lp == "r" or lp == "u" or lp == "b" or lp == "f" or lp == "t" or
+                        lp == "br" or lp == "rb" or lp == "fr" or lp == "rf" or
+                        lp == "tr" or lp == "rt"):
+                    raise ValueError("invalid string prefix: " + prefix)
                 k: int = 0
                 while k < plen:
                     self.advance()

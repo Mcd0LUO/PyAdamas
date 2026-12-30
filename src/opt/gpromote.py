@@ -227,6 +227,21 @@ def gp_build_succ(f: IRFunc, reach: list[int]) -> list[list[int]]:
     return succ
 
 
+def gp_loop_escaping_terminator(f: IRFunc, in_body: list[int], ncur: int) -> bool:
+    # Return/generator terminators inside the loop leave without reaching exitb,
+    # so they would skip the sole writeback sequence.
+    bi: int = 0
+    while bi < ncur:
+        if in_body[bi] == 1:
+            insts: list[IRInst] = f.blocks[bi].insts
+            if len(insts) > 0:
+                op: str = insts[len(insts) - 1].op
+                if ir_op_in(IR_TERMINATORS, op) == 1 and op != "jump" and op != "branch":
+                    return True
+        bi += 1
+    return False
+
+
 def gp_retarget_block(b: IRBlock, h: int, pre: int) -> int:
     n: int = 0
     ii: int = 0
@@ -376,6 +391,10 @@ def gp_promote_function(f: IRFunc, m: IRModule) -> list[int]:
                     k += 1
             bi += 1
         if exits != 1:
+            h += 1
+            continue
+        # Early returns and generator exits do not target exitb and would skip the writeback.
+        if gp_loop_escaping_terminator(f, in_body, ncur):
             h += 1
             continue
         # Exit writeback runs at entry of exitb; reject any external entry into exitb.

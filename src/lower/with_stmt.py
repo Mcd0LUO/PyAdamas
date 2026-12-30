@@ -585,6 +585,9 @@ def gen_with(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     ni: int = len(n.kids)
     if ni == 0:
         unsup("with without items")
+    for wlab in n.labels:
+        if wlab == "__pa_invalid_with_target__":
+            unsup("with as target must be a name")
     if len(n.labels) != 0 and len(n.labels) != ni:
         unsup("with: mixed/tuple as targets")
     if n.head == "With async":

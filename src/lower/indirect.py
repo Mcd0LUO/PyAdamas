@@ -238,15 +238,40 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                 continue
             if pos_i >= nfix:
                 unsup("call argument count mismatch: " + cnm)
+            fill_end: int = nfix
+            if dfi > 0 and m.policy.call_binding:
+                # Positional slots stop before keyword-only parameters.
+                fill_end = npos
             if ty_is_tuple_ty(stt) == 1 and stt.find("...") < 0:
                 ets: list[str] = m.semantic.types.tuple_elements(stt)
                 tv: int = gen_expr(m, f, env, inner)
                 j: int = 0
-                while j < len(ets) and pos_i < nfix:
+                while j < len(ets) and pos_i < fill_end:
                     ev: int = e_index_get(m, f, tv, e_const_int(m, f, j), ets[j])
                     avf.append(bind_value_arg(m, f, env, a, ev, ets[j], wf[pos_i]))
                     pos_i += 1
                     j += 1
+                if j < len(ets) and dfi > 0 and hv == 1 and m.policy.call_binding:
+                    # Tuple tail beyond fixed parameters feeds *args.
+                    while j < len(ets):
+                        ev2: int = e_index_get(m, f, tv, e_const_int(m, f, j), ets[j])
+                        evc: int = coerce(m, f, ev2, ets[j], vty)
+                        atye: str = ets[j]
+                        if ets[j] == IR_FLOAT and vty == "unknown":
+                            atye = "unknown"
+                        elif ets[j] == IR_INT and vty == IR_FLOAT:
+                            atye = IR_FLOAT
+                        retain_elem_kind(m, f, evc, vk, atye)
+                        if vlist < 0:
+                            z0t: int = e_const_int(m, f, 0)
+                            zkt: int = e_const_int(m, f, vk)
+                            vlist = e_call_rt(m, f, "pa_list_new", lty, [z0t, zkt])
+                            rc_temp_push(m, f, vlist)
+                        hargt: int = e_const_int(m, f, heap_arg_of(m.imports, vty))
+                        e_call_rt_void(m, f, "pa_list_append", [vlist, evc, hargt])
+                        j += 1
+                elif j < len(ets) and dfi > 0 and m.policy.call_binding:
+                    unsup("too many positional arguments: " + cnm)
                 i += 1
                 continue
             s: int = gen_expr(m, f, env, inner)
@@ -262,11 +287,24 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
             if ety == "":
                 ety = "unknown"
             idx2: int = 0
-            while pos_i < nfix:
+            while pos_i < fill_end:
                 raw2: int = e_index_get(m, f, s, e_const_int(m, f, idx2), ety)
                 avf.append(bind_value_arg(m, f, env, a, raw2, ety, wf[pos_i]))
                 pos_i += 1
                 idx2 += 1
+            if dfi > 0 and hv == 1 and m.policy.call_binding:
+                # Leftover sequence elements feed the *args list.
+                rs: int = e_call_rt(m, f, "pa_list_slice", stt,
+                                    [s, e_const_int(m, f, idx2),
+                                     e_const_int(m, f, INT64_MIN_V),
+                                     e_const_int(m, f, 1)])
+                rc_temp_push_borrowed(m, f, rs)
+                if vlist < 0:
+                    z0s: int = e_const_int(m, f, 0)
+                    zks: int = e_const_int(m, f, vk)
+                    vlist = e_call_rt(m, f, "pa_list_new", lty, [z0s, zks])
+                    rc_temp_push(m, f, vlist)
+                meth_star_extend(m, f, vlist, rs, stt, ety, vty, lty)
             i += 1
             continue
         if dfi > 0 and hv == 1 and pos_i >= npos:

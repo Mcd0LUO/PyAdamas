@@ -774,9 +774,7 @@ def builtin_misc_ty(m: IrMod, env: Env, n: Node, cnm: str) -> str:
             iz += 1
         return zty + "]]"
     if cnm == "enumerate":
-        ea: list[Node] = maybe_grp(n, "args:")
-        if len(ea) < 1 or len(ea) > 2:
-            unsup("enumerate argument count")
+        ea: list[Node] = enumerate_effective_args(n)
         # Element hole type of an empty list literal arg = unknown (empty literals get no
         # pending type; same as zip_arg_elem_ty).
         ee: str = "unknown"

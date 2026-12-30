@@ -273,8 +273,8 @@ class Checker:
     def strip_self_sig(self, sig: FuncSig) -> FuncSig:
         return _Checker_strip_self_sig(self, sig)
 
-    def class_ctor_ty(self, cname: str, arg_tys: list[Ty], kw_names: list[str], kw_tys: list[Ty], line: int) -> Ty:
-        return _Checker_class_ctor_ty(self, cname, arg_tys, kw_names, kw_tys, line)
+    def class_ctor_ty(self, cname: str, arg_tys: list[Ty], kw_names: list[str], kw_tys: list[Ty], line: int, kw_star: int = 0) -> Ty:
+        return _Checker_class_ctor_ty(self, cname, arg_tys, kw_names, kw_tys, line, kw_star)
 
     def struct_ctor_ty(self, sname: str, arg_tys: list[Ty], line: int) -> Ty:
         return _Checker_struct_ctor_ty(self, sname, arg_tys, line)
@@ -324,8 +324,8 @@ class Checker:
     def call_ty(self, n: Node) -> Ty:
         return _Checker_call_ty(self, n)
 
-    def check_call_sig(self, sig: FuncSig, fname: str, arg_tys: list[Ty], arg_nodes: list[Node], kw_names: list[str], kw_tys: list[Ty], line: int) -> None:
-        _Checker_check_call_sig(self, sig, fname, arg_tys, arg_nodes, kw_names, kw_tys, line)
+    def check_call_sig(self, sig: FuncSig, fname: str, arg_tys: list[Ty], arg_nodes: list[Node], kw_names: list[str], kw_tys: list[Ty], line: int, kw_star: int = 0) -> None:
+        _Checker_check_call_sig(self, sig, fname, arg_tys, arg_nodes, kw_names, kw_tys, line, kw_star)
 
     def method_ty(self, bty: Ty, name: str, arg_tys: list[Ty], nkw: int, line: int) -> Ty:
         return _Checker_method_ty(self, bty, name, arg_tys, nkw, line)

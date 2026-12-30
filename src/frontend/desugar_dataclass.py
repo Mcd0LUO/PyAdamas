@@ -149,6 +149,18 @@ def dc_kw_value(v: Node, key: str) -> Node:
             return g.kids[0]
     return Node()
 
+def dc_field_call_ok(v: Node) -> int:
+    # Only keyword-only default/default_factory field() forms are modeled;
+    # compare/repr/hash/init/kw_only/metadata and positional args fail closed.
+    for g in v.groups:
+        if g.label == 'args:' and len(g.kids) > 0:
+            return 0
+        if g.label.startswith('keyword '):
+            kn: str = g.label[8:len(g.label) - 1]
+            if kn != 'default' and kn != 'default_factory':
+                return 0
+    return 1
+
 def dc_is_dataclass_decorator(dec: Node) -> int:
     head: Node = dec
     if dec.kind == 'CALL':
@@ -235,6 +247,8 @@ def expand_dc_class(st: Node, cur_fn: str) -> None:
         v: Node = rec.val
         if dc_callee_name(v) != 'field':
             continue
+        if dc_field_call_ok(v) == 0:
+            raise ValueError("dataclass field " + rec.name + " field() options are not supported")
         dv: Node = dc_kw_value(v, 'default')
         fv: Node = dc_kw_value(v, 'default_factory')
         if not is_empty(fv):
@@ -645,7 +659,7 @@ def dc0_expand_class(st: Node, field_ok: int) -> None:
         if rec.has_val == 1:
             v: Node = rec.val
             if dc_callee_name(v) == 'field':
-                if field_ok == 0:
+                if field_ok == 0 or dc_field_call_ok(v) == 0:
                     return
                 dv: Node = dc_kw_value(v, 'default')
                 fv: Node = dc_kw_value(v, 'default_factory')

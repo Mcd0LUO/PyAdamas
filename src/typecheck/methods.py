@@ -351,7 +351,7 @@ def _Checker_strip_self_sig(self: Checker, sig: FuncSig) -> FuncSig:
     return out
 
 
-def _Checker_class_ctor_ty(self: Checker, cname: str, arg_tys: list[Ty], kw_names: list[str], kw_tys: list[Ty], line: int) -> Ty:
+def _Checker_class_ctor_ty(self: Checker, cname: str, arg_tys: list[Ty], kw_names: list[str], kw_tys: list[Ty], line: int, kw_star: int = 0) -> Ty:
     ci: ClassInfo = self.find_class(cname)
     npos: int = len(arg_tys)
     if ci.name == '':
@@ -369,7 +369,7 @@ def _Checker_class_ctor_ty(self: Checker, cname: str, arg_tys: list[Ty], kw_name
     if ci.unknown_base == 1 or ci.uncertain == 1:
         return t_inst(cname)
     if ci.has_init == 1:
-        self.check_call_sig(self.strip_self_sig(ci.init_sig), cname, arg_tys, [], kw_names, kw_tys, line)
+        self.check_call_sig(self.strip_self_sig(ci.init_sig), cname, arg_tys, [], kw_names, kw_tys, line, kw_star)
         return t_inst(cname)
     if npos > 0 or len(kw_names) > 0:
         self.fail(line, "'" + cname + "' takes no arguments (no __init__)")
@@ -570,6 +570,13 @@ def _Checker_unary_ty(self: Checker, op: str, t: Ty, line: int) -> Ty:
                 else:
                     lit2.lit = t.lit
                 return lit2
+            if op == '-' and t.is_lit == 1 and t.lit_s == '9223372036854775808':
+                # -2^63 is the valid i64 minimum; fold the unary minus.
+                lit3: Ty = Ty('int')
+                lit3.is_lit = 1
+                lit3.lit_ok = 1
+                lit3.lit = 0 - 9223372036854775807 - 1
+                return lit3
             return t
         if t.k == 'float':
             return t
@@ -864,6 +871,7 @@ def _Checker_call_ty(self: Checker, n: Node) -> Ty:
     arg_nodes: list[Node] = []
     kw_names: list[str] = []
     kw_nodes: list[Node] = []
+    kw_star: int = 0
     for g in n.groups:
         if g.label == 'func:' and len(g.kids) > 0:
             fnode = g.kids[0]
@@ -871,9 +879,14 @@ def _Checker_call_ty(self: Checker, n: Node) -> Ty:
             for kid in g.kids:
                 arg_nodes.append(kid)
         elif g.label.startswith('keyword '):
-            kw_names.append(g.label[8:len(g.label) - 1])
-            if len(g.kids) > 0:
-                kw_nodes.append(g.kids[0])
+            knm0: str = g.label[8:len(g.label) - 1]
+            if knm0 == '**':
+                # **dict may supply any required or optional keyword.
+                kw_star = 1
+            else:
+                kw_names.append(knm0)
+                if len(g.kids) > 0:
+                    kw_nodes.append(g.kids[0])
     arg_tys: list[Ty] = []
     star_unknown: int = 0
     for an in arg_nodes:
@@ -906,7 +919,7 @@ def _Checker_call_ty(self: Checker, n: Node) -> Ty:
         sig: FuncSig = self.find_func(fname)
         if sig.name != '':
             if star_unknown == 0:
-                self.check_call_sig(sig, fname, arg_tys, arg_nodes, kw_names, kw_tys, self.cur_line)
+                self.check_call_sig(sig, fname, arg_tys, arg_nodes, kw_names, kw_tys, self.cur_line, kw_star)
             return sig.ret
         if fname == 'setattr' or fname == 'delattr':
             if len(arg_nodes) > 0:
@@ -920,7 +933,7 @@ def _Checker_call_ty(self: Checker, n: Node) -> Ty:
         if str_list_has(self.builtins, fname):
             return self.builtin_ty(fname, arg_tys, arg_nodes, kw_names, kw_tys, self.cur_line)
         if self.find_class(fname).name != '' or self.find_struct(fname).name != '':
-            return self.class_ctor_ty(fname, arg_tys, kw_names, kw_tys, self.cur_line)
+            return self.class_ctor_ty(fname, arg_tys, kw_names, kw_tys, self.cur_line, kw_star)
         v: Var = self.find_var(fname)
         if v.name != '':
             if v.deleted == 1:
@@ -932,7 +945,7 @@ def _Checker_call_ty(self: Checker, n: Node) -> Ty:
             if v.ty.k == 'list' or v.ty.k == 'dict' or v.ty.k == 'tuple' or v.ty.k == 'set':
                 self.fail(self.cur_line, q(ty_name(v.ty)) + " object is not callable")
             if v.ty.k == 'classobj':
-                return self.class_ctor_ty(v.ty.clsname, arg_tys, kw_names, kw_tys, self.cur_line)
+                return self.class_ctor_ty(v.ty.clsname, arg_tys, kw_names, kw_tys, self.cur_line, kw_star)
             if v.ty.k == 'cfunc':
                 if len(kw_names) > 0:
                     self.fail(self.cur_line, "C function does not take keyword arguments")
@@ -956,7 +969,7 @@ def _Checker_call_ty(self: Checker, n: Node) -> Ty:
     return t_unknown()
 
 
-def _Checker_check_call_sig(self: Checker, sig: FuncSig, fname: str, arg_tys: list[Ty], arg_nodes: list[Node], kw_names: list[str], kw_tys: list[Ty], line: int) -> None:
+def _Checker_check_call_sig(self: Checker, sig: FuncSig, fname: str, arg_tys: list[Ty], arg_nodes: list[Node], kw_names: list[str], kw_tys: list[Ty], line: int, kw_star: int = 0) -> None:
     npos: int = len(arg_tys)
     np: int = len(sig.pos_names)
     ndef: int = 0
@@ -1028,13 +1041,14 @@ def _Checker_check_call_sig(self: Checker, sig: FuncSig, fname: str, arg_tys: li
                 else:
                     self.fail(line, q(fname) + " got an unexpected keyword argument " + q(kn))
         j += 1
-    mi: int = npos
-    while mi < minpos:
-        if not str_list_has(kw_names, sig.pos_names[mi]):
-            self.fail(line, "function " + q(fname) + " missing required argument: " + q(sig.pos_names[mi]))
-        mi += 1
-    ki2: int = 0
-    while ki2 < len(sig.kw_names):
-        if sig.kw_defs[ki2] == 0 and not str_list_has(provided, sig.kw_names[ki2]) and not str_list_has(kw_names, sig.kw_names[ki2]):
-            self.fail(line, "function " + q(fname) + " missing required argument: " + q(sig.kw_names[ki2]))
-        ki2 += 1
+    if kw_star == 0:
+        mi: int = npos
+        while mi < minpos:
+            if not str_list_has(kw_names, sig.pos_names[mi]):
+                self.fail(line, "function " + q(fname) + " missing required argument: " + q(sig.pos_names[mi]))
+            mi += 1
+        ki2: int = 0
+        while ki2 < len(sig.kw_names):
+            if sig.kw_defs[ki2] == 0 and not str_list_has(provided, sig.kw_names[ki2]) and not str_list_has(kw_names, sig.kw_names[ki2]):
+                self.fail(line, "function " + q(fname) + " missing required argument: " + q(sig.kw_names[ki2]))
+            ki2 += 1

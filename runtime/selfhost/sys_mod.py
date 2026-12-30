@@ -53,7 +53,7 @@ def _argv_build() -> None:
     while i < argc:
         s = _rd64(argv + i * 8)
         if s != 0:
-            sobj: int = rt.str_new_bytes(s, rt.strlen(s))
+            sobj: int = rt.str_new(s, rt.strlen(s))
         else:
             sobj = rt.str_new_c("", 0)
         rt.pa_list_append(out, sobj, 2)

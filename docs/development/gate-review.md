@@ -32,7 +32,7 @@ suggestion; it does not execute.
 | Edited file | Previous suggested program | Failure to verify first |
 |---|---|---|
 | [call2.py](../../src/lower/call2.py) | `short_circuit_mixed_operands` | Whether starred arguments are saved before evaluation, keyword merge stop points, catchable binding errors |
-| [rt_list.c](../../runtime/rt_list.c) | `scalar_ops_strings`, `opt_semantics_uninit_local`, `finally_return_break_continue` | Storage needs RC and dynamic-container checks. For [rt_sort.c](../../runtime/rt_sort.c), check merge scratch, reentrancy, Path keys and stability separately |
+| `rt_list.c` | `scalar_ops_strings`, `opt_semantics_uninit_local`, `finally_return_break_continue` | Storage needs RC and dynamic-container checks. For `rt_sort.c`, check merge scratch, reentrancy, Path keys and stability separately |
 | [machine_abi.py](../../src/backend/machine_abi.py) | `opt_semantics_uninit_local`, `dynamic_typed_boundaries` | Mixed argument registers, first stack argument, Win64 shadow space; prefer pure model assertions without waiting for link |
 
 Targeted examples already exist and are worth running by change family

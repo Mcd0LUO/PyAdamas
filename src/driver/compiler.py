@@ -945,6 +945,10 @@ def legacy_gen_main(self: Native, stmts: list[Node]) -> None:
     # Register argc/argv so sys.argv can materialize lazily on first access.
     self.text.append("\tmovslq %edi, %rdi")
     self.text.append("\tcall pa_sys_set_args")
+    # Initialize runtime state used by the self-hosted runtime entry points.
+    self.text.append("\tcall pa_rc_stats_init")
+    self.text.append("\tcall pa_disable_unknown_index")
+    self.text.append("\tcall pa_static_strs_init")
     for ln in ctx.body:
         self.text.append(ln)
     self.text.append("\t.size main, .-main")

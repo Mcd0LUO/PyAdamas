@@ -72,7 +72,8 @@ class WeakSet:
 
     def __contains__(self, obj):
         for r in self._refs:
-            if r() is obj:
+            v = r()
+            if v is not None and v == obj:
                 return True
         return False
 
@@ -80,7 +81,7 @@ class WeakSet:
         keep = []
         for r in self._refs:
             v = r()
-            if v is not None and v is not obj:
+            if v is not None and v != obj:
                 keep.append(r)
         self._refs = keep
 

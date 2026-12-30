@@ -755,6 +755,8 @@ def natcls_meth_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, recv_ty: st
             return natcls_pat_sub(m, f, env, n, fn0, attr)
         if attr == "split":
             return natcls_pat_split(m, f, env, n, fn0)
+        if attr == "findall" and m.policy.call_binding:
+            return natcls_pat_findall(m, f, env, n, fn0)
     if cls == "Match":
         if attr == "group":
             return natcls_match_group(m, f, env, n, fn0)
@@ -840,6 +842,46 @@ def natcls_meth_ret_ty(m: IrMod, env: Env, n: Node, recv_ty: str, attr: str) -> 
     return natcls_row_parts(row)[5]
 
 
+def re_pat_findall_ret_ty(m: IrMod, recv: Node) -> str:
+    ng: int = re_pat_groups_of_receiver(m, recv)
+    if ng >= 2:
+        return re_tuple_list_ty(ng)
+    if ng == 0 or ng == 1:
+        return "list[str]"
+    return "list[unknown]"
+
+
+def natcls_pat_findall(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
+    if natcls_kw_count(n) != 0:
+        unsup("re.Pattern.findall() keyword arguments not modeled")
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 1:
+        unsup("re.Pattern.findall() needs 1 argument")
+    recv_node: Node = fn0.kids[0]
+    recv: int = gen_expr(m, f, env, recv_node)
+    aty: str = expr_type(m, env, args[0])
+    av: int = gen_expr(m, f, env, args[0])
+    av = coerce(m, f, av, aty, IR_STR)
+    ng: int = re_pat_groups_of_receiver(m, recv_node)
+    if ng >= 2:
+        # Reuse the string-pattern groups path with the compiled pattern's text/flags.
+        pstr: int = e_call_rt(m, f, "pa_re_pattern_str", IR_STR, [recv])
+        rc_temp_push_borrowed(m, f, pstr)
+        flags: int = e_call_rt(m, f, "pa_re_pattern_flags", IR_INT, [recv])
+        retg: str = re_tuple_list_ty(ng)
+        vg: int = e_call_rt(m, f, "pa_re_findall_groups_str", retg, [pstr, av, flags])
+        if is_heap(m.imports, retg) == 1:
+            rc_temp_push_borrowed(m, f, vg)
+        return vg
+    rt0: str = "list[str]"
+    if ng != 0 and ng != 1:
+        rt0 = "list[unknown]"
+    v0: int = e_call_rt(m, f, "pa_re_findall", rt0, [recv, av])
+    if is_heap(m.imports, rt0) == 1:
+        rc_temp_push_borrowed(m, f, v0)
+    return v0
+
+
 def natcls_meth_ret_ty_call(m: IrMod, env: Env, n: Node, recv_ty: str, attr: str) -> str:
     # Arity-sensitive return type: re.Match.group(1, 2, ...) returns tuple[str, ...].
     base: str = natcls_strip_opt(recv_ty)
@@ -847,6 +889,10 @@ def natcls_meth_ret_ty_call(m: IrMod, env: Env, n: Node, recv_ty: str, attr: str
         ga: list[Node] = maybe_grp(n, "args:")
         if len(ga) > 1:
             return "tuple[" + IR_STR + ", ...]"
+    if base == "re.Pattern" and attr == "findall" and m.policy.call_binding:
+        fk: list[Node] = maybe_grp(n, "func:")
+        if len(fk) == 1 and is_attribute_expr(fk[0]) and len(fk[0].kids) == 1:
+            return re_pat_findall_ret_ty(m, fk[0].kids[0])
     return natcls_meth_ret_ty(m, env, n, recv_ty, attr)
 
 

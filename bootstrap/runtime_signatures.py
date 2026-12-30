@@ -99,6 +99,17 @@ def extract_signatures(root: Path) -> dict[str, tuple[str, str]]:
         if bridges:
             bridge_defs = _cc(runtime, "-E", "-P", "-I.", *bridges)
             _collect(bridge_defs, allow_override=True)
+    # Functions retired into self-hosted runtime modules keep their public header
+    # prototypes; use those declarations when no C definition remains.
+    for result, name, args, end in _FUNCTION.findall(header):
+        if end != ";" or name in rows or not args.strip():
+            continue
+        params = [] if args.strip() == "void" else args.split(",")
+        types = [re.sub(r"\w+$", "", p.strip()).strip() for p in params]
+        try:
+            rows[name] = _category(result.strip()), "".join(map(_category, types))
+        except ValueError:
+            continue
     _cc(runtime, "-fsyntax-only", "-x", "c", "-", source="\n".join(probe))
     return rows
 

@@ -423,16 +423,19 @@ def mode(data: list[int]) -> int:
     n = len(data)
     if n == 0:
         raise StatisticsError("no mode for empty data")
+    counts: dict[int, int] = {}
+    for v in data:
+        c = 1
+        if v in counts:
+            c = counts[v] + 1
+        counts[v] = c
     best = data[0]
     best_count = 0
-    for v in data:
-        c = 0
-        for w in data:
-            if w == v:
-                c += 1
-        if c > best_count:
+    for v in counts:
+        c2 = counts[v]
+        if c2 > best_count:
             best = v
-            best_count = c
+            best_count = c2
     return best
 
 
@@ -445,30 +448,20 @@ def multimode(data: list[int]) -> list[int]:
     out: list[int] = []
     if n == 0:
         return out
-    values: list[int] = []
-    counts: list[int] = []
+    counts: dict[int, int] = {}
     for v in data:
-        k = 0
-        found = -1
-        while k < len(values):
-            if values[k] == v:
-                found = k
-                break
-            k += 1
-        if found < 0:
-            values.append(v)
-            counts.append(1)
-        else:
-            counts[found] = counts[found] + 1
+        c = 1
+        if v in counts:
+            c = counts[v] + 1
+        counts[v] = c
     best = 0
-    for c in counts:
-        if c > best:
-            best = c
-    k = 0
-    while k < len(values):
-        if counts[k] == best:
-            out.append(values[k])
-        k += 1
+    for v in counts:
+        c2 = counts[v]
+        if c2 > best:
+            best = c2
+    for v in counts:
+        if counts[v] == best:
+            out.append(v)
     return out
 
 

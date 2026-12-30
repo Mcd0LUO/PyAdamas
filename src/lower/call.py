@@ -238,6 +238,8 @@ def gen_file_close(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -
 
 
 def gen_file_misc(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) -> int:
+    if call_has_keywords(n) == 1:
+        unsup("file method keyword argument")
     args: list[Node] = maybe_grp(n, "args:")
     recv: int = gen_expr(m, f, env, fn0.kids[0])
     if attr in ("tell", "fileno"):

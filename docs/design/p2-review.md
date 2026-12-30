@@ -45,7 +45,7 @@
 | `calendar.timegm((2024,0,1,0,0,0))` | `1701388800` | `ValueError` |
 | `bisect_left([1,3],9,0,4)` 或 `bisect_right` | `2` | `IndexError` |
 
-[statistics](../../stdlib/statistics.py) 的 `_ss` 先做 `d*d`，再求和、除、开方。输入全是有限数，平方时却可能已下溢或上溢；最后才检查非有限数无法恢复信息。`mean` 也可能在除以样本数之前就让和溢出。[runtime fsum](../../runtime/rt_math.c) 对有限加数产生无穷的中间和也有显式异常分支。这几项与源码已经说明的末位舍入偏差不同。建议把标准差与方差的中间表示分开，针对极值使用带尺度的中心化平方和，回归覆盖全零、极小、极大、同号大数和异号抵消。
+[statistics](../../stdlib/statistics.py) 的 `_ss` 先做 `d*d`，再求和、除、开方。输入全是有限数，平方时却可能已下溢或上溢；最后才检查非有限数无法恢复信息。`mean` 也可能在除以样本数之前就让和溢出。`rt_math.c` 对有限加数产生无穷的中间和也有显式异常分支。这几项与源码已经说明的末位舍入偏差不同。建议把标准差与方差的中间表示分开，针对极值使用带尺度的中心化平方和，回归覆盖全零、极小、极大、同号大数和异号抵消。
 
 [calendar](../../stdlib/calendar.py) 的 `timegm` 未像 `weekday` 那样先校验月份，直接进入带取模的日期算法。应先核实年、月语义，不要连允许进位的日也一并禁止：`(2024,1,32,0,0,0)` 两边都得到 `1706745600`。年份 0 和 10000 在宿主也被拒绝，但项目文件只承诺 1–9999 年，另计为范围边界。[bisect](../../stdlib/bisect.py) 则在搜索前把超界 `hi` 截到列表长度。若保留此策略，应写明与宿主的区别；并非所有 `hi` 过大的输入在 CPython 上都一定索引越界。
 
@@ -91,12 +91,12 @@ print(math.log(8.0))
 print(math.log(8.0, 0.0))
 ```
 
-分别编译两条调用。[声明](../../stdlib/sigs/math.pysig) 与 [Lower 表](../../src/lower/native.py) 都把省略底数编码成 `0.0`。两种写法得到相同的 `const.float 8`、`const.float 0`、`call.rt pa_math_log_base`，O0/O2 均调用同一符号。[C 实现](../../runtime/rt_math.c) 在 `base == 0.0` 时返回 `log(x)`。CPython 单参值为 `2.0794415416798357`，显式零底数则抛 `ValueError`；底数 2 的对照为 `3.0`。[旧用例](../../tests/run/math_log_base.py) 已提到零哨兵，但未验证显式零。
+分别编译两条调用。[声明](../../stdlib/sigs/math.pysig) 与 [Lower 表](../../src/lower/native.py) 都把省略底数编码成 `0.0`。两种写法得到相同的 `const.float 8`、`const.float 0`、`call.rt pa_math_log_base`，O0/O2 均调用同一符号。`rt_math.c` 在 `base == 0.0` 时返回 `log(x)`。CPython 单参值为 `2.0794415416798357`，显式零底数则抛 `ValueError`；底数 2 的对照为 `3.0`。[旧用例](../../tests/run/math_log_base.py) 已提到零哨兵，但未验证显式零。
 
 另有两处相同的建模问题：
 
-- [时间声明](../../stdlib/sigs/time.pysig) 对 `gmtime` / `localtime` 缺参补 `-1e300`，[C 分支](../../runtime/rt_time.c) 对所有 `secs <= -1e299` 都读取当前时间。显式 `-1e299`、`-1e300` 在宿主均抛 `OverflowError`，项目两档均发射。用 `t = time.gmtime(...)` 隔离调用，直接打印 `struct_time` 会先触发独立的不支持诊断。
-- [随机数声明](../../stdlib/sigs/random.pysig) 的 `seed` 缺参填 `INT64_MIN`。直接传 `-9223372036854775808` 两档均报 `u64 -> int`，等值表达式 `-9223372036854775807-1` 却可发射，O2 与无参一样把最小有符号字传给 `pa_random_gseed`。[C 实现](../../runtime/rt_random.c) 转入按时间初始化的路径。这里没有采样或比较随机序列。
+- [时间声明](../../stdlib/sigs/time.pysig) 对 `gmtime` / `localtime` 缺参补 `-1e300`，原 C 分支 `runtime/rt_time.c`（已退役，现见 [runtime/selfhost/time_finish.py](../../runtime/selfhost/time_finish.py)）对所有 `secs <= -1e299` 都读取当前时间。显式 `-1e299`、`-1e300` 在宿主均抛 `OverflowError`，项目两档均发射。用 `t = time.gmtime(...)` 隔离调用，直接打印 `struct_time` 会先触发独立的不支持诊断。
+- [随机数声明](../../stdlib/sigs/random.pysig) 的 `seed` 缺参填 `INT64_MIN`。直接传 `-9223372036854775808` 两档均报 `u64 -> int`，等值表达式 `-9223372036854775807-1` 却可发射，O2 与无参一样把最小有符号字传给 `pa_random_gseed`。原 C 实现 `runtime/rt_random.c`（已退役，现见 [runtime/selfhost/random_mod.py](../../runtime/selfhost/random_mod.py)）转入按时间初始化的路径。这里没有采样或比较随机序列。
 
 建议在调用绑定阶段保留实参存在位，或针对无参、单参使用独立入口。不可简单把哨兵改成另一个合法数。回归应按省略、显式字面量、等值表达式、局部变量和异常类型分组。
 

@@ -283,6 +283,8 @@ def decode_escape(raw: str, i: int, is_bytes: bool) -> tuple[str, int]:
             p += 1
             k2 += 1
         if is_bytes:
+            if v2 > 255:
+                raise ValueError('octal escape value outside of range 0-255')
             return (chr(v2), p)
         return (utf8_char(v2), p)
     return (chr(92) + e, p)
@@ -778,6 +780,11 @@ class Lexer:
                 n += 1
             if n > 0 and self.is_quote(self.peek(n)):
                 prefix: str = self.sub(self.pos, self.pos + n)
+                lp: str = prefix.lower()
+                if not (lp == 'r' or lp == 'u' or lp == 'b' or lp == 'f' or lp == 't' or
+                        lp == 'br' or lp == 'rb' or lp == 'fr' or lp == 'rf' or
+                        lp == 'tr' or lp == 'rt'):
+                    raise ValueError('invalid string prefix: ' + prefix)
                 self.pos += n
                 self.scan_string(prefix)
                 return
@@ -988,8 +995,12 @@ class Lexer:
             return
         if c == chr(92):
             self.adv()
+            if self.at_end():
+                raise ValueError('unexpected EOF after line continuation')
             if ord(self.peek(0)) == 13:
                 self.adv()
+            if self.at_end():
+                raise ValueError('unexpected EOF after line continuation')
             if ord(self.peek(0)) == 10:
                 self.adv()
                 self.line += 1

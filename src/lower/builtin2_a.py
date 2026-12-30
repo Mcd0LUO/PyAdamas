@@ -132,11 +132,46 @@ def cm_ctor_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls) -> int
     return res
 
 
-def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # Evaluate start before materializing source for pa_enumerate_list[_start].
+def builtin_single_keyword(n: Node, fname: str, kw: str) -> Node:
+    # Return the value node of the one supported keyword; reject ** and other keywords.
+    out: Node = empty_node()
+    ig: int = 0
+    while ig < len(n.groups):
+        lab: str = n.groups[ig].label
+        if lab.startswith("keyword "):
+            if lab == "keyword **:":
+                unsup(fname + "() does not support ** unpacking")
+            if lab != "keyword " + kw + ":":
+                unsup(fname + "() got an unexpected keyword argument '" + lab[8:len(lab) - 1] + "'")
+            kv: list[Node] = n.groups[ig].kids
+            if len(kv) != 1:
+                unsup(fname + "() keyword shape")
+            if out.kind != "":
+                unsup(fname + "() got multiple values for keyword argument '" + kw + "'")
+            out = kv[0]
+        ig += 1
+    return out
+
+
+def enumerate_effective_args(n: Node) -> list[Node]:
+    # enumerate(iterable, start=0): only start may be passed by keyword.
     args: list[Node] = maybe_grp(n, "args:")
+    sk: Node = builtin_single_keyword(n, "enumerate", "start")
+    if sk.kind != "":
+        if len(args) == 2:
+            unsup("enumerate() got multiple values for argument 'start'")
+        if len(args) != 1:
+            unsup("enumerate() takes 1 or 2 arguments")
+        out: list[Node] = [args[0], sk]
+        return out
     if len(args) < 1 or len(args) > 2:
         unsup("enumerate() takes 1 or 2 arguments")
+    return args
+
+
+def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    # Evaluate start before materializing source for pa_enumerate_list[_start].
+    args: list[Node] = enumerate_effective_args(n)
     estart: int = e_const_int(m, f, 0)
     if len(args) == 2:
         st: str = expr_type(m, env, args[1])
@@ -303,10 +338,24 @@ def sum_promote_ty(res: str, st: str) -> str:
     return IR_INT
 
 
-def sum_builtin_ret_ty(m: IrMod, env: Env, n: Node) -> str:
+def sum_effective_args(n: Node) -> list[Node]:
+    # sum(iterable, /, start=0): start may be positional or keyword.
     args: list[Node] = maybe_grp(n, "args:")
+    sk: Node = builtin_single_keyword(n, "sum", "start")
+    if sk.kind != "":
+        if len(args) == 2:
+            unsup("sum() got multiple values for argument 'start'")
+        if len(args) != 1:
+            unsup("sum argument count")
+        out: list[Node] = [args[0], sk]
+        return out
     if len(args) < 1 or len(args) > 2:
         unsup("sum argument count")
+    return args
+
+
+def sum_builtin_ret_ty(m: IrMod, env: Env, n: Node) -> str:
+    args: list[Node] = sum_effective_args(n)
     st: str = expr_type(m, env, args[0])
     et: str = seq_elem_ty_l(m.imports, st)
     res: str = sum_num_domain(et)

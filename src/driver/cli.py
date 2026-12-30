@@ -188,12 +188,11 @@ def cli_tmp_dir(tag: str) -> str:
 
 
 def cli_tmp_clean(td: str) -> None:
-    cli_rm(td + "/prog.s")
-    cli_rm(td + "/prog.s.ir")
-    cli_rm(td + "/prog.o")
-    cli_rm(td + "/prog.bin")
-    cli_rm(td + "/prog.exe")
-    cli_rmdir(td)
+    # Link plans, glue objects and other intermediates live in td too.
+    if os.path.isdir(td):
+        for nm in os.listdir(td):
+            cli_rm(td + "/" + nm)
+        cli_rmdir(td)
 
 
 def cli_exe_path() -> str:
@@ -241,7 +240,9 @@ def cli_assemble(sp: str, op: str, build: BuildContext) -> int:
 
 
 def cli_link(objs: list[str], out: str, rt: str, asan: bool, td: str, build: BuildContext) -> int:
-    # Link via cc (direct-ld is used only on the explicit link-plan path).
+    # Link via cc, or directly via ld.lld when available (the driver derives
+    # its own pre/post plan from one `cc -###` trace, so plain builds use the
+    # direct path without gate's PYADAMAS_LINK_PLAN).
     # objs contains the entry .o followed by compiled module .o files.
     san: str = ""
     if asan:
@@ -263,17 +264,54 @@ def cli_link(objs: list[str], out: str, rt: str, asan: bool, td: str, build: Bui
     # Do not send linker-only options to assembly or the module cache.
     linker: str = build.tools.linker()
     link_flags: str = ""
+    lld: str = ""
+    if linker == "":
+        # Prefer the direct ld.lld path by default on Linux hosts that have it.
+        # PYADAMAS_NO_LLD=1 restores the plain cc link.
+        if (build.tools.target == TARGET_SYSV.name and not asan and build.tools.default_cc() and
+                build.tools.flags() == "" and cli_env("PYADAMAS_NO_LLD") != "1"):
+            lld = cli_find_lld()
+            if lld != "":
+                linker = "lld"
+    else:
+        lld = cli_find_lld()
     if linker != "":
         if linker != "lld" or build.tools.flags().find("-fuse-ld=") >= 0:
             cli_err("PYADAMAS_LINKER expects lld and no conflicting -fuse-ld flag")
             return 2
+        if lld == "":
+            lld = "ld.lld"
         # An isolated corpus package can preflight the plain GCC/LLD link
-        # once. Runtime, user objects and output always belong to this build.
+        # once (PYADAMAS_LINK_PLAN). Otherwise derive the same plan in td from
+        # a single `cc -###` trace.
         plan: str = build.tools.link_plan()
-        if (plan != "" and not asan and len(build.links) == 0 and
-                build.tools.default_cc() and build.tools.flags() == ""):
-            direct: str = ("exec ld.lld -o " + cli_shq(out) + " " + cli_shq("@" + plan + "/pre") +
-                           ob + " " + cli_shq(rt) + " " + cli_shq("@" + plan + "/post"))
+        if plan == "" and not asan and build.tools.default_cc() and build.tools.flags() == "":
+            plan = cli_lld_plan_dir(build, rt)
+        if plan != "" and not asan and build.tools.default_cc() and build.tools.flags() == "":
+            lob: str = ""
+            for obj in objs:
+                lob += " " + cli_shq(obj)
+            gi: int = 0
+            for item in build.links:
+                if item in CABI_GLUE or item.endswith(".c"):
+                    src: str = item
+                    if item in CABI_GLUE:
+                        src = build.lower.stdlib + "/" + item
+                    go: str = td + "/lk" + str(gi) + ".o"
+                    gcmd: str = (cli_tool_path_prefix() + build.tools.compiler() + " -c -o " + cli_shq(go) +
+                                 " " + cli_shq(src))
+                    if os.system(gcmd) != 0:
+                        cli_err("link input compile failed" + CLI_NL + "       command: " + gcmd)
+                        return 1
+                    lob += " " + cli_shq(go)
+                    gi += 1
+                elif not item.startswith("-l"):
+                    lob += " " + cli_shq(item)
+            for lib in build.links:
+                if lib.startswith("-l"):
+                    lob += " " + cli_shq(lib)
+            direct: str = ("exec " + lld + " -o " + cli_shq(out) + " " + cli_shq("@" + plan + "/pre") +
+                           lob + " " + cli_shq(rt) + " " + cli_shq("@" + plan + "/post"))
             if os.system(direct) != 0:
                 cli_err("link failed" + CLI_NL + "       command: " + direct)
                 return 1
@@ -287,7 +325,7 @@ def cli_link(objs: list[str], out: str, rt: str, asan: bool, td: str, build: Bui
         script.write("INSERT AFTER .text;" + CLI_NL)
         script.close()
         link_flags = " -fuse-ld=lld -Wl,--threads=1 -Xlinker -T -Xlinker " + cli_shq(layout)
-    cmd: str = (build.tools.compiler() + " -o " + cli_shq(out) + " -Wl,--eh-frame-hdr" + san +
+    cmd: str = (cli_tool_path_prefix() + build.tools.compiler() + " -o " + cli_shq(out) + " -Wl,--eh-frame-hdr" + san +
                 build.tools.flags() + link_flags + ob + " " + cli_shq(rt) + " -ldl -lm -lpthread")
     w: int = os.system(cmd)
     if linker == "lld":

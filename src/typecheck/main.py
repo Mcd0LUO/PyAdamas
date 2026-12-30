@@ -710,8 +710,14 @@ def _Checker_check_classdef(self: Checker, st: Node) -> None:
                 is_mut = 1
             elif ffc == 'field':
                 for g5 in fval.groups:
-                    if g5.label.startswith('keyword ') and g5.label[8:len(g5.label) - 1] == 'kw_only':
-                        self.fail(st.line, "dataclass " + q(cname) + ": dataclasses.field() option 'kw_only' is not supported in v1 (lang-gaps v1)")
+                    if g5.label == 'args:' and len(g5.kids) > 0:
+                        self.fail(st.line, "dataclass " + q(cname) + ": dataclasses.field() positional arguments are not supported in v1 (lang-gaps v1)")
+                    if g5.label.startswith('keyword '):
+                        opt5: str = g5.label[8:len(g5.label) - 1]
+                        if opt5 == 'kw_only':
+                            self.fail(st.line, "dataclass " + q(cname) + ": dataclasses.field() option 'kw_only' is not supported in v1 (lang-gaps v1)")
+                        elif opt5 != 'default' and opt5 != 'default_factory':
+                            self.fail(st.line, "dataclass " + q(cname) + ": dataclasses.field() option " + q(opt5) + " is not supported in v1 (lang-gaps v1)")
             else:
                 self.fail(st.line, "dataclass " + q(cname) + ": non-literal default for field " + q(fname) + " (lang-gaps v1)")
         if is_mut == 1:

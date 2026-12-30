@@ -89,6 +89,7 @@ is `x86_64-sysv` on Linux and `x86_64-win64` on Windows hosts.
 | `PYADAMAS_RT_O` / `PYADAMAS_RT_ASAN_O` | Runtime object path (normal / ASan) |
 | `PYADAMAS_AS` / `PYADAMAS_CC` | Assembler / linker command |
 | `PYADAMAS_CC_FLAGS` / `PYADAMAS_LINKER` | Extra flags / `ld.lld` linking |
+| `PYADAMAS_NO_LLD` | Set to `1` to disable the default direct `ld.lld` fast path and link through `cc` |
 | `PYADAMAS_CODEGEN_JOBS` / `PARALLEL_*` | Parallel codegen/parse/lower |
 | `PYADAMAS_STDLIB_DIR` | Standard library source directory |
 | `PYADAMAS_STORE` / `PYADAMAS_HOME` | Source store location |

@@ -131,6 +131,8 @@ def _gen_call_special(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
         if codec_kind >= 0:
             return emit_codec_method(m, f, env, fn0, codec_plan(n, codec_kind))
         if bty4 == "bytes":
+            if call_has_keywords(n) == 1:
+                unsup("bytes." + attr + " takes no keyword arguments")
             # bytes.startswith/endswith(tuple): runtime ops 42/43 read tuple using list layout;
             # static elements must be bytes (empty and variadic tuples allowed).
             bargs8: list[Node] = maybe_grp(n, "args:")

@@ -133,15 +133,15 @@ print(f(0))
 | `list.new{}` | 1 | 放行 | 放行 |
 | `call.rt pa_list_new(0,0)`，两参数使用同一零值 vreg | 0 或 1 | 放行 | 放行 |
 
-[引用转移验证](../../src/ir/rc_verify.py) 只把非环块上的 `list.new`、`tuple.new`、`obj.new` 作为根；handler 标志、EH、setjmp、生成器操作和部分 runtime 协议会令整个函数退出这项检查。其他验证仍可能运行。[ABI](../../src/shared/runtime_abi.py) 已把 `pa_list_new` 登记为 `fresh`，[所有权分析](../../src/ir/ownership.py) 也识别为 `REF_OWNED`，但根收集没有沿用。尤其注意，[临时栈](../../runtime/rt_tempstack.c) 的 `take` 未命中可以直接结束，重复 take 的验证诊断不等价于重复释放。
+[引用转移验证](../../src/ir/rc_verify.py) 只把非环块上的 `list.new`、`tuple.new`、`obj.new` 作为根；handler 标志、EH、setjmp、生成器操作和部分 runtime 协议会令整个函数退出这项检查。其他验证仍可能运行。[ABI](../../src/shared/runtime_abi.py) 已把 `pa_list_new` 登记为 `fresh`，[所有权分析](../../src/ir/ownership.py) 也识别为 `REF_OWNED`，但根收集没有沿用。尤其注意，`rt_tempstack.c` 的 `take` 未命中可以直接结束，重复 take 的验证诊断不等价于重复释放。
 
 建议输出每函数的“完整检查 / 部分检查 / 跳过及原因”，分别计根数与覆盖出口。复用 `fresh` 时仍要排除已发布、未知别名和环中多次执行的同一分配点。按普通、异常、挂起三类出口分别跟踪注册、转移和清理，不能直接删掉保守回退。
 
 ### 4.2 元组池归还与索引登记不对称
 
-[SysV](../../src/backend/func.py) 与 [Win64](../../src/backend/win64.py) 的内联整数元组路径在 `unknown_index_on` 条件下调用 `pa_tuple_inline_finish`。[运行时核心](../../runtime/rt_core.c) 由此登记 `rc_index`，但 `rc_index_put_ctx` 在索引关闭或只读时直接返回。问题范围因此限定在**确有登记且需要维护**的路径。
+[SysV](../../src/backend/func.py) 与 [Win64](../../src/backend/win64.py) 的内联整数元组路径在 `unknown_index_on` 条件下调用 `pa_tuple_inline_finish`。原运行时核心 `runtime/rt_core.c`（已退役，现见 [runtime_selfhost_core_finish.c](../../bootstrap/runtime_selfhost_core_finish.c)）由此登记 `rc_index`，但 `rc_index_put_ctx` 在索引关闭或只读时直接返回。问题范围因此限定在**确有登记且需要维护**的路径。
 
-[RC](../../runtime/rt_rc.c) 两个 ITUPLE 快速归还分支的注释均标明没有注销；普通 untracked 列表却有 `untracked_index_del` 或转慢路径。[列表批量回收](../../runtime/rt_list.c) 也存在直接串入专用池的路径。`tuple_itup_pool_put` 自身负责入池或满池释放，没有统一配对注销。这是已有注释承认的生命周期维护缺口，不是本轮观察到的错误回收或泄漏。
+[RC](../../runtime/rt_rc.c) 两个 ITUPLE 快速归还分支的注释均标明没有注销；普通 untracked 列表却有 `untracked_index_del` 或转慢路径。`rt_list.c` 也存在直接串入专用池的路径。`tuple_itup_pool_put` 自身负责入池或满池释放，没有统一配对注销。这是已有注释承认的生命周期维护缺口，不是本轮观察到的错误回收或泄漏。
 
 建议先写清索引代表“活对象”还是“池拥有的存储”。若代表活对象，逐项检查普通归还、批量归还、满池和复用；若允许池成员登记，则要证明查询方会排除非活跃成员，且最终释放前完成注销。不能只更改一个慢路径。
 
@@ -158,7 +158,7 @@ print(f(0))
 - [异常 Lower](../../src/lower/exc.py) 有零成本 EH 和 setjmp 两条路径。`try: print(x)` 配 `finally: return 9`，SysV Lower 可见 `eh.begin/end` 与 landing pad，Win64 使用 setjmp。把主体改成 `return x` 后，两边均看到 setjmp。不能用一个目标的结果替代另一个目标。
 - [清理栈](../../src/lower/raises.py) 内联执行 `finally` 时临时截去当前项以免重入。上述 `return x` 样例的 Win64 正常早退先 `pa_handler_discard`，再返回 9；异常分支依次 leave、accept、done，返回 9。虽然源码中有生成清理体后再 `e_jump` 的调用，[builder_record](../../src/lower/builder.py) 会忽略已终结块的新记录。实测未出现第二个有效跳转，不应据此报错。该例的 `finally.end` 虽有 `return none`，但两条路径都已返回，不等同于第 3 节的可达落底。
 - [同步 with](../../src/lower/with_stmt.py) 的异常路径先获取参数，`pa_exc_accept` 后调用退出方法，按结果决定 `pa_exc_done` 还是 `pa_reraise`。文件路径关闭后直接重抛 pending 异常。不要把两套重抛操作互换。
-- [生成器运行时](../../runtime/rt_gen.c) 对委托 `GeneratorExit` 有先关闭委托对象再继续抛出的路径；显式 close 保存处理器与异常深度，并处理清理时再次 yield 的情况。[挂起用例](../../tests/run/exc_finally_suspend.py) 要求依次看到 `1`、`caller`、`original`。这里核对了源码契约和发射，不把用例中的期望注释算成运行输出。
+- 生成器运行时 `runtime/rt_gen.c`（已退役，现见 [runtime_selfhost_gen_finish.c](../../bootstrap/runtime_selfhost_gen_finish.c)）对委托 `GeneratorExit` 有先关闭委托对象再继续抛出的路径；显式 close 保存处理器与异常深度，并处理清理时再次 yield 的情况。[挂起用例](../../tests/run/exc_finally_suspend.py) 要求依次看到 `1`、`caller`、`original`。这里核对了源码契约和发射，不把用例中的期望注释算成运行输出。
 
 ### 5.2 异步退出：明确拒绝，不是忽略真值后继续执行
 

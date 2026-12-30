@@ -27,6 +27,9 @@ Semantic boundaries:
 - fileobj is not supported (path str only); the pwd argument is accepted but no
   decryption happens.
 - Error messages are reasonable rather than byte-identical to CPython.
+- Extraction sanitizes member names on both '/' and '\\', drops drive prefixes
+  and '..' components, and refuses to write through existing symlink ancestors
+  or over a symlink at the destination.
 """
 
 import zlib as _zlib
@@ -52,6 +55,21 @@ class BadZipFile(Exception):
 
 class LargeZipFile(Exception):
     pass
+
+
+def _safe_name(name: str) -> str:
+    parts: list[str] = []
+    raw: list[str] = name.replace("\\", "/").split("/")
+    seen: bool = False
+    i: int = 0
+    while i < len(raw):
+        p: str = raw[i]
+        if len(p) > 0 and p != "." and p != "..":
+            if not (not seen and len(p) == 2 and p[1] == ":"):
+                parts.append(p)
+                seen = True
+        i += 1
+    return "/".join(parts)
 
 
 def _u16(b: bytes, p: int) -> int:
@@ -463,13 +481,20 @@ class ZipFile:
 
     def _extract_member(self, member: object, targetpath: str, pwd: object) -> str:
         zi = self._resolve(member)
-        parts: list[str] = []
-        for p in zi.filename.split("/"):
-            if p == "" or p == "." or p == "..":
-                continue
-            parts.append(p)
-        arcname = "/".join(parts)
+        arcname = _safe_name(zi.filename)
         target = _osp.normpath(_osp.join(targetpath, arcname))
+        parts: list[str] = []
+        if len(arcname) > 0:
+            parts = arcname.split("/")
+        cur: str = targetpath
+        i: int = 0
+        while i + 1 < len(parts):
+            cur = _osp.join(cur, parts[i])
+            if _osp.islink(cur):
+                raise OSError("refusing to extract through symlink: " + parts[i])
+            i += 1
+        if _osp.islink(target):
+            raise OSError("refusing to extract over symlink: " + arcname)
         if zi.is_dir():
             os.makedirs(target, exist_ok=True)
             return target

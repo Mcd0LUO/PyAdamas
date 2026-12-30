@@ -4,9 +4,7 @@
 def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     # Homogeneous int/float list/tuple sum uses runtime reductions; fixed-width,
     # big, and unknown domains fall back to the scalar loop.
-    args: list[Node] = maybe_grp(n, "args:")
-    if len(args) < 1 or len(args) > 2:
-        unsup("sum argument count")
+    args: list[Node] = sum_effective_args(n)
     acc_ty: str = sum_builtin_ret_ty(m, env, n)
     seq_ty: str = agg_seq_ty(m, env, args[0])
     if generator_elem_ty(seq_ty) != "":
@@ -162,14 +160,15 @@ def gen_tuple_text(m: IrMod, f: IrFn, env: Env, arg: Node, tt: str) -> int:
 
 
 def gen_id_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # Evaluate id arg first; floats hash by bits, other values retype to int.
+    # Evaluate id arg first; other values retype to int. Float has no stable
+    # object identity in the unboxed representation, so fail closed.
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1:
         unsup("id argument count")
     t0: str = expr_type(m, env, args[0])
-    v0: int = gen_expr(m, f, env, args[0])
     if t0 == IR_FLOAT:
-        return e_call_rt(m, f, "pa_hash_f64", IR_INT, [v0])
+        unsup("id(float)")
+    v0: int = gen_expr(m, f, env, args[0])
     return e_mov(m, f, v0, IR_INT)
 
 

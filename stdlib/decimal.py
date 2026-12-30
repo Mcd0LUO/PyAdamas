@@ -1030,6 +1030,8 @@ class Decimal:
 
     def to_integral_value(self, rounding: str = "") -> Decimal:
         """Round to an integral value (CPython Decimal.to_integral_value semantics)."""
+        if self._exp >= 0:
+            return _from_parts(self._sign, self._coeff, self._exp)
         return self.quantize(_from_parts(0, 1, 0), rounding)
 
     def quantize(self, exp: Decimal, rounding: str = "") -> Decimal:

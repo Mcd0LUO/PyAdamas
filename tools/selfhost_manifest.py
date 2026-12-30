@@ -223,7 +223,7 @@ GROUPS = collections.OrderedDict([
     # Native classes are fully defined in pc_native; later helpers take the instance explicitly.
     # Module compile chain: pc_mod.py = compile driver for pure Python stdlib/user modules (entry .s scans
     # module symbols -> recursive module-mode emit/assemble/cache -> link list).
-    ("pc", ["pc_base.py", "pc_diagnostics.py", "pc_irfast.py", "pc_cli.py", "pc_mod.py", "pc_pkg.py", "pc_pkg_io.py", "pc_pkg_store.py", "pc_lto.py", "pc_win.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
+    ("pc", ["pc_base.py", "pc_diagnostics.py", "pc_irfast.py", "pc_cli.py", "pc_cli_link.py", "pc_mod.py", "pc_pkg.py", "pc_pkg_io.py", "pc_pkg_store.py", "pc_lto.py", "pc_win.py", "pc_native.py", "pa_compiler.py", "pc_tail.py"]),
 ])
 
 # Canonical compiler concatenation = parser (tail main cut) + desugar + asm (tail main cut) + lower + ir + opt + pc (including main).
