@@ -396,9 +396,11 @@ The P1 packages extend the pilot into the core data path:
   property/field/method/kwargs and native-path wrappers closing `rt_dyn.c`
   (18/18 remaining exports; cached slot/fn fast paths moved here from retired
   `class_dyn.c`).
-- `lang_finish`: exception-class singletons/subclass checks, `sys.exc_info`/
-  traceback frames, qualname method registry, zero-arg dynamic dispatch and
-  file-like instance wrappers closing `rt_lang.c` (31/31 bound).
+- `lang_finish`: exception-class singletons/subclass checks, qualname method
+  registry, zero-arg dynamic dispatch and file-like instance wrappers migrated
+  to `lang_finish_mod.py` (29/31 exports); `pa_exc_info`/`pa_tb_frames` stay
+  in the thin C bridge because they wrap TLS `current_exc` and malloc-owned
+  traceback RC objects.
 - `any_finish`: float-box direct-mapped cache with lazy GC roots, statistics
   init/dump and nanbox mode switches closing the remaining 6 exports of
   `rt_any.c` (all `pa_any_*`/nanbox helpers bound).

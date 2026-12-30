@@ -643,6 +643,35 @@ RUNTIME_MODULES = (
         ),
         "bss_globals": (),
     },
+    # ── Phase 7 Wave 3 (language gaps, registries, file-like dispatch) ───────
+    {
+        "source": SELFHOST_DIR / "lang_finish_mod.py",
+        "exports": (
+            "pa_lang_gaps_enable",
+            "pa_exc_class_obj", "pa_is_class_obj", "pa_exc_class_is_a",
+            "pa_exc_subclass", "pa_exc_class_value_new",
+            "pa_exc_class_value_new_args",
+            "pa_method_register", "pa_method_call0",
+            "pa_fileinst_read", "pa_fileinst_readline", "pa_fileinst_readlines",
+            "pa_fileinst_write", "pa_fileinst_writelines", "pa_fileinst_seek",
+            "pa_fileinst_tell", "pa_fileinst_truncate", "pa_fileinst_close",
+            "pa_fileinst_flush", "pa_fileinst_closed", "pa_fileinst_fileno",
+            "pa_fileinst_isatty", "pa_fileinst_readable", "pa_fileinst_writable",
+            "pa_fileinst_seekable", "pa_fileinst_name", "pa_fileinst_mode",
+            "pa_fileinst_encoding", "pa_fileinst_errors",
+        ),
+        "bss_globals": (
+            ("pa_lang_gaps_rt", 4),
+            ("pa_sh_exc_class_regs", 8),
+            ("pa_sh_method_regs", 8),
+        ),
+        "exported_bss": ("pa_lang_gaps_rt",),
+        "ptr_aliases": (
+            ("pa_sh_lang_gaps_rt_ptr", "pa_lang_gaps_rt"),
+            ("pa_sh_exc_class_regs_ptr", "pa_sh_exc_class_regs"),
+            ("pa_sh_method_regs_ptr", "pa_sh_method_regs"),
+        ),
+    },
 )
 
 MODULE_ALLOWED_IMPORTS = {
@@ -685,7 +714,8 @@ MODULE_ALLOWED_IMPORTS = {
     "pa_class_repr", "pa_path_str", "pa_exc_value_str", "pa_print_str",
     "pa_lang_gaps_rt", "pa_rc_stats_on_fast", "pa_rc_atomic_enabled",
     "dict_hash_value",
-    "pa_call1", "pa_call_fn1", "pa_call_fn2", "pa_call2", "pa_call2_f",
+    "pa_call1", "pa_call_fn1", "pa_call_fn2", "pa_call_fn3", "pa_call2", "pa_call2_f",
+    "pa_class_new", "pa_is_str", "pa_is_file", "pa_exc_value_new", "pa_exc_value_new_args",
     "pa_str_suffix_view", "pa_str_slab_index", "str_prev_cp",
     "pa_sb_finish", "pa_sb_finish2", "pa_bytes_decode", "pa_list_reverse",
     "pa_strvec_push_span", "pa_dict_get",

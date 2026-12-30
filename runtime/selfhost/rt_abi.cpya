@@ -229,6 +229,14 @@ def pa_path_str(p: ptr) -> ptr[PaStr]: pass
 def pa_exc_value_str(p: ptr) -> ptr[PaStr]: pass
 def pa_print_str(s: ptr[PaStr]) -> None: pass
 pa_lang_gaps_rt: int32
+pa_sh_lang_gaps_rt_ptr: int
+pa_sh_exc_class_regs_ptr: int
+pa_sh_method_regs_ptr: int
+def pa_class_new(cid: int, ctor: int, vtable: ptr, name: ptr) -> ptr: pass
+def pa_is_str(v: int) -> int32: pass
+def pa_is_file(v: int) -> int32: pass
+def pa_exc_value_new(typ: ptr, msg: ptr) -> ptr: pass
+def pa_exc_value_new_args(typ: ptr, args: ptr) -> ptr: pass
 pa_rc_stats_on_fast: int32
 pa_rc_atomic_enabled: int32
 def format_double(buf: ptr, n: int, v: float) -> None: pass
@@ -243,6 +251,7 @@ def dict_hash_value(kind: int, value: int) -> int: pass
 def pa_call1(fn: ptr, a: int) -> int: pass
 def pa_call_fn1(fn: ptr, a: int) -> int: pass
 def pa_call_fn2(fn: ptr, a: int, b: int) -> int: pass
+def pa_call_fn3(fn: ptr, a: int, b: int, c: int) -> int: pass
 def pa_call2(fn: ptr, a: int, b: int) -> int: pass
 def pa_call2_f(fn: ptr, a: float, b: float) -> float: pass
 def pa_str_suffix_view(src: ptr, off: int, count: int) -> ptr: pass

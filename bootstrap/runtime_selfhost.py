@@ -274,27 +274,8 @@ P2_PACKAGES = {
         "source": SOURCE.with_name("lang_finish.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_lang_finish.c",
         "oracle": ROOT / "bootstrap/runtime_selfhost_lang_finish.py",
-        "kernels": {
-            "rt_lang_name_fits": ("i", "ii", (
-                ("pa_exc_class_obj", "pp"), ("pa_method_call0", "ipp"))),
-            "rt_lang_method_slot_ok": ("i", "i", (
-                ("pa_method_register", "vppi"),)),
-            "rt_lang_tail_off": ("i", "pi", (("pa_exc_class_is_a", "ipp"),)),
-            "rt_lang_magic_eq": ("i", "ii", (("pa_tb_frames", "pp"),)),
-        },
-        "fallbacks": (
-            "pa_exc_class_is_a", "pa_exc_class_obj", "pa_exc_class_value_new",
-            "pa_exc_class_value_new_args", "pa_exc_info", "pa_exc_subclass",
-            "pa_fileinst_close", "pa_fileinst_closed", "pa_fileinst_encoding",
-            "pa_fileinst_errors", "pa_fileinst_fileno", "pa_fileinst_flush",
-            "pa_fileinst_isatty", "pa_fileinst_mode", "pa_fileinst_name",
-            "pa_fileinst_read", "pa_fileinst_readable", "pa_fileinst_readline",
-            "pa_fileinst_readlines", "pa_fileinst_seek", "pa_fileinst_seekable",
-            "pa_fileinst_tell", "pa_fileinst_truncate", "pa_fileinst_writable",
-            "pa_fileinst_write", "pa_fileinst_writelines", "pa_is_class_obj",
-            "pa_lang_gaps_enable", "pa_method_call0", "pa_method_register",
-            "pa_tb_frames",
-        ),
+        "kernels": {},
+        "fallbacks": ("pa_exc_info", "pa_tb_frames"),
         "uncataloged": {},
         "guards": {},
     },
@@ -1049,7 +1030,7 @@ def build(work, *, use_reference=True):
                           "exp2", "expm1", "log1p", "erf", "erfc", "tgamma", "lgamma",
                           "__divmodti4", "__floattidf",
                           "__cpu_indicator_init", "__cpu_model", "aligned_alloc", "madvise",
-                          "_GLOBAL_OFFSET_TABLE_"} | set(sh_modules.ALL_MODULE_EXPORTS) | {"pa_pow_i64", "pa_has_del_classes", "pa_in_user_del"} | {
+                          "_GLOBAL_OFFSET_TABLE_"} | set(sh_modules.ALL_MODULE_EXPORTS) | {"pa_pow_i64", "pa_has_del_classes", "pa_in_user_del", "pa_lang_gaps_rt"} | {
         "original_" + p for p in FALLBACKS}
     if required - imports or imports - allowed:
         raise ValueError(f"unexpected bridge dependencies: missing={sorted(required - imports)} "
@@ -1067,6 +1048,7 @@ def build(work, *, use_reference=True):
                    if name not in METHOD_KERNELS and name not in FORMAT_ABI and name not in P2_ABI)
     private.append("pa_call_fn1")
     private.append("pa_call_fn2")
+    private.append("pa_call_fn3")
     private.append("pilot_big_divmod_multi")
     private.append("pilot_class_name_by_cid")
     private.extend("pilot_" + public for public in dict.fromkeys((*P2_PUBLICS, *P2_FALLBACKS))

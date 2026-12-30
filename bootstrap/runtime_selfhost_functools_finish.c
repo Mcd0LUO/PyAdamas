@@ -50,6 +50,17 @@ __asm__(
     "\tmovq %rdx, %rcx\n"
     "\tjmp *%r11\n"
     PA_SIZE_FUNC(pa_call_fn1));
+__asm__(
+    ".text\n"
+    ".globl pa_call_fn3\n"
+    PA_TYPE_FUNC(pa_call_fn3)
+    "pa_call_fn3:\n"
+    "\tmovq %rcx, %r11\n"
+    "\tmovq %rdx, %rcx\n"
+    "\tmovq %r8, %rdx\n"
+    "\tmovq %r9, %r8\n"
+    "\tjmp *%r11\n"
+    PA_SIZE_FUNC(pa_call_fn3));
 #else
 __asm__(
     ".text\n"
@@ -98,4 +109,15 @@ __asm__(
     "\tmovq %rsi, %rdi\n"
     "\tjmp *%r11\n"
     PA_SIZE_FUNC(pa_call_fn1));
+__asm__(
+    ".text\n"
+    ".globl pa_call_fn3\n"
+    PA_TYPE_FUNC(pa_call_fn3)
+    "pa_call_fn3:\n"
+    "\tmovq %rdi, %r11\n"
+    "\tmovq %rsi, %rdi\n"
+    "\tmovq %rdx, %rsi\n"
+    "\tmovq %rcx, %rdx\n"
+    "\tjmp *%r11\n"
+    PA_SIZE_FUNC(pa_call_fn3));
 #endif
