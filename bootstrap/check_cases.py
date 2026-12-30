@@ -3,8 +3,7 @@
 Usage: python bootstrap/check_cases.py <build-dir> <jobs>; runs under build.environment
 plus CANON_IR_TEXT=1 and the canonical contract env. e2e_neg/io_neg must be rejected
 cleanly (rc=2, no asm, pa_compiler diagnostic); asm_cases must match the pinned seed's
-.s and .s.ir byte for byte (known pinned-emitter argument omissions are patched on the
-reference, never the candidate); e2e/io must match CPython output and exit code, with
+.s and .s.ir byte for byte; e2e/io must match CPython output and exit code, with
 stable assembly across two builds. Fails when a fixture group is below its minimum.
 """
 from concurrent.futures import ThreadPoolExecutor
@@ -27,24 +26,6 @@ def run(cmd, cwd, env, *, check=True):
     return p
 
 
-# The pinned emitter dropped these arguments. Patch the reference, not the
-# candidate: every byte, including the additional argument value, is checked.
-def expected_assembly(src, data):
-    corrections = {
-        "async_prim_methods.py": [(b"pa_queue_new", b"$0, %rsi"), (b"pa_queue_new", b"$1, %rsi")],
-        "async_primitives.py": [(b"pa_queue_new", b"$1, %rsi")],
-        "natcls_re_module.py": [(b"pa_re_subn_str", b"$0, %r8")],
-    }
-    offset = 0
-    for symbol, arg in corrections.get(src.name, ()):
-        call = b"\tcall " + symbol + b"\n"
-        pos = data.index(call, offset)
-        move = b"\tmovq " + arg + b"\n"
-        data = data[:pos] + move + data[pos:]
-        offset = pos + len(move) + len(call)
-    return data
-
-
 def replay(src, compiler, seed, rt, env):
     group = src.parent.name
     with tempfile.TemporaryDirectory() as tmp:
@@ -62,8 +43,6 @@ def replay(src, compiler, seed, rt, env):
             for ext in (".s", ".s.ir"):
                 got = asm.with_suffix(ext).read_bytes()
                 expected = ref.with_suffix(ext).read_bytes()
-                if ext == ".s":
-                    expected = expected_assembly(src, expected)
                 if not got or got != expected:
                     raise RuntimeError(f"{src}: differs from pinned seed {ext}")
             return
