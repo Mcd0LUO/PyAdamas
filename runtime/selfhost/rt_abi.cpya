@@ -235,6 +235,8 @@ pa_sh_method_regs_ptr: int
 def pa_class_new(cid: int, ctor: int, vtable: ptr, name: ptr) -> ptr: pass
 def pa_is_str(v: int) -> int32: pass
 def pa_is_file(v: int) -> int32: pass
+def pa_isinstance(obj: int, class_id: int) -> int: pass
+def pa_is_instance_of(obj: int, cid: int) -> int: pass
 def pa_exc_value_new(typ: ptr, msg: ptr) -> ptr: pass
 def pa_exc_value_new_args(typ: ptr, args: ptr) -> ptr: pass
 pa_rc_stats_on_fast: int32

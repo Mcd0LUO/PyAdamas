@@ -672,6 +672,12 @@ RUNTIME_MODULES = (
             ("pa_sh_method_regs_ptr", "pa_sh_method_regs"),
         ),
     },
+    # ── Phase 7 Wave 3 (dynamic annotation guards) ───────────────────────────
+    {
+        "source": SELFHOST_DIR / "class_guard_nested_mod.py",
+        "exports": ("pa_dyn_check", "pa_dyn_check_dict", "pa_dyn_check_nested"),
+        "bss_globals": (),
+    },
 )
 
 MODULE_ALLOWED_IMPORTS = {
@@ -716,6 +722,7 @@ MODULE_ALLOWED_IMPORTS = {
     "dict_hash_value",
     "pa_call1", "pa_call_fn1", "pa_call_fn2", "pa_call_fn3", "pa_call2", "pa_call2_f",
     "pa_class_new", "pa_is_str", "pa_is_file", "pa_exc_value_new", "pa_exc_value_new_args",
+    "pa_isinstance", "pa_is_instance_of",
     "pa_str_suffix_view", "pa_str_slab_index", "str_prev_cp",
     "pa_sb_finish", "pa_sb_finish2", "pa_bytes_decode", "pa_list_reverse",
     "pa_strvec_push_span", "pa_dict_get",

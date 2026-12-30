@@ -152,17 +152,6 @@ P2_PACKAGES = {
         "takeover": ("pa_ptag_in", "pa_ptag_len"),
         "guards": {},
     },
-    "class_guard_nested": {
-        "source": SOURCE.with_name("class_guard_nested.py"),
-        "bridge": ROOT / "bootstrap/runtime_selfhost_class_guard_nested.c",
-        "oracle": ROOT / "bootstrap/runtime_selfhost_class_guard_nested.py",
-        "kernels": {
-            "rt_dd_parse_all": ("i", "pim", (("pa_dyn_check_nested", "vpp"),)),
-        },
-        "fallbacks": ("pa_dyn_check", "pa_dyn_check_dict", "pa_dyn_check_nested"),
-        "uncataloged": {},
-        "guards": {},
-    },
     "any_num_cmp": {
         "source": SOURCE.with_name("any_num_cmp.py"),
         "bridge": ROOT / "bootstrap/runtime_selfhost_any_num_cmp.c",

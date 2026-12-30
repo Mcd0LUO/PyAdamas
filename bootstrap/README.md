@@ -345,8 +345,9 @@ The P1 packages extend the pilot into the core data path:
   `rt_list_compare.c` (7/7 bound).
 - `sort_finish`: non-mutating sorted wrapper length gate closing `rt_sort.c`
   (5/5 bound).
-- `class_guard_nested`: nested dynamic container annotation parser closing
-  `rt_class_guard.c` (3/3 bound).
+- `class_guard_nested`: migrated to the `class_guard_nested_mod.py` self-hosted
+  module (`pa_dyn_check`, `pa_dyn_check_dict`, `pa_dyn_check_nested` with the
+  descriptor parser in-module).
 - `any_num_cmp`: mixed int/float comparison, dynamic arithmetic/bit-op
   classification, NaN-box tag classification and small-int encoding helpers
   (`rt_any.c` 37/43 bound; float cache, statistics and mode switches stay in C).
