@@ -11,9 +11,10 @@ Implementation: `src/lower/base.py` (alias conflicts and dynamic check codes),
 `src/lower/container_inference.py` (bare container annotation recognition),
 `src/lower/op.py` / `op_eq.py` (literals and parameter-entry guards),
 `src/lower/sequence_ops.py` (extend/slice bulk writes, nested descriptor strings,
-stable class IDs, dict key/value domain flags), `runtime/rt_class.c`
-(`pa_dyn_check` / `pa_dyn_check_dict` / `pa_dyn_check_nested`),
-`runtime/rt_dict.c` (`DICT_F_*` shape snapshots and compiler marks).
+stable class IDs, dict key/value domain flags), `runtime/selfhost/` and
+`runtime/rt_api_values.h` (`pa_dyn_check` / `pa_dyn_check_dict` /
+`pa_dyn_check_nested`), and the dictionary shape snapshots and compiler marks
+in the selfhost dictionary kernels.
 
 ## 1. Terms and representations
 

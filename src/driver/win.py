@@ -109,7 +109,35 @@ def cli_target_find_rt(spec: TargetSpec) -> tuple[str, int]:
 
 
 def cli_shq_win(s: str) -> str:
-    return '"' + s.replace('"', '\\"') + '"'
+    # MSVC CRT quoting: backslashes before a quote or the closing quote are doubled.
+    out: str = '"'
+    bs: int = 0
+    i: int = 0
+    while i < len(s):
+        c: str = s[i]
+        if c == "\\":
+            bs += 1
+        elif c == "\"":
+            j: int = 0
+            while j < bs * 2 + 1:
+                out = out + "\\"
+                j += 1
+            out = out + "\""
+            bs = 0
+        else:
+            j = 0
+            while j < bs:
+                out = out + "\\"
+                j += 1
+            bs = 0
+            out = out + c
+        i += 1
+    j = 0
+    while j < bs * 2:
+        out = out + "\\"
+        j += 1
+    out = out + "\""
+    return out
 
 
 def cli_win_wrap_cmd(cmd: str) -> str:
@@ -145,7 +173,7 @@ def cli_batch_one_win(fields: list[str]) -> int:
 
 
 def cli_target_assemble(spec: TargetSpec, sp: str, op: str, build: BuildContext) -> int:
-    cmd: str = build.tools.assembler() + " -o " + cli_shq(op) + " " + cli_shq(sp)
+    cmd: str = cli_tool_q(build.tools.assembler()) + " -o " + cli_shq(op) + " " + cli_shq(sp)
     w: int = os.system(cli_win_wrap_cmd(cmd))
     if w != 0:
         cli_err("target '" + spec.name + "' assembler failed" + CLI_NL + "       command: " + cmd)
@@ -202,14 +230,32 @@ def cli_target_link(spec: TargetSpec, objs: list[str], out: str, rt: str,
         tail += " " + cli_shq(lib)
     if spec.link_stack != "":
         tail += " " + spec.link_stack
-    cmd: str = build.tools.compiler() + " -o " + cli_shq(link_out) + ob + rt_flag + libs + tail
+    cmd: str = cli_tool_q(build.tools.compiler()) + " -o " + cli_shq(link_out) + ob + rt_flag + libs + tail
     w: int = os.system(cli_win_wrap_cmd(cmd))
     if w != 0:
         cli_err("target '" + spec.name + "' link failed" + CLI_NL + "       command: " + cmd)
         return 1
     if staged == 1:
-        os.rename(link_out, out)
+        cli_win_move_file(link_out, out)
     return 0
+
+
+def cli_win_move_file(src: str, dst: str) -> None:
+    # Replace the destination atomically when possible; fall back to copy+replace
+    # when TEMP and the output directory are on different volumes.
+    try:
+        os.replace(src, dst)
+        return
+    except OSError:
+        pass
+    tmp: str = dst + ".tmp." + str(os.getpid())
+    pkg_copy_file(src, tmp)
+    try:
+        os.replace(tmp, dst)
+    except OSError:
+        cli_rm(tmp)
+        raise
+    cli_rm(src)
 
 
 def cli_link_for(objs: list[str], out: str, rt: str, asan: bool, td: str, build: BuildContext) -> int:

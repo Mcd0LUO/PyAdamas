@@ -151,7 +151,16 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], nkw
             if len(arg_tys) > 0:
                 if kt.k != 'unknown' and arg_tys[0].k != 'unknown' and tc_assignable(self.classes, kt, arg_tys[0]) == 0:
                     self.fail(line, "dict key type is " + q(ty_name(kt)) + ", got " + q(ty_name(arg_tys[0])))
-            return vt
+            if vt.k == 'unknown':
+                return t_unknown()
+            if len(arg_tys) > 1:
+                dt0: Ty = arg_tys[1]
+                if dt0.k == 'unknown':
+                    return t_unknown()
+                if join_ty(vt, dt0).k != 'unknown':
+                    return join_ty(vt, dt0)
+                return t_union([vt, dt0])
+            return t_union([vt, Ty('none')])
         if name == 'keys':
             return t_list(kt)
         if name == 'values':
@@ -159,9 +168,22 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], nkw
         if name == 'items':
             return t_list(t_tuple([kt, vt]))
         if name == 'pop':
+            if len(arg_tys) > 1 and vt.k != 'unknown' and arg_tys[1].k != 'unknown':
+                if join_ty(vt, arg_tys[1]).k != 'unknown':
+                    return join_ty(vt, arg_tys[1])
+                return t_union([vt, arg_tys[1]])
             return vt
         if name == 'setdefault':
-            return vt
+            if vt.k == 'unknown':
+                return t_unknown()
+            if len(arg_tys) > 1:
+                dt1: Ty = arg_tys[1]
+                if dt1.k == 'unknown':
+                    return t_unknown()
+                if join_ty(vt, dt1).k != 'unknown':
+                    return join_ty(vt, dt1)
+                return t_union([vt, dt1])
+            return t_union([vt, Ty('none')])
         if name == 'update' or name == 'clear':
             return t_unknown()
         if name == 'copy':
@@ -314,6 +336,18 @@ def _Checker_builtin_ty(self: Checker, fname: str, arg_tys: list[Ty], arg_nodes:
                 return t_list(Ty('str'))
         return t_unknown()
     if fname == 'sum':
+        if len(arg_tys) > 0:
+            t0s: Ty = arg_tys[0]
+            if t0s.k == 'list' or t0s.k == 'tuple' or t0s.k == 'set':
+                if len(t0s.elems) > 0 and t0s.elems[0].k == 'float':
+                    return Ty('float')
+        if len(arg_tys) > 1 and arg_tys[1].k == 'float':
+            return Ty('float')
+        kws: int = 0
+        while kws < len(kw_names):
+            if kw_names[kws] == 'start' and kw_tys[kws].k == 'float':
+                return Ty('float')
+            kws += 1
         return Ty('int')
     if fname == 'isinstance' or fname == 'issubclass' or fname == 'hasattr' or fname == 'callable':
         return Ty('bool')
@@ -326,14 +360,41 @@ def _Checker_builtin_ty(self: Checker, fname: str, arg_tys: list[Ty], arg_nodes:
     if fname == 'repr' or fname == 'ascii' or fname == 'hex' or fname == 'bin' or fname == 'oct' or fname == 'format':
         return Ty('str')
     if fname == 'divmod':
+        if len(arg_tys) > 0 and (arg_tys[0].k == 'float' or (len(arg_tys) > 1 and arg_tys[1].k == 'float')):
+            return t_tuple([Ty('float'), Ty('float')])
         return t_tuple([Ty('int'), Ty('int')])
     # Low-level weakref primitives: _weakref_new returns an unknown side-table node
     # (not int); _weakref_count returns the live weakref count (int).
     if fname == '_weakref_count':
         return Ty('int')
-    if fname == 'round' or fname == 'pow':
+    if fname == 'round':
+        if len(arg_tys) > 0 and arg_tys[0].k == 'float':
+            has_nd: int = 0
+            if len(arg_tys) > 1:
+                if arg_tys[1].k == 'none':
+                    return Ty('int')
+                has_nd = 1
+            kr: int = 0
+            while kr < len(kw_names):
+                if kw_names[kr] == 'ndigits':
+                    if kw_tys[kr].k == 'none':
+                        return Ty('int')
+                    has_nd = 1
+                kr += 1
+            if has_nd == 1:
+                return Ty('float')
+            return Ty('int')
+        return Ty('int')
+    if fname == 'pow':
         if len(arg_tys) > 0 and arg_tys[0].k == 'float':
             return Ty('float')
+        if len(arg_tys) > 1 and arg_tys[1].k == 'float':
+            return Ty('float')
+        kp: int = 0
+        while kp < len(kw_names):
+            if (kw_names[kp] == 'base' or kw_names[kp] == 'exp') and kw_tys[kp].k == 'float':
+                return Ty('float')
+            kp += 1
         return Ty('int')
     if fname == 'list':
         if len(arg_tys) == 1:
@@ -549,6 +610,23 @@ def _Checker_terminates(self: Checker, st: Node) -> int:
     return 1 - (tc_flow_node(self, st) & 1)
 
 
+def tc_collect_nonlocals(stmts: list[Node], out: list[str]) -> None:
+    for st in stmts:
+        if st.kind == 'LEAF':
+            if st.head.startswith('Nonlocal '):
+                rest_nl: str = st.head[9:]
+                for nn in rest_nl.split(' '):
+                    if len(nn) > 0 and str_list_has(out, nn) == 0:
+                        out.append(nn)
+        elif st.kind == 'FUNCDEF' or st.kind == 'LAMBDA' or st.kind == 'CLASSDEF':
+            continue
+        else:
+            for g in st.groups:
+                tc_collect_nonlocals(g.kids, out)
+            if len(st.kids) > 0:
+                tc_collect_nonlocals(st.kids, out)
+
+
 def _Checker_check_funcdef(self: Checker, st: Node) -> None:
     nm: str = strip_async_name(harg(st.head))
     sig: FuncSig = self.find_func(nm)
@@ -594,6 +672,17 @@ def _Checker_check_funcdef(self: Checker, st: Node) -> None:
             else:
                 self.bind_scope(e[1:], t_list(t_unknown()))
     self.collect_targets(body)
+    nl_names: list[str] = []
+    tc_collect_nonlocals(body, nl_names)
+    if len(nl_names) > 0:
+        cur_scope: list[Var] = self.scopes[len(self.scopes) - 1]
+        keep_scope: list[Var] = []
+        ki: int = 0
+        while ki < len(cur_scope):
+            if str_list_has(nl_names, cur_scope[ki].name) == 0:
+                keep_scope.append(cur_scope[ki])
+            ki += 1
+        self.scopes[len(self.scopes) - 1] = keep_scope
     self.check_block(body)
     if sig.has_ret == 1 and sig.ret.k != 'unknown' and sig.ret.k != 'none':
         if not self.has_yield_in(body) and tc_assignable(self.classes, sig.ret, Ty('none')) == 0:

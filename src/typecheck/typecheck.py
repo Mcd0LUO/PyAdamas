@@ -93,6 +93,8 @@ def t_union(items: list[Ty]) -> Ty:
 
 def t_ann(t: Ty) -> Ty:
     t.locked = 1
+    for e in t.elems:
+        t_ann(e)
     return t
 
 
@@ -976,6 +978,14 @@ def pat_names(p: Pat, out: list[str]) -> None:
         if len(p.name) > 0 and p.name != '_':
             out.append(p.name)
         return
+
+def tc_scan_pat_names(src: str, out: list[str]) -> None:
+    try:
+        p: Pat = PatParser(pat_tokens(src)).parse_pat()
+        pat_names(p, out)
+    except ValueError:
+        return
+
 
 def str_list_idx(items: list[str], s: str) -> int:
     for i, item in enumerate(items):

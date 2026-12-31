@@ -37,8 +37,8 @@ live here.
 | [CPython compatibility](reference/compatibility.md) | Deliberate semantic differences, unsupported constructs, and verification methods | `tests/` |
 | [Targets](reference/targets.md) | Target platform matrix (`x86_64-sysv`, `x86_64-win64`) and cross-compilation | `runtime/`, `src/backend/` |
 | [Type narrowing](reference/type-narrowing.md) | `T \| None` narrowing patterns, false positives, and boundaries | `src/typecheck/` |
-| [Container boundary](reference/container-boundary.md) | Static/dynamic container boundary matrix, runtime checks, and failure guarantees | `src/lower/`, `runtime/rt_class.c` |
-| [Dynamic representation](reference/dynamic-representation.md) | 8-byte canonical singleton boxes and remaining container/ABI boundaries | `runtime/rt_any.c`, `runtime/rt_json.c`, `src/lower/` |
+| [Container boundary](reference/container-boundary.md) | Static/dynamic container boundary matrix, runtime checks, and failure guarantees | `src/lower/`, `runtime/selfhost/` |
+| [Dynamic representation](reference/dynamic-representation.md) | 8-byte canonical singleton boxes and remaining container/ABI boundaries | `runtime/selfhost/`, `runtime/rt_api_values.h`, `src/lower/` |
 | [Known issues](reference/known-issues.md) | Current limitations, semantic gaps, and workarounds | `src/`, `runtime/`, `stdlib/` |
 
 ## Design
@@ -55,8 +55,8 @@ live here.
 | [Cross-platform review](design/platform-review.md) | Target selection, ABI boundaries and Win64 incremental builds; status and design plan | `src/backend/`, `src/driver/`, `runtime/` |
 | [Runtime](design/runtime.md) | Object layout, RC header, ABI conventions, function table, memory model, and containers | `runtime/rt_*.c` |
 | [Runtime review](design/runtime-review.md) | Correctness fixes and module split plan; status and evidence | `runtime/`, `CMakeLists.txt` |
-| [Zero-cost exceptions](design/exceptions.md) | LSDA/personality design, unwinding contract, and phased implementation | `runtime/rt_personality.c`, `tests/exc/`, `tools/lsda_ref/` |
-| [Garbage collection](design/gc.md) | RC + cycle collector, concurrent cycle GC design, incremental marking, and Go GC study notes | `runtime/rt_core.c`, `runtime/rt_gc.c` |
+| [Zero-cost exceptions](design/exceptions.md) | LSDA/personality design, unwinding contract, and phased implementation | `runtime/rt_eh.c`, `runtime/rt_personality.c`, `tests/exc/`, `tools/lsda_ref/` |
+| [Garbage collection](design/gc.md) | RC + cycle collector, concurrent cycle GC design, incremental marking, and Go GC study notes | `runtime/rt_rc.c`, `runtime/rt_gc.c`, `runtime/selfhost/` |
 | [Virtual threads](design/vthread.md) | M=1 cooperative stackful threads, context switching, and GC across stacks | `runtime/rt_vthread.c`, `src/lower/vthread.py` |
 | [M:N concurrency](design/mn-concurrency.md) | True M:N concurrency without a GIL, per-M heaps, scheduling, and correctness points | `runtime/` |
 | [Network library](design/net.md) | C network library API, `go` primitive compatibility, UDP/DNS, and platform notes | `runtime/rt_net.c`, `stdlib/sigs/net.pysig` |

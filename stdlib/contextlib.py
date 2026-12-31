@@ -140,7 +140,7 @@ class suppress:
     def __enter__(self) -> None:
         return None
 
-    def __exit__(self, et: Any, ev: Any, tb: Any) -> bool:
+    def __exit__(self, et: str, ev: str, tb: str) -> bool:
         if et is None:
             return False
         for E in self._exceptions:

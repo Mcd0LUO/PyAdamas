@@ -141,7 +141,7 @@ def verify_resources(func: IRFunc, phase: str, effects: dict[str, str], edges: l
     for block in func.blocks:
         body: list[IRInst] = []
         for inst in block.insts:
-            if inst.op == "call.rt" and not inst.uses and runtime_entry(inst.operands.symbol).protocol in ("mark", "handler"):
+            if inst.op == "call.rt" and runtime_entry(inst.operands.symbol).protocol in ("mark", "handler", "cleanup"):
                 acquired = True
             body.append(inst)
             if verify_terminator(inst):

@@ -31,7 +31,9 @@ semantic gaps).
   containing `with`, rich exception instances, multi-argument or starred
   raises, `try` shapes not collected by the lowering, and Win64.
 - Exception objects, type matching, and the handler record stack remain owned
-  by `runtime/rt_exc.c`. This document covers the unwinding mechanism; object
+  by the runtime kernels (`runtime/selfhost/`, plus C glue in `runtime/rt_eh.c` and
+`runtime/rt_personality.c`); pre-migration `rt_exc.c` references below are
+historical paths. This document covers the unwinding mechanism; object
   layout and the runtime function table are in [runtime.md](runtime.md).
 
 ## Historical starting point: setjmp/longjmp

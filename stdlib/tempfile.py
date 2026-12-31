@@ -5,7 +5,8 @@ SpooledTemporaryFile / TemporaryDirectory / gettempdir / gettempdirb /
 gettempprefix / gettempprefixb / the tempdir global, and TMP_MAX. mkstemp goes
 through the C glue (stdlib/tempfile_glue.c) open(O_CREAT|O_EXCL|O_RDWR, 0600),
 matching CPython semantics, with 8-character random names from [a-z0-9_] (the
-CPython character set); mkdtemp retries on FileExistsError from os.mkdir.
+CPython character set); mkdtemp uses the same exclusive C primitive with mode 0700
+on POSIX (Windows inherits directory ACLs) and retries on EEXIST.
 
 Semantic boundaries:
 - mkstemp returns (fd, absolute path); the fd is wrapped with open(fd, mode) (the
@@ -134,12 +135,13 @@ def mkdtemp(suffix: object = None, prefix: object = None, dir: object = None) ->
     i = 0
     while i < TMP_MAX:
         name = _osp.join(d, p + _random_name() + s)
-        try:
-            os.mkdir(name)
+        rc = _c.mkdir_excl(name)
+        if rc == 0:
             return name
-        except FileExistsError:
+        if rc == -2:
             i += 1
             continue
+        _raise_os("mkdtemp", rc, name)
     raise FileExistsError("No usable temporary directory name found")
 
 

@@ -193,6 +193,9 @@ def main() -> int:
     except IndexError as e2:
         sys.stderr.write(str(e2) + chr(10))
         return 2
+    except RecursionError:
+        sys.stderr.write('maximum nesting depth exceeded' + chr(10))
+        return 2
 
 if __name__ == '__main__':
     sys.exit(main())

@@ -230,14 +230,25 @@ def _Checker_check_method_float_defaults(self: Checker, m: MethodInfo, line: int
 
 
 def _Checker_class_is_sub(self: Checker, child: str, base: str) -> bool:
-    ci: ClassInfo = self.find_class(child)
-    if ci.name == '':
-        return False
-    for b in ci.bases:
-        if b == base:
+    stack: list[str] = [child]
+    seen: list[str] = []
+    while len(stack) > 0:
+        cur: str = stack.pop()
+        if cur == base:
             return True
-        if self.class_is_sub(b, base):
-            return True
+        if str_list_has(seen, cur) == 1:
+            continue
+        seen.append(cur)
+        ci: ClassInfo = self.find_class(cur)
+        if ci.name == '':
+            continue
+        j: int = 0
+        while j < len(ci.bases):
+            b: str = ci.bases[j]
+            if b == base:
+                return True
+            stack.append(b)
+            j += 1
     return False
 
 
@@ -864,6 +875,10 @@ def _Checker_check_annassign(self: Checker, st: Node) -> None:
         name: str = harg(tgt.head)
         sc: list[Var] = self.cur_scope()
         v: Var = self.find_in(sc, name)
+        if v.name != '' and v.declared == 0 and v.ty.k != 'unknown':
+            if tc_assignable(self.classes, v.ty, annty) == 0:
+                if v.ty.k == 'float' or annty.k == 'float':
+                    self.fail(st.line, "cannot re-annotate variable '" + name + "' from '" + ty_name(v.ty) + "' to '" + ty_name(annty) + "'")
         if v.name != '' and v.declared == 1:
             if tc_assignable(self.classes, v.ty, annty) == 0:
                 self.fail(st.line, "cannot assign '" + ty_name(annty) + "' to '" + ty_name(v.ty) + "' variable '" + name + "' (annotated at line " + str(v.decl_line) + ")")

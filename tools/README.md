@@ -53,7 +53,7 @@ bash tools/checkall.sh --win64               # native Windows standalone accepta
 | `--micro` / `--case NAME.py` | 0 | Small dual-tier set or named cases; `--case` is repeatable |
 | `--quick` | 0 | Local core regression |
 | `--light` / `--no-fixedpoint` | 0 | Full dual-tier corpus and oracle comparison; no fixed point or cold self-build |
-| `--merge` | 1 | One cold self-build (22 units, no cache) + `REQUIRED+EXTRA` core dual-tier corpus (245 cases) + full oracle comparison |
+| `--merge` | 1 | One cold self-build (22 units, no cache) + `REQUIRED+EXTRA` core dual-tier corpus (294 cases) + full oracle comparison |
 | `--release` / `--full` | 3 + 3 | Full corpus and both cold three-generation fixed points |
 | `--fixedpoint` | fixed-point lane | Monolithic fixed point; add `--units` for the production partition or `--both` for both |
 | `--win64` | Win64 fixed point | Native Windows acceptance; default `build/win`, report `gate-win64.json` |

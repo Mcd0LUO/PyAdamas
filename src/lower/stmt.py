@@ -445,6 +445,12 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         base_u: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
         ktu: str = expr_type(m, env, tg.kids[1])
         idx_u: int = gen_expr(m, f, env, tg.kids[1])
+        # pa_dict_set takes one owned key reference; retain fresh heap keys.
+        if take_owned_fresh(m, f, idx_u, ktu, dict_vty(f, idx_u)) == 0:
+            if ktu == "unknown":
+                rc_inc_unknown(m, f, idx_u)
+            elif is_heap(m.imports, ktu) == 1:
+                rc_inc(m, f, idx_u)
         idx_u = coerce(m, f, idx_u, ktu, IR_INT)
         if vty == IR_FLOAT:
             v = e_call_rt(m, f, "pa_any_from_f64", "unknown", [v])

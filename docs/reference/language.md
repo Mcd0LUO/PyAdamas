@@ -1332,7 +1332,7 @@ The layering exists because the front end is wide and the back end is strict: `c
 
 ## Contiguous memory: `buffer(n)`
 
-`buffer(n)` allocates a block of **RC-managed contiguous memory** (`pa_buffer` in `runtime/rt_buffer.c`) with 8-byte scalar elements (`float`/`int`), zero-initialized; `buffer_i32(n)` / `buffer_f32(n)` are the 4-byte element versions. `len(buf)` and subscript reads/writes `buf[i]` / `buf[i] = v` are supported (out of bounds panics, same as `list`); slices, iteration, and `in` are **not** supported.
+`buffer(n)` allocates a block of **RC-managed contiguous memory** (`pa_buffer` in `runtime/selfhost/buffer_mod.py`) with 8-byte scalar elements (`float`/`int`), zero-initialized; `buffer_i32(n)` / `buffer_f32(n)` are the 4-byte element versions. `len(buf)` and subscript reads/writes `buf[i]` / `buf[i] = v` are supported (out of bounds panics, same as `list`); slices, iteration, and `in` are **not** supported.
 
 Lifetime: a `buffer` is an ordinary RC object - assigning it to a local variable holds a reference; it is released when leaving scope or being reassigned, and the GC sweep path releases its data too. **Manual free is neither needed nor possible.**
 

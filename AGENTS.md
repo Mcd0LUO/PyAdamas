@@ -58,7 +58,7 @@ bash tools/checkall.sh --win64   # native Windows only: standalone Win64 accepta
 ```
 
 - Tier combinations, `--base/--no-build/--linker/--resident`, `--win64` (Linux
-  CTest 9 items / Win64 7 items, `win_smoke` 60 items, full corpus, three-generation
+  CTest 8 items / Win64 3 items, `win_smoke` 60 items, full corpus, three-generation
   fixed point) and report semantics are described in
   [docs/development/testing.md](docs/development/testing.md); `--win64` writes
   `gate-win64.json` and does not replace Linux `--merge`.

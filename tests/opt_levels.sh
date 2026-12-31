@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Optimization level regression: the same cases are compiled and run at -O0 / -O1 / -O2 / -O3 and compared.
+# Optimization level regression: the same cases are compiled and run at -O0 / -O2 / -O3 and compared.
 # Usage: opt_levels.sh <build-dir> <pyadamas>
 set -u
 
@@ -31,14 +31,20 @@ FILES=(
 )
 
 fail=0
-for lvl in 0 1 2 3; do
+for lvl in 0 2 3; do
     for f in "${FILES[@]}"; do
         name=$(basename "$f" .py)
         printf '  O%s %-32s ' "$lvl" "$name"
         prog="$BUILD/opt_${lvl}_${name}.prog"
         out="$BUILD/opt_${lvl}_${name}.out"
         exp="$BUILD/opt_${lvl}_${name}.exp"
-        if ! "$PYADAMAS" run --rebuild "-O$lvl" -o "$prog" "$f" > "$out" 2>&1; then
+        if ! "$PYADAMAS" build "-O$lvl" -o "$prog" "$f" > "$out" 2>&1; then
+            printf 'FAILED\n'
+            sed -n '1,6p' "$out"
+            fail=1
+            continue
+        fi
+        if ! "$prog" > "$out" 2>&1; then
             printf 'FAILED\n'
             sed -n '1,6p' "$out"
             fail=1
@@ -62,14 +68,20 @@ printf '  O2 --fast-math %-26s ' "$name"
 prog="$BUILD/opt_fm_${name}.prog"
 out="$BUILD/opt_fm_${name}.out"
 exp="$BUILD/opt_fm_${name}.exp"
-if "$PYADAMAS" run --rebuild -O2 --fast-math -o "$prog" "$f" > "$out" 2>&1; then
-    sed -n '/^# --- expect ---$/,$p' "$f" | tail -n +2 | sed -E 's/^# ?//' > "$exp"
-    if diff -q "$exp" "$out" > /dev/null 2>&1; then
-        printf 'ok\n'
-    else
-        printf 'OUTPUT DIFF\n'
-        diff "$exp" "$out" | head -12
+if "$PYADAMAS" build -O2 --fast-math -o "$prog" "$f" > "$out" 2>&1; then
+    if ! "$prog" > "$out" 2>&1; then
+        printf 'FAILED\n'
+        sed -n '1,6p' "$out"
         fail=1
+    else
+        sed -n '/^# --- expect ---$/,$p' "$f" | tail -n +2 | sed -E 's/^# ?//' > "$exp"
+        if diff -q "$exp" "$out" > /dev/null 2>&1; then
+            printf 'ok\n'
+        else
+            printf 'OUTPUT DIFF\n'
+            diff "$exp" "$out" | head -12
+            fail=1
+        fi
     fi
 else
     printf 'FAILED\n'

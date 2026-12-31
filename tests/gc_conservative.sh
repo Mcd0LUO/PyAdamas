@@ -19,7 +19,7 @@ mkdir -p "$work/cache"
 
 src=tests/run/gc_conservative_equiv.py
 prog="$work/161.prog"
-if ! "$PA" build -O1 -o "$prog" "$src" > "$work/build.log" 2>&1; then
+if ! "$PA" build -O2 -o "$prog" "$src" > "$work/build.log" 2>&1; then
     echo "  build 161: FAILED"
     sed -n '1,6p' "$work/build.log"
     exit 1

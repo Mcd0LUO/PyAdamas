@@ -721,6 +721,16 @@ def scan_globals(m: IrMod, stmts: list[Node], out: list[str], hout: list[str]) -
                 scan_globals(m, st.groups[j].kids, out, hout)
                 j += 1
         elif k == "MATCH":
+            pj: int = 0
+            while pj < len(st.patterns):
+                pnames: list[str] = []
+                mt_scan_pat_names(st.patterns[pj], pnames)
+                pk: int = 0
+                while pk < len(pnames):
+                    scan_add_str(out, pnames[pk])
+                    scan_add_str(hout, pnames[pk])
+                    pk += 1
+                pj += 1
             j = 0
             while j < len(st.groups):
                 scan_globals(m, st.groups[j].kids, out, hout)

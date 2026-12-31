@@ -180,12 +180,19 @@ def boxed_optional(t: str) -> bool:
 
 def ty_union_domain(t: str) -> int:
     # True if type belongs to the unknown value domain (explicit union = Unknown + members;
-    # "X | None" is Optional with separate dispatch and does not count).
+    # a single "X | None" is Optional with separate dispatch and does not count).
     if t == "unknown":
         return 1
-    if t.find(" | ") < 0 or t.find(" | None") >= 0:
+    if t.find(" | ") < 0:
         return 0
-    if len(ty_union_split(t)) > 1:
+    parts: list[str] = ty_union_split(t)
+    nonnone: int = 0
+    i: int = 0
+    while i < len(parts):
+        if parts[i] != "None":
+            nonnone += 1
+        i += 1
+    if nonnone > 1:
         return 1
     return 0
 

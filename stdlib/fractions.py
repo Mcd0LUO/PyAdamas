@@ -306,8 +306,8 @@ class Fraction:
         return Fraction(abs(self.numerator), self.denominator)
 
     def __float__(self) -> float:
-        """Convert to float (numerator and denominator converted separately, then divided)."""
-        return float(self.numerator) / float(self.denominator)
+        """Convert to float using correctly rounded big-integer true division."""
+        return self.numerator / self.denominator
 
     def __int__(self) -> int:
         n: big = self.numerator

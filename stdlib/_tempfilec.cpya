@@ -7,3 +7,5 @@ link("tempfile_glue.c")
 def open_excl(path: str) -> int: pass
 @extern("pa_tempfile_strerror")
 def strerror(code: int) -> str: pass
+@extern("pa_tempfile_mkdir_excl")
+def mkdir_excl(path: str) -> int: pass

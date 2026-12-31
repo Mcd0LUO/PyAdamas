@@ -10,6 +10,8 @@ def _Parser___init__(self: Parser, toks: list[Tok]) -> None:
     self.err_end_line = 0
     self.err_end_col = 0
     self.walrus_ok = 1
+    self.comp_iter = 0
+    self.nest_depth = 0
     self.canonical_parse = 0
 
 
@@ -87,7 +89,11 @@ def _Parser_parse(self: Parser) -> Node:
 
 def _Parser_parse_statement(self: Parser) -> Node:
     line0: int = self.cur().line
+    self.nest_depth += 1
+    if self.nest_depth > 200:
+        raise ValueError('maximum nesting depth exceeded')
     n: Node = self.parse_statement_body()
+    self.nest_depth -= 1
     if n.line == 0:
         n.line = line0
     return n
@@ -866,6 +872,8 @@ def _Parser_parse_expr_list(self: Parser) -> Node:
 def _Parser_parse_namedexpr(self: Parser) -> Node:
     if self.cur().kind == 'NAME' and self.pk(1).kind == ':=':
         if self.walrus_ok == 0:
+            if self.comp_iter > 0:
+                raise ValueError('assignment expression cannot be used in a comprehension iterable expression')
             raise ValueError('assignment expression not allowed in this context')
         n: Node = new_node('BIN', 'NamedExpr')
         n.line = self.cur().line

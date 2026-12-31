@@ -78,7 +78,7 @@ def _Parser_parse_primary(self: Parser) -> Node:
                             st: Node = new_node('BIN', 'Starred')
                             st.line = ln_st
                             wc0: int = self.walrus_ok
-                            self.walrus_ok = 1
+                            self.walrus_ok = 0
                             st.kids.append(self.parse_namedexpr())
                             self.walrus_ok = wc0
                             call.kids.append(st)
@@ -113,7 +113,10 @@ def _Parser_parse_primary(self: Parser) -> Node:
                             if seen_kw == 1:
                                 raise ValueError('positional argument follows keyword argument')
                             wc3: int = self.walrus_ok
-                            self.walrus_ok = 1
+                            if self.comp_iter > 0:
+                                self.walrus_ok = 0
+                            else:
+                                self.walrus_ok = 1
                             call.kids.append(self.parse_namedexpr())
                             self.walrus_ok = wc3
                         if not self.eat(','):
@@ -154,7 +157,11 @@ def _Parser_parse_atom(self: Parser) -> Node:
     # without overwriting a child's existing line (parens preserve inner lines),
     # so lowering updates cur_line accurately across multiline constructs.
     ln: int = self.cur().line
+    self.nest_depth += 1
+    if self.nest_depth > 200:
+        raise ValueError('maximum nesting depth exceeded')
     n: Node = self.parse_atom_impl()
+    self.nest_depth -= 1
     if n.line == 0:
         n.line = ln
     return n
@@ -280,7 +287,10 @@ def _Parser_at_yield_end(self: Parser) -> bool:
 
 def _Parser_parse_paren(self: Parser) -> Node:
     w: int = self.walrus_ok
-    self.walrus_ok = 1
+    if self.comp_iter > 0:
+        self.walrus_ok = 0
+    else:
+        self.walrus_ok = 1
     self.adv()
     if self.at(')'):
         self.adv()
@@ -312,7 +322,10 @@ def _Parser_parse_paren(self: Parser) -> Node:
 
 def _Parser_parse_list_or_comp(self: Parser) -> Node:
     w: int = self.walrus_ok
-    self.walrus_ok = 1
+    if self.comp_iter > 0:
+        self.walrus_ok = 0
+    else:
+        self.walrus_ok = 1
     self.adv()
     if self.at(']'):
         self.adv()
@@ -340,7 +353,10 @@ def _Parser_parse_list_or_comp(self: Parser) -> Node:
 
 def _Parser_parse_dict_or_set(self: Parser) -> Node:
     w: int = self.walrus_ok
-    self.walrus_ok = 1
+    if self.comp_iter > 0:
+        self.walrus_ok = 0
+    else:
+        self.walrus_ok = 1
     self.adv()
     if self.at('}'):
         self.adv()
@@ -426,7 +442,11 @@ def _Parser_parse_comp_for(self: Parser) -> Node:
     self.expect('for')
     one_group(n, 'target:', self.parse_target_list())
     self.expect('in')
-    one_group(n, 'iter:', self.parse_or())
+    ci: int = self.comp_iter
+    self.comp_iter = ci + 1
+    itn: Node = self.parse_or()
+    self.comp_iter = ci
+    one_group(n, 'iter:', itn)
     while self.at('if'):
         self.adv()
         one_group(n, 'if:', self.parse_or())
@@ -765,7 +785,10 @@ def _Parser_parse_fstring_expr(self: Parser) -> Node:
 
 def _Parser_parse_subscript_slice(self: Parser) -> Node:
     w: int = self.walrus_ok
-    self.walrus_ok = 1
+    if self.comp_iter > 0:
+        self.walrus_ok = 0
+    else:
+        self.walrus_ok = 1
     first: Node = Node()
     has_first: bool = False
     if not self.at(':'):

@@ -1,5 +1,9 @@
 # Known Issues and Limitations
 
+> Historical entries below cite pre-migration C runtime paths such as
+> `runtime/rt_any.c`; the runtime kernels now live under `runtime/selfhost/` with
+> public declarations in `runtime/rt_api_*.h` and remaining C units in `runtime/`.
+
 This page summarizes compiler issues found while dogfooding PyAdamas against the
 pya numpy-style workload (pya-dogfood), together with the limitations and
 workarounds that remain. There are currently no numbered blocking issues. For

@@ -399,28 +399,66 @@ def with_emit_exit_call(m: IrMod, f: IrFn, mgr_slot: int, exit_slot: int,
     # slot type after t_unknown). Heap __exit__ results go to the temp stack via def_heap.
     ptys: list[str] = with_method_ptys(m.imports, f.slot_ty[mgr_slot], "__exit__", nargs)
     args: list[int] = []
+    accepted: int = 0
     i: int = 0
+    # Legacy string ABI stays active when lang-gaps is off or the parameter is
+    # annotated str/other static types; lang-gaps dynamic __exit__ params get
+    # real exception class/value objects.
+    lg: int = m.facts.language_gaps
     while i < nargs:
         if exceptional == 1 and i == 0:
-            ts: int = e_call_rt(m, f, "pa_exc_type_name", IR_STR, [])
-            if ptys[i] != "":
-                ts = coerce(m, f, ts, IR_STR, ptys[i])
-            # push_temp: into the temp stack but not fresh (not a newly allocated value).
-            rc_temp_push_borrowed(m, f, ts)
-            args.append(ts)
+            real0: int = 0
+            if lg == 1 and (ptys[i] == "" or ptys[i] == "unknown" or ptys[i] == "object" or ptys[i] == "Any"):
+                real0 = 1
+            if real0 == 0:
+                ts: int = e_call_rt(m, f, "pa_exc_type_name", IR_STR, [])
+                if ptys[i] != "":
+                    ts = coerce(m, f, ts, IR_STR, ptys[i])
+                rc_temp_push_borrowed(m, f, ts)
+                args.append(ts)
+            else:
+                tn: int = e_call_rt(m, f, "pa_exc_type_name", IR_STR, [])
+                rc_temp_push_borrowed(m, f, tn)
+                eco: int = e_call_rt(m, f, "pa_exc_class_obj", "type[object]", [tn])
+                rc_temp_push(m, f, eco)
+                if ptys[i] != "" and ptys[i] != "unknown" and ptys[i] != "object" and ptys[i] != "Any":
+                    eco = coerce(m, f, eco, "type[object]", ptys[i])
+                args.append(eco)
         elif exceptional == 1 and i == 1:
-            ms: int = e_call_rt(m, f, "pa_exc_message", IR_STR, [])
-            if ptys[i] != "":
-                ms = coerce(m, f, ms, IR_STR, ptys[i])
-            rc_temp_push_borrowed(m, f, ms)
-            args.append(ms)
+            pty1: str = ptys[i]
+            real1: int = 0
+            richx: int = 0
+            if lg == 1 and (pty1 == "" or pty1 == "unknown" or pty1 == "object" or pty1 == "Any"):
+                real1 = 1
+            elif lg == 1 and pty1 != "":
+                ci_r: int = cls_find(m.imports, pty1)
+                if ci_r >= 0 and m.imports.registry.items[ci_r].is_exc == 1 and m.imports.registry.items[ci_r].rich == 1:
+                    richx = 1
+                    real1 = 1
+            if real1 == 0:
+                ms: int = e_call_rt(m, f, "pa_exc_message", IR_STR, [])
+                if pty1 != "":
+                    ms = coerce(m, f, ms, IR_STR, pty1)
+                rc_temp_push_borrowed(m, f, ms)
+                args.append(ms)
+            else:
+                ev: int = 0
+                if richx == 1:
+                    ev = e_call_rt(m, f, "pa_exc_accept_instance", pty1, [])
+                else:
+                    ev = e_call_rt(m, f, "pa_exc_accept_value", IR_EXC, [])
+                accepted = 1
+                rc_temp_push(m, f, ev)
+                if pty1 != "" and pty1 != "unknown" and pty1 != "object" and pty1 != "Any" and pty1 != IR_EXC and richx == 0:
+                    ev = coerce(m, f, ev, IR_EXC, pty1)
+                args.append(ev)
         else:
             nv: int = e_const_none(m, f)
             if ptys[i] != "":
                 nv = coerce(m, f, nv, IR_NONE, ptys[i])
             args.append(nv)
         i += 1
-    if exceptional == 1:
+    if exceptional == 1 and accepted == 0:
         # emit_exit_call: __exit__ may throw and catch exceptions itself. Extract args
         # first, then move the original exception into its own scope (returned str is a fresh
         # heap string, released directly).

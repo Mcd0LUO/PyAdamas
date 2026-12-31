@@ -44,6 +44,12 @@ def cli_rmdir(d: str) -> None:
     if os.path.isdir(d):
         os.rmdir(d)
 
+def cli_tool_q(name: str) -> str:
+    # Quote explicit tool paths with separators; leave "gcc -c" style commands intact.
+    if name.find("\\") >= 0 or name.find("/") >= 0:
+        return cli_shq(name)
+    return name
+
 def cli_err(msg: str) -> None:
     sys.stderr.write("pyadamas: error: " + msg + CLI_NL)
 
@@ -182,13 +188,33 @@ def cli_tmp_base() -> str:
 
 
 def cli_tmp_dir(tag: str) -> str:
-    td: str = cli_tmp_base() + "/pyadamas-sh-" + tag + "-" + str(os.getpid())
-    os.makedirs(td, True)
-    return td
+    # Create a private directory exclusively; never reuse a pre-created symlink.
+    base: str = cli_tmp_base()
+    n: int = 0
+    while n < 1000:
+        td: str = base + "/pyadamas-sh-" + tag + "-" + str(os.getpid()) + "-" + str(n)
+        ok: int = 0
+        try:
+            os.mkdir(td)
+            ok = 1
+        except OSError:
+            ok = 0
+        if ok == 1:
+            try:
+                os.chmod(td, 448)
+            except OSError:
+                pass
+            return td
+        n += 1
+    td2: str = base + "/pyadamas-sh-" + tag + "-" + str(os.getpid()) + "-fallback"
+    os.makedirs(td2, False)
+    return td2
 
 
 def cli_tmp_clean(td: str) -> None:
     # Link plans, glue objects and other intermediates live in td too.
+    if os.path.islink(td):
+        return
     if os.path.isdir(td):
         for nm in os.listdir(td):
             cli_rm(td + "/" + nm)

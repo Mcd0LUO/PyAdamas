@@ -210,6 +210,67 @@ def _keyed(values: list, key: object) -> list:
     return ks
 
 
+def _keyed_sort(ks: list, items: list, desc: bool) -> None:
+    """Stable O(n log n) merge sort on parallel key/element lists."""
+    n = len(ks)
+    if n < 2:
+        return
+    tmpk: list = []
+    tmpi: list = []
+    i = 0
+    while i < n:
+        tmpk.append(ks[i])
+        tmpi.append(items[i])
+        i += 1
+    width = 1
+    while width < n:
+        left = 0
+        while left < n:
+            mid = left + width
+            if mid > n:
+                mid = n
+            right = left + width + width
+            if right > n:
+                right = n
+            a = left
+            b = mid
+            k = left
+            while a < mid and b < right:
+                take_left = True
+                if desc:
+                    if ks[a] < ks[b]:
+                        take_left = False
+                else:
+                    if ks[a] > ks[b]:
+                        take_left = False
+                if take_left:
+                    tmpk[k] = ks[a]
+                    tmpi[k] = items[a]
+                    a += 1
+                else:
+                    tmpk[k] = ks[b]
+                    tmpi[k] = items[b]
+                    b += 1
+                k += 1
+            while a < mid:
+                tmpk[k] = ks[a]
+                tmpi[k] = items[a]
+                a += 1
+                k += 1
+            while b < right:
+                tmpk[k] = ks[b]
+                tmpi[k] = items[b]
+                b += 1
+                k += 1
+            left = right
+        i = 0
+        while i < n:
+            ks[i] = tmpk[i]
+            items[i] = tmpi[i]
+            i += 1
+        width = width * 2
+
+
 def nlargest(n: int, iterable: list, key: object = None) -> list:
     if n <= 0:
         return []
@@ -222,18 +283,13 @@ def nlargest(n: int, iterable: list, key: object = None) -> list:
         out.reverse()
         return out
     # key= path: stable descending sort by key value, returning the original
-    # elements (CPython's sorted(iterable, key=key, reverse=True)[:n], with ties in
-    # input order). Parallel lists plus a stable insertion sort: adjacent swaps
-    # used to reorder tied elements.
+    # elements (ties keep input order).
     ks: list = []
     items: list = []
     for x in iterable:
-        k = key(x)
-        pos = len(items)
-        while pos > 0 and k > ks[pos - 1]:
-            pos -= 1
-        ks.insert(pos, k)
-        items.insert(pos, x)
+        ks.append(key(x))
+        items.append(x)
+    _keyed_sort(ks, items, True)
     cnt = n
     if cnt > len(items):
         cnt = len(items)
@@ -248,18 +304,13 @@ def nsmallest(n: int, iterable: list, key: object = None) -> list:
         if n >= len(xs):
             return xs
         return xs[:n]
-    # key= path: stable ascending sort by key value (CPython's
-    # sorted(key=key)[:n]), with tied elements in input order. Parallel lists plus
-    # a stable insertion sort.
+    # key= path: stable ascending sort by key value (ties keep input order).
     ks: list = []
     items: list = []
     for x in iterable:
-        k = key(x)
-        pos = len(items)
-        while pos > 0 and k < ks[pos - 1]:
-            pos -= 1
-        ks.insert(pos, k)
-        items.insert(pos, x)
+        ks.append(key(x))
+        items.append(x)
+    _keyed_sort(ks, items, False)
     cnt = n
     if cnt > len(items):
         cnt = len(items)

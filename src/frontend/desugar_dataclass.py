@@ -55,6 +55,13 @@ def dc_clone(n: Node) -> Node:
 def dc_attr(base: Node, name: str) -> Node:
     return mk_bin('Attribute(.' + name + ')', [base])
 
+def dc_mk_call(func: Node, args: list[Node]) -> Node:
+    n: Node = new_node('CALL', 'Call')
+    add_group(n, 'func:', [func])
+    if args:
+        add_group(n, 'args:', args)
+    return n
+
 def dc_compare(left: Node, op: str, right: Node) -> Node:
     n: Node = mk_group_node('CMP', 'Compare')
     n.kids = [left, right]
@@ -128,6 +135,12 @@ def dc_annassign(target: Node, ann: Node, val: Node, has_val: int) -> Node:
         n.groups.append(mk_group('value:', [val]))
     return n
 
+def dc_has_method(body: list[Node], name: str) -> int:
+    for b in body:
+        if b.kind == 'FUNCDEF' and head_args(b.head) == name:
+            return 1
+    return 0
+
 def dc_callee_name(v: Node) -> str:
     if v.kind != 'CALL':
         return ''
@@ -135,7 +148,10 @@ def dc_callee_name(v: Node) -> str:
         if g.label == 'func:' and len(g.kids) > 0:
             f: Node = g.kids[0]
             if f.kind == 'LEAF':
-                return desugar_name_of(f)
+                nm: str = desugar_name_of(f)
+                if dc0_has_str(DC0_FROM_FIELD, nm) == 1:
+                    return 'field'
+                return nm
             if f.kind == 'BIN' and attr_of(f) == 'field':
                 return 'field'
     return ''
@@ -204,11 +220,41 @@ def dc_set_value(stmt: Node, val: Node) -> None:
         return
     stmt.groups[i].kids = [val]
 
+def dc_bool_const_node(n: Node) -> int:
+    if n.kind == 'LEAF':
+        if n.head == 'Constant(True)' or n.head == 'Name(True)':
+            return 1
+        if n.head == 'Constant(False)' or n.head == 'Name(False)':
+            return 0
+    return -1
+
 def expand_dc_class(st: Node, cur_fn: str) -> None:
     is_dc: bool = False
+    opt_init: int = 1
+    opt_repr: int = 1
+    opt_eq: int = 1
     for dec in st.decorators:
         if dc_is_dataclass_decorator(dec) == 1:
             is_dc = True
+            if dec.kind == 'CALL':
+                for g in dec.groups:
+                    if g.label == 'args:' and len(g.kids) > 0:
+                        raise ValueError('dataclass positional options are not supported')
+                    if g.label.startswith('keyword '):
+                        kn: str = g.label[8:len(g.label) - 1]
+                        if kn != 'init' and kn != 'repr' and kn != 'eq' and kn != 'frozen':
+                            raise ValueError('dataclass option ' + kn + ' is not supported')
+                        bv: int = -1
+                        if len(g.kids) > 0:
+                            bv = dc_bool_const_node(g.kids[0])
+                        if bv < 0:
+                            raise ValueError('dataclass option ' + kn + ' requires a bool constant')
+                        if kn == 'init' and bv == 0:
+                            opt_init = 0
+                        elif kn == 'repr' and bv == 0:
+                            opt_repr = 0
+                        elif kn == 'eq' and bv == 0:
+                            opt_eq = 0
     if not is_dc:
         return
     cname: str = class_name(st)
@@ -240,6 +286,12 @@ def expand_dc_class(st: Node, cur_fn: str) -> None:
         if desugar_has_group(bst, 'value:'):
             rec.has_val = 1
         fields.append(rec)
+    if opt_init == 0:
+        has_init = True
+    if opt_repr == 0:
+        has_repr = True
+    if opt_eq == 0:
+        has_eq = True
     # field() descriptor: clone default into class initializer, or move factory into __init__.
     for rec in fields:
         if rec.has_val == 0:
@@ -282,6 +334,8 @@ def expand_dc_class(st: Node, cur_fn: str) -> None:
                 stmts.append(dc_ifstmt(cond, [as1], [as2]))
             else:
                 stmts.append(mk_assign(dc_attr(mk_name('self'), rec2.name), mk_name(rec2.name)))
+        if dc_has_method(body, '__post_init__') == 1:
+            stmts.append(mk_bin('ExprStmt', [dc_mk_call(dc_attr(mk_name('self'), '__post_init__'), [])]))
         if not stmts:
             stmts.append(leaf('Pass'))
         body.append(dc_funcdef('__init__', params, mk_name('None'), stmts, dflts, anns))
@@ -341,6 +395,7 @@ def desugar_module(m: Node, dc: int = 1, srcpath: str = "") -> None:
     d.srcpath = srcpath
     d.run(m)
     if dc == 1:
+        dc0_collect_imports(m)
         expand_dc_list(m.kids, '')
         return
     # dc=0 adds only the dataclass subset not modeled directly by lowering (factory/asdict/const defaults).
@@ -434,10 +489,13 @@ def dc0_collect_imports(m: Node) -> None:
             i: int = 0
             while i < len(st.labels):
                 lb: str = st.labels[i]
+                local: str = lb
+                if i < len(st.imp_names) and st.imp_names[i] != '':
+                    local = st.imp_names[i]
                 if lb == 'asdict':
-                    DC0_FROM_ASDICT.append(lb)
+                    DC0_FROM_ASDICT.append(local)
                 elif lb == 'field':
-                    DC0_FROM_FIELD.append(lb)
+                    DC0_FROM_FIELD.append(local)
                 i += 1
         elif h.startswith('Import '):
             dc0_import_aliases(h)
@@ -447,10 +505,11 @@ def dc0_scan_names(n: Node, out: list[str]) -> None:
     if n.kind == 'LEAF':
         # Only these two imports can be elided below. Do not build a
         # quadratic unique-name list for every identifier in the module.
-        if n.head == "Name(field)" or n.head == "Name(asdict)":
-            nm: str = desugar_name_of(n)
-            if dc0_has_str(out, nm) == 0:
-                out.append(nm)
+        if n.head.startswith('Name('):
+            nm0: str = desugar_name_of(n)
+            if dc0_has_str(DC0_FROM_FIELD, nm0) == 1 or dc0_has_str(DC0_FROM_ASDICT, nm0) == 1:
+                if dc0_has_str(out, nm0) == 0:
+                    out.append(nm0)
         return
     for k in n.kids:
         dc0_scan_names(k, out)
@@ -740,6 +799,8 @@ def dc0_expand_class(st: Node, field_ok: int) -> None:
             stmts.append(dc_ifstmt(cond, [as1], [as2]))
         else:
             stmts.append(mk_assign(dc_attr(mk_name('self'), rec4.name), mk_name(rec4.name)))
+    if dc_has_method(body, '__post_init__') == 1:
+        stmts.append(mk_bin('ExprStmt', [dc_mk_call(dc_attr(mk_name('self'), '__post_init__'), [])]))
     add_group(fn, 'body:', stmts)
     body.append(fn)
     if has_set and not has_repr:
@@ -755,11 +816,17 @@ def dc0_prepare(m: Node) -> None:
     if len(DC0_FROM_ASDICT) == 0 and len(DC0_MOD_ALIASES) == 0 and dc0_module_needs(m) == 0:
         return
     asdict_ok: bool = True
-    if len(DC0_FROM_ASDICT) > 0 and dc0_shadowed(m, 'asdict') == 1:
-        asdict_ok = False
+    ai: int = 0
+    while ai < len(DC0_FROM_ASDICT):
+        if dc0_shadowed(m, DC0_FROM_ASDICT[ai]) == 1:
+            asdict_ok = False
+        ai += 1
     field_ok: int = 1
-    if dc0_shadowed(m, 'field') == 1:
-        field_ok = 0
+    fi: int = 0
+    while fi < len(DC0_FROM_FIELD):
+        if dc0_shadowed(m, DC0_FROM_FIELD[fi]) == 1:
+            field_ok = 0
+        fi += 1
     if asdict_ok and (len(DC0_FROM_ASDICT) > 0 or len(DC0_MOD_ALIASES) > 0):
         dc0_rewrite_calls(m)
     for st in m.kids:
@@ -775,20 +842,30 @@ def dc0_prepare(m: Node) -> None:
         h: str = st.head
         if h == 'ImportFrom(dataclasses)':
             nl: list[str] = []
+            ni: list[str] = []
             changed: bool = False
-            for lb in st.labels:
-                if lb == 'asdict' and dc0_has_str(used, 'asdict') == 0:
+            ii: int = 0
+            while ii < len(st.labels):
+                lb: str = st.labels[ii]
+                local: str = lb
+                if ii < len(st.imp_names) and st.imp_names[ii] != '':
+                    local = st.imp_names[ii]
+                drop: int = 0
+                if lb == 'asdict' and dc0_has_str(used, local) == 0:
+                    drop = 1
+                if lb == 'field' and dc0_has_str(used, local) == 0:
+                    drop = 1
+                if drop == 1:
                     changed = True
-                    continue
-                if lb == 'field' and dc0_has_str(used, 'field') == 0:
-                    changed = True
-                    continue
-                nl.append(lb)
+                else:
+                    nl.append(lb)
+                    ni.append(local)
+                ii += 1
             if changed:
-                if not nl:
+                if len(nl) == 0:
                     continue
                 st.labels = nl
-                st.imp_names = nl
+                st.imp_names = ni
             out.append(st)
             continue
         if h == 'Import dataclasses' or h.startswith('Import dataclasses as '):

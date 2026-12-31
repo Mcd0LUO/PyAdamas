@@ -273,6 +273,14 @@ def mt_parse_pattern(text: str) -> MPat:
         raise ValueError('trailing tokens in match pattern')
     return p
 
+def mt_scan_pat_names(src: str, out: list[str]) -> None:
+    p: MPat = MPat()
+    try:
+        p = mt_parse_pattern(src)
+    except ValueError:
+        return
+    mt_pat_names(p, out)
+
 def mt_pat_names(p: MPat, out: list[str]) -> None:
     k: str = p.kind
     if k in ('capture', 'star', 'dstar'):

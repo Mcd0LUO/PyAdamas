@@ -494,21 +494,35 @@ def _probe_matches(d: int, stored: int, key: int, kind: int) -> int:
 
 
 def _lookup_kind(d: int, key: int, h: int, kind: int) -> int:
-    icap = _rd32(d + 36)
-    index = _rd64(d + 16)
-    entries = _rd64(d + 8)
-    mask = icap - 1
-    i = h & mask
-    while 1 == 1:
-        slot = _rd32(index + i * 4)
-        if slot == 0:
+    # A custom __eq__ may resize or mutate the dict; restart on version change.
+    restarts: int = 0
+    while restarts < 16:
+        icap = _rd32(d + 36)
+        index = _rd64(d + 16)
+        entries = _rd64(d + 8)
+        mask = icap - 1
+        ver = _rd64(d + 104)
+        i = h & mask
+        changed = 0
+        while 1 == 1:
+            slot = _rd32(index + i * 4)
+            if slot == 0:
+                return -1
+            if slot != -1 and _idx_tag_eq(slot, h) != 0:
+                e = _idx_entry(slot)
+                ent = entries + e * 32
+                if _rd64(ent) == h:
+                    hit = _probe_matches(d, _rd64(ent + 8), key, kind)
+                    if _rd64(d + 104) != ver:
+                        changed = 1
+                        break
+                    if hit != 0:
+                        return e
+            i = (i + 1) & mask
+        if changed == 0:
             return -1
-        if slot != -1 and _idx_tag_eq(slot, h) != 0:
-            e = _idx_entry(slot)
-            ent = entries + e * 32
-            if _rd64(ent) == h and _probe_matches(d, _rd64(ent + 8), key, kind) != 0:
-                return e
-        i = (i + 1) & mask
+        restarts += 1
+    rt.pa_raise_c("RuntimeError", "dictionary changed during lookup")
     return -1
 
 
@@ -517,25 +531,38 @@ def _lookup(d: int, key: int, h: int) -> int:
 
 
 def _lookup_place(d: int, key: int, h: int, place_a: int) -> int:
-    icap = _rd32(d + 36)
-    index = _rd64(d + 16)
-    entries = _rd64(d + 8)
-    mask = icap - 1
-    i = h & mask
-    tomb = -1
-    while 1 == 1:
-        slot = _rd32(index + i * 4)
-        if slot == 0:
-            _wr64(place_a, tomb if tomb >= 0 else i)
+    restarts: int = 0
+    while restarts < 16:
+        icap = _rd32(d + 36)
+        index = _rd64(d + 16)
+        entries = _rd64(d + 8)
+        mask = icap - 1
+        ver = _rd64(d + 104)
+        i = h & mask
+        tomb = -1
+        changed = 0
+        while 1 == 1:
+            slot = _rd32(index + i * 4)
+            if slot == 0:
+                _wr64(place_a, tomb if tomb >= 0 else i)
+                return -1
+            if slot != -1 and _idx_tag_eq(slot, h) != 0:
+                e = _idx_entry(slot)
+                ent = entries + e * 32
+                if _rd64(ent) == h:
+                    hit = _key_matches(d, _rd64(ent + 8), key)
+                    if _rd64(d + 104) != ver:
+                        changed = 1
+                        break
+                    if hit != 0:
+                        return e
+            elif slot == -1 and tomb < 0:
+                tomb = i
+            i = (i + 1) & mask
+        if changed == 0:
             return -1
-        if slot != -1 and _idx_tag_eq(slot, h) != 0:
-            e = _idx_entry(slot)
-            ent = entries + e * 32
-            if _rd64(ent) == h and _key_matches(d, _rd64(ent + 8), key) != 0:
-                return e
-        elif slot == -1 and tomb < 0:
-            tomb = i
-        i = (i + 1) & mask
+        restarts += 1
+    rt.pa_raise_c("RuntimeError", "dictionary changed during lookup")
     return -1
 
 
@@ -792,6 +819,7 @@ def _erase(d: int, e: int) -> None:
     _wr32(index + s * 4, -1)
     _wr32(d + 44, _rd32(d + 44) + 1)
     _wr64(d + 0, _rd64(d + 0) - 1)
+    _wr64(d + 104, _rd64(d + 104) + 1)
     _wr32(d + 52, -1)
     _wr64(ent, 0)
     _wr64(ent + 8, _rd32(d + 48))
@@ -1701,7 +1729,6 @@ def pa_dict_remove(d: int, key: int, missing_ok: int) -> None:
         if missing_ok == 0:
             rt.pa_raise_c("KeyError", "key not found")
         return
-    _wr64(d + 104, _rd64(d + 104) + 1)
     _own_dec(_rd32(d + 72), v)
 
 

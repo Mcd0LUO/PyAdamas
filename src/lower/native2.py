@@ -430,6 +430,10 @@ def rnd_sample_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         want = 1
     if len(ar) != want:
         unsup("random." + member + "() positional argument count")
+    et: str = rnd_elem_ty(m, env, n)
+    if et == "":
+        et = "unknown"
+    seq: int = rnd_seq(m, f, env, ar[0])
     kv: int = e_const_int(m, f, 1)
     if member == "sample":
         kty: str = expr_type(m, env, ar[1])
@@ -446,10 +450,6 @@ def rnd_sample_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
                 kwty: str = expr_type(m, env, kn)
                 kv = coerce(m, f, gen_expr(m, f, env, kn), kwty, IR_INT)
             j += 1
-    et: str = rnd_elem_ty(m, env, n)
-    if et == "":
-        et = "unknown"
-    seq: int = rnd_seq(m, f, env, ar[0])
     sym: str = "pa_random_sample"
     if member == "choices":
         sym = "pa_random_choices"

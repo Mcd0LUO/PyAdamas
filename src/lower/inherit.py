@@ -241,6 +241,24 @@ def dc_init_node(st: Node, bs: list[Node]) -> Node:
         one_group(an, "value:", new_node("LEAF", "Name(" + fnames[k] + ")"))
         body2.append(an)
         k += 1
+    has_post: bool = False
+    jp: int = 0
+    while jp < len(bs):
+        bp: Node = bs[jp]
+        if bp.kind == "FUNCDEF" and head_args(bp.head) == "__post_init__":
+            has_post = True
+        jp += 1
+    if has_post:
+        pc: Node = new_node("CALL", "Call")
+        pc.line = st.line
+        pfn: Node = new_node("BIN", "Attribute(.__post_init__)")
+        pfn.kids.append(new_node("LEAF", "Name(self)"))
+        add_group(pc, "func:", [pfn])
+        add_group(pc, "args:", [])
+        pcs: Node = new_node("BIN", "ExprStmt")
+        pcs.line = st.line
+        pcs.kids.append(pc)
+        body2.append(pcs)
     if not body2:
         ps: Node = new_node("LEAF", "Pass")
         ps.line = st.line

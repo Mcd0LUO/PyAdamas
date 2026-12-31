@@ -649,7 +649,28 @@ def natcls_ctor_deque(m: IrMod, f: IrFn, env: Env, n: Node, sym: str, ret: str) 
         v0: int = e_call_rt(m, f, "pa_deque_new", ret, [maxlen])
         natcls_push_ret(m, f, v0, ret)
         return v0
+    ity: str = expr_type(m, env, args[0])
     items: int = gen_expr(m, f, env, args[0])
+    if ty_is_list_ty(ity) == 0:
+        conv: str = "pa_any_iter_list"
+        cty: str = "list[unknown]"
+        if ity == IR_STR:
+            conv = "pa_str_to_list"
+            cty = "list[str]"
+        elif ity == "bytes":
+            conv = "pa_bytes_to_list"
+            cty = "list[int]"
+        elif ty_is_range_ty(ity):
+            conv = "pa_range_to_list"
+            cty = "list[int]"
+        elif ty_is_dict_ty(ity) or ty_is_set_ty(ity):
+            conv = "pa_dict_keys"
+            et0: str = seq_elem_ty_l(m.imports, ity)
+            cty = "list[" + (et0 if et0 != "" else "unknown") + "]"
+        elif ity != "unknown" and ty_is_tuple_ty(ity) == 0 and generator_elem_ty(ity) == "":
+            unsup("collections.deque() iterable type " + ity)
+        items = e_call_rt(m, f, conv, cty, [items])
+        rc_temp_push(m, f, items)
     v1: int = e_call_rt(m, f, "pa_deque_from_list", ret, [items, maxlen])
     natcls_push_ret(m, f, v1, ret)
     return v1

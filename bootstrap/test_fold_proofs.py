@@ -1,10 +1,18 @@
 """Regression proofs for global folding and unsigned conversion rounding."""
 import io
+import os
 from pathlib import Path
 import struct
 import sys
 import unittest
 from unittest.mock import patch
+
+
+class _FakeOS:
+    replace = staticmethod(lambda *args: None)
+
+    def __getattr__(self, name):
+        return getattr(os, name)
 
 
 class FoldProofs(unittest.TestCase):
@@ -96,7 +104,7 @@ bb3 (join):
                     ctx = ns["ModuleContext"](b, "")
                     out = Sink()
                     with patch.dict(ns, {"read_source": lambda path: src, "open": lambda *args: out,
-                                         "pc_worker_count": lambda *args: 1}):
+                                         "os": _FakeOS(), "pc_worker_count": lambda *args: 1}):
                         self.assertEqual(ns["pc_compile_file"](ctx, "input.py", "out.s", False), 0)
                     asm = out.getvalue()
                     self.assertNotIn("0x43e0000000000000", asm)

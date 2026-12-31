@@ -206,7 +206,10 @@ class GzipFile:
     _mtime: int
     _rbuf: bytes
     _rpos: int
+    _tbuf: str
+    _tpos: int
     _loaded: bool
+    _tloaded: bool
     _wparts: list[bytes]
     _wlen: int
 
@@ -229,7 +232,10 @@ class GzipFile:
         self._mtime = mtime
         self._rbuf = b""
         self._rpos = 0
+        self._tbuf = ""
+        self._tpos = 0
         self._loaded = False
+        self._tloaded = False
         self._wparts = []
         self._wlen = 0
 
@@ -239,6 +245,13 @@ class GzipFile:
         raw = _gzipio.read_bin(self.name)
         self._rbuf = _decompress_members(raw, True)
         self._loaded = True
+
+    def _load_text(self) -> str:
+        self._load()
+        if not self._tloaded:
+            self._tbuf = _universal(self._rbuf.decode(self._encoding, self._errors))
+            self._tloaded = True
+        return self._tbuf
 
     def readable(self) -> bool:
         return self._mode == "rb"
@@ -251,6 +264,15 @@ class GzipFile:
             raise ValueError("I/O operation on closed file")
         if not self.readable():
             raise OSError("[Errno 9] read() on write-only GzipFile object")
+        if self._text:
+            ts = self._load_text()
+            nts = len(ts)
+            endt = nts
+            if size >= 0 and self._tpos + size < nts:
+                endt = self._tpos + size
+            cht = ts[self._tpos:endt]
+            self._tpos = endt
+            return cht
         self._load()
         n = len(self._rbuf)
         end = n
@@ -258,8 +280,6 @@ class GzipFile:
             end = self._rpos + size
         chunk = self._rbuf[self._rpos:end]
         self._rpos = end
-        if self._text:
-            return _universal(chunk.decode(self._encoding, self._errors))
         return chunk
 
     def readline(self, size: int = -1) -> object:
@@ -267,11 +287,23 @@ class GzipFile:
             raise ValueError("I/O operation on closed file")
         if not self.readable():
             raise OSError("[Errno 9] readline() on write-only GzipFile object")
+        if self._text:
+            ts2 = self._load_text()
+            nts2 = len(ts2)
+            if self._tpos >= nts2:
+                return ""
+            nl2 = ts2.find("\n", self._tpos)
+            endt2 = nts2
+            if nl2 >= 0:
+                endt2 = nl2 + 1
+            if size >= 0 and self._tpos + size < endt2:
+                endt2 = self._tpos + size
+            cht2 = ts2[self._tpos:endt2]
+            self._tpos = endt2
+            return cht2
         self._load()
         n = len(self._rbuf)
         if self._rpos >= n:
-            if self._text:
-                return ""
             return b""
         nl = self._rbuf.find(b"\n", self._rpos)
         end = n
@@ -281,8 +313,6 @@ class GzipFile:
             end = self._rpos + size
         chunk = self._rbuf[self._rpos:end]
         self._rpos = end
-        if self._text:
-            return _universal(chunk.decode(self._encoding, self._errors))
         return chunk
 
     def readlines(self) -> list[object]:
@@ -321,6 +351,8 @@ class GzipFile:
 
     def tell(self) -> int:
         if self.readable():
+            if self._text:
+                return self._tpos
             return self._rpos
         return self._wlen
 

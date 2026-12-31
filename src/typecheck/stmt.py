@@ -154,9 +154,15 @@ def _Checker_collect_module(self: Checker, stmts: list[Node]) -> None:
                 self.register_import(st)
         elif k == 'IF' or k == 'WHILE' or k == 'FOR' or k == 'TRY' or k == 'WITH' or k == 'MATCH':
             if k == 'MATCH':
-                # Match case pattern bindings are not retained in the AST dump;
-                # suppress false-positive undefined-name errors.
-                self.star_import = 1
+                pj: int = 0
+                while pj < len(st.patterns):
+                    pnames: list[str] = []
+                    tc_scan_pat_names(st.patterns[pj], pnames)
+                    pk: int = 0
+                    while pk < len(pnames):
+                        self.bind_scope(pnames[pk], t_unknown())
+                        pk += 1
+                    pj += 1
             for g in st.groups:
                 if g.label == 'body:' or g.label == 'orelse:' or g.label.startswith('except ') or g.label == 'finally:' or g.label == '':
                     self.collect_module(g.kids)
@@ -765,7 +771,7 @@ def _Checker_collect_class(self: Checker, st: Node) -> None:
 
 
 def _Checker_scan_self_writes(self: Checker, ci: ClassInfo, n: Node) -> None:
-    if n.kind == 'FUNCDEF' or n.kind == 'CLASSDEF' or n.kind == 'LAMBDA':
+    if n.kind == 'CLASSDEF':
         return
     if n.kind == 'LABELED' and (n.head == 'Assign' or n.head == 'AnnAssign'):
         for g in n.groups:
@@ -972,6 +978,16 @@ def _Checker_collect_targets(self: Checker, stmts: list[Node]) -> None:
             if k == 'WITH':
                 for wnm in st.labels:
                     self.bind_scope(wnm, t_unknown())
+            else:
+                pj2: int = 0
+                while pj2 < len(st.patterns):
+                    pnames2: list[str] = []
+                    tc_scan_pat_names(st.patterns[pj2], pnames2)
+                    pk2: int = 0
+                    while pk2 < len(pnames2):
+                        self.bind_scope(pnames2[pk2], t_unknown())
+                        pk2 += 1
+                    pj2 += 1
         elif k == 'TRY':
             for ste in st.elsebody:
                 self.collect_targets([ste])

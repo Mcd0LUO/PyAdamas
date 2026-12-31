@@ -144,7 +144,8 @@ def gen_isinstance_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     r: int = isinstance_args(m, env, n)
     if r < 0:
         unsup("isinstance on non-static type domain")
-    # After constant folding, args are NOT evaluated (print(isinstance(f(), int)) emits no call).
+    # Constant folding must still evaluate the subject for side effects.
+    gen_expr(m, f, env, maybe_grp(n, "args:")[0])
     return e_const_bool(m, f, r)
 
 def gen_type_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:

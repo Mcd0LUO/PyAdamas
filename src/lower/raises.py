@@ -713,6 +713,10 @@ def convert_to_str(m: IrMod, f: IrFn, v: int, from_ty: str) -> int:
         r2: int = e_call_rt(m, f, "pa_big_str", IR_STR, [v])
         rc_temp_push(m, f, r2)
         return r2
+    if from_ty == "bytes":
+        rb: int = e_call_rt(m, f, "pa_repr_bytes", IR_STR, [v])
+        rc_temp_push(m, f, rb)
+        return rb
     if from_ty == "unknown":
         text: int = e_call_rt(m, f, "pa_str_any", IR_STR, [v])
         rc_temp_push(m, f, text)

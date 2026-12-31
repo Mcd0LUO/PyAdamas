@@ -373,7 +373,8 @@ def expected_cases(task, mode):
                 raise ValueError(f"{item} without a value")
             value = command[index + 1]
             if item == "--case":
-                names.append(value)
+                if value not in names:
+                    names.append(value)
             else:
                 if subset is not None:
                     raise ValueError("duplicate subset selection")

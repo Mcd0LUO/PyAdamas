@@ -835,6 +835,37 @@ class Desugarer:
             a4.kind = 'arg'
             fn.args_info = [a4]
         fn.params = format_params(fn.args_info)
+        wt: list[str] = []
+        gen_namedexpr_targets(elt, wt)
+        for gp in gens:
+            for ig in gp.groups:
+                if ig.label == 'if:':
+                    for kk in ig.kids:
+                        gen_namedexpr_targets(kk, wt)
+        decls: list[Node] = []
+        if len(wt) > 0:
+            in_fn: int = 0
+            cur_fn: Node = Node()
+            if len(self.fn_stack) > 0:
+                in_fn = 1
+                cur_fn = self.fn_stack[len(self.fn_stack) - 1]
+            iw: int = 0
+            while iw < len(wt):
+                wn: str = wt[iw]
+                if in_fn == 1 and gen_fn_has_global(body_kids(cur_fn), wn) == 0:
+                    dn: Node = leaf('Nonlocal ' + wn)
+                    dn.imp_names = [wn]
+                    decls.append(dn)
+                    if args_bind(cur_fn.args_info, wn) == 0:
+                        pre.append(mk_unknown_ann(wn))
+                else:
+                    dg: Node = leaf('Global ' + wn)
+                    dg.imp_names = [wn]
+                    decls.append(dg)
+                    if len(self.class_fields) == 0:
+                        pre.append(mk_unknown_ann(wn))
+                iw += 1
+            body = decls + body
         fn.groups = [mk_group('body:', body)]
         gbinds: dict[str, int] = {}
         for a in fn.args_info:
@@ -912,3 +943,59 @@ class Desugarer:
             ri.stop = args[1]
         ri.ok = True
         return ri
+
+def mk_unknown_ann(nm: str) -> Node:
+    s: Node = mk_labeled('AnnAssign')
+    s.groups.append(mk_group('target:', [mk_name(nm)]))
+    s.groups.append(mk_group('annotation:', [mk_name('object')]))
+    return s
+
+def gen_namedexpr_targets(n: Node, out: list[str]) -> None:
+    if n.kind == 'LEAF':
+        return
+    c: str = node_class(n)
+    if c == 'Lambda' or c == 'GeneratorExp':
+        return
+    if n.kind == 'BIN' and n.head == 'NamedExpr':
+        if len(n.kids) > 0 and node_class(n.kids[0]) == 'Name':
+            nm: str = desugar_name_of(n.kids[0])
+            if nm != '':
+                found: int = 0
+                for x in out:
+                    if x == nm:
+                        found = 1
+                if found == 0:
+                    out.append(nm)
+        if len(n.kids) > 1:
+            gen_namedexpr_targets(n.kids[1], out)
+        return
+    for k in n.kids:
+        gen_namedexpr_targets(k, out)
+    for g in n.groups:
+        for k2 in g.kids:
+            gen_namedexpr_targets(k2, out)
+
+def gen_node_has_global(n: Node, nm: str) -> int:
+    if n.kind == 'LEAF':
+        if n.head.startswith('Global '):
+            for x in n.imp_names:
+                if x == nm:
+                    return 1
+        return 0
+    c: str = node_class(n)
+    if c == 'FunctionDef' or c == 'ClassDef' or c == 'Lambda':
+        return 0
+    for k in n.kids:
+        if gen_node_has_global(k, nm) == 1:
+            return 1
+    for g in n.groups:
+        for k2 in g.kids:
+            if gen_node_has_global(k2, nm) == 1:
+                return 1
+    return 0
+
+def gen_fn_has_global(stmts: list[Node], nm: str) -> int:
+    for s in stmts:
+        if gen_node_has_global(s, nm) == 1:
+            return 1
+    return 0

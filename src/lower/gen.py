@@ -468,6 +468,9 @@ def gen_stmt_ok(st: Node) -> int:
     if k == "LEAF":
         if st.head == "Pass" or st.head == "Break" or st.head == "Continue":
             return 1
+        # Generator-expression walrus promotion injects scope declarations.
+        if st.head[0:9] == "Nonlocal " or st.head[0:7] == "Global ":
+            return 1
         return 0
     if k == "LABELED":
         h: str = st.head

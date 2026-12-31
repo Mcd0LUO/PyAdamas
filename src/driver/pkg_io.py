@@ -1,10 +1,10 @@
 # Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
 
 def pkg_run_cmd(cmd: str) -> tuple[int, str, str]:
-    PKG_TMP_SEQ[0] = PKG_TMP_SEQ[0] + 1
-    base: str = cli_tmp_base() + "/pyadamas-pkg-" + str(os.getpid()) + "-" + str(PKG_TMP_SEQ[0])
-    outp: str = base + ".out"
-    errp: str = base + ".err"
+    # Private exclusive temp directory avoids predictable /tmp output paths.
+    td: str = cli_tmp_dir("pkg")
+    outp: str = td + "/out"
+    errp: str = td + "/err"
     full: str = cmd + " > " + cli_shq(outp) + " 2> " + cli_shq(errp)
     w: int = os.system(cli_win_wrap_cmd(full))
     out: str = ""
@@ -13,12 +13,11 @@ def pkg_run_cmd(cmd: str) -> tuple[int, str, str]:
         fo = open(outp, "r")
         out = fo.read()
         fo.close()
-        cli_rm(outp)
     if os.path.isfile(errp):
         fe = open(errp, "r")
         err = fe.read()
         fe.close()
-        cli_rm(errp)
+    cli_tmp_clean(td)
     return (w, out, err)
 
 def pkg_rotr32(x: int, n: int) -> int:
@@ -206,7 +205,21 @@ def pkg_git_bin() -> str:
     return "git"
 
 
+def pkg_url_safe(url: str) -> bool:
+    # Reject quotes/control characters before passing URLs through the shell.
+    i: int = 0
+    while i < len(url):
+        c: str = url[i]
+        o: int = ord(c)
+        if c == "\"" or c == "\n" or c == "\r" or o < 32 or o == 127:
+            return False
+        i += 1
+    return True
+
+
 def pkg_git_actual_url(decl_dir: str, url: str) -> str:
+    if not pkg_url_safe(url):
+        raise ValueError("git dependency url contains unsafe characters")
     if url.find("://") >= 0 or url.startswith("git@") or url.startswith("ssh:") or url.startswith("git:"):
         return url
     if pkg_is_abs_path(url):
@@ -236,8 +249,25 @@ def pkg_next_tmp(cache_root: str) -> str:
     return p
 
 
+def pkg_git_ref_safe(ref: str) -> bool:
+    if ref == "" or ref[0] == "-":
+        return False
+    i: int = 0
+    while i < len(ref):
+        c: str = ref[i]
+        o: int = ord(c)
+        if o <= 32 or o >= 127:
+            return False
+        if c == "\"" or c == "'" or c == "\\" or c == "$" or c == "`" or c == ";" or c == "&" or c == "|":
+            return False
+        i += 1
+    return True
+
+
 def pkg_git_clone(actual_url: str, tmp: str) -> None:
-    cmd: str = (pkg_git_bin() + " -c core.autocrlf=false -c core.eol=lf clone --quiet --no-checkout " +
+    if not pkg_url_safe(actual_url):
+        raise ValueError("git dependency url contains unsafe characters")
+    cmd: str = (cli_tool_q(pkg_git_bin()) + " -c core.autocrlf=false -c core.eol=lf clone --quiet --no-checkout " +
                 cli_shq(actual_url) + " " + cli_shq(tmp))
     r: tuple[int, str, str] = pkg_run_cmd(cmd)
     if r[0] != 0:
@@ -247,7 +277,9 @@ def pkg_git_clone(actual_url: str, tmp: str) -> None:
 
 
 def pkg_git_rev_parse(tmp: str, ref: str) -> str:
-    cmd: str = (pkg_git_bin() + " -C " + cli_shq(tmp) + " rev-parse --verify " +
+    if not pkg_git_ref_safe(ref):
+        return ""
+    cmd: str = (cli_tool_q(pkg_git_bin()) + " -C " + cli_shq(tmp) + " rev-parse --verify --end-of-options " +
                 cli_shq(ref + "^{commit}"))
     r: tuple[int, str, str] = pkg_run_cmd(cmd)
     if r[0] != 0:
@@ -256,7 +288,9 @@ def pkg_git_rev_parse(tmp: str, ref: str) -> str:
 
 
 def pkg_git_checkout(tmp: str, commit: str) -> None:
-    cmd: str = (pkg_git_bin() + " -C " + cli_shq(tmp) +
+    if not pkg_valid_commit(commit):
+        raise ValueError("invalid git commit: " + commit)
+    cmd: str = (cli_tool_q(pkg_git_bin()) + " -C " + cli_shq(tmp) +
                 " -c core.autocrlf=false checkout --quiet --detach " + cli_shq(commit))
     r: tuple[int, str, str] = pkg_run_cmd(cmd)
     if r[0] != 0:

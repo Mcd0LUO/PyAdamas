@@ -1,6 +1,9 @@
 # Debugging Memory Issues
 
-`--asan` recompiles only `runtime/*.c` into an instrumented runtime; generated assembly is not instrumented at all. Bugs such as masked-vectorizer out-of-bounds writes or reads from the wrong slot therefore pass silently under ASan. The allocator debug switches described here catch heap out-of-bounds writes in ordinary test runs with zero instrumentation. Both switches are off by default, and when they are off the runtime object is byte-identical to the build without them (see "Why the default is zero-cost"), so behavior and performance are unchanged.
+> Stack traces and historical notes below may cite pre-migration C runtime files;
+> current runtime kernels live in `runtime/selfhost/` and remaining C units in `runtime/`.
+
+`--asan` recompiles only the generated runtime into an instrumented object; generated assembly is not instrumented at all. Bugs such as masked-vectorizer out-of-bounds writes or reads from the wrong slot therefore pass silently under ASan. The allocator debug switches described here catch heap out-of-bounds writes in ordinary test runs with zero instrumentation. Both switches are off by default, and when they are off the runtime object is byte-identical to the build without them (see "Why the default is zero-cost"), so behavior and performance are unchanged.
 
 Related documents: [testing.md](testing.md) for gate tiers and ASan usage in the gate workflow, [development.md](development.md) for the compiler CLI debugging overview, [../design/runtime.md](../design/runtime.md) for object layout and RC/GC paths, and [../design/gc.md](../design/gc.md) for root registration and conservative mode.
 

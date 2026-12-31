@@ -38,7 +38,7 @@ MARKS = {
         "lowered: IrMod = pc_lower_module(": "check",
         "irtxt = irf_optimize(": "opt",
         "irpath: str = outpath": "ir_output",
-        'fo = open(outpath, "w")': "asm_output",
+        'fo = open(tmp_out, "w")': "asm_output",
         "t3: float = time.perf_counter()": "dependencies",
     },
     "pc_emit_x86": {

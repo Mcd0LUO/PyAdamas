@@ -10,11 +10,11 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #if defined(_WIN32)
 #include <windows.h>
 #include <io.h>
 #include <stdlib.h>
-#include <sys/stat.h>
 #endif
 
 static int64_t norm_err(int e) {
@@ -51,6 +51,27 @@ int64_t pa_tempfile_open_excl(const char* path) {
     int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
     if (fd < 0) return norm_err(errno);
     return (int64_t)fd;
+#endif
+}
+
+int64_t pa_tempfile_mkdir_excl(const char* path) {
+#if defined(_WIN32)
+    if (!path) return norm_err(EINVAL);
+    size_t cap = strlen(path) + 1;
+    wchar_t* w = (wchar_t*)malloc(cap * sizeof(wchar_t));
+    if (!w) return norm_err(ENOMEM);
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, (int)cap)) {
+        free(w);
+        return norm_err(EILSEQ);
+    }
+    int rc = _wmkdir(w);
+    int err = errno;
+    free(w);
+    if (rc != 0) return norm_err(err);
+    return 0;
+#else
+    if (mkdir(path, 0700) != 0) return norm_err(errno);
+    return 0;
 #endif
 }
 

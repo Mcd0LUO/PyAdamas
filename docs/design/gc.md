@@ -6,7 +6,11 @@ Related documents: [runtime.md](runtime.md) (object layout, RC/GC runtime ABI, d
 
 ## 1. Current GC Architecture
 
-GC is implemented in `runtime/rt_gc.c` with shared declarations in `runtime/rt_gc_internal.h`; RC, allocation, and pools live in `runtime/rt_core.c` and `runtime/rt_rc.c`. Runtime object layout and the full function table are documented in [runtime.md](runtime.md).
+> Migration note: pre-migration C file paths below are retained as design history;
+> current allocation/container kernels live in `runtime/selfhost/` alongside the
+> remaining `runtime/rt_gc.c` and `runtime/rt_rc.c` C units.
+
+GC is implemented in `runtime/rt_gc.c` with shared declarations in `runtime/rt_gc_internal.h`; RC, allocation, and pools live in `runtime/selfhost/` and `runtime/rt_rc.c`. Runtime object layout and the full function table are documented in [runtime.md](runtime.md).
 
 ### 1.1 Reference counting and ownership
 

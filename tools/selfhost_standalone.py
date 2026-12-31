@@ -335,6 +335,12 @@ REQUIRED = (
     "str_const_branch_fpslot.py",
     "str_splitlines_boundaries.py",
     "try_else_assert_lazy.py",
+    "walrus_genexpr_scope.py",
+    "dataclass_post_init_alias.py",
+    "with_custom_exit_exception.py",
+    "fractions_float_big_ratio.py",
+    "heapq_keyed_stability.py",
+    "dict_reentrant_eq_mutation.py",
 )
 
 

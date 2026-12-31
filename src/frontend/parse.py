@@ -9,6 +9,8 @@ class Parser:
     err_end_line: int
     err_end_col: int
     walrus_ok: int
+    comp_iter: int
+    nest_depth: int
     canonical_parse: int
     def __init__(self, toks: list[Tok]) -> None:
         _Parser___init__(self, toks)

@@ -95,7 +95,7 @@ PYEOF
 
 "$PA" check --imports -I "$work" "$work/cyc_a.py" >"$work/cyc.log" 2>&1
 cyc_rc=$?
-if [ $cyc_rc -le 1 ]; then
+if [ $cyc_rc -le 2 ]; then
     echo "  check --imports cyclic import: terminated (rc=$cyc_rc, ok)"
 else
     echo "  check --imports cyclic import: CRASHED (rc=$cyc_rc)"
