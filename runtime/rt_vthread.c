@@ -873,7 +873,8 @@ int64_t pa_vt_wait_fd(int64_t fd, int64_t events, int64_t timeout_ms) {
         one.fd = (vt_fd_t)fd;
         one.events = ev;
         one.revents = 0;
-        int rc = vt_poll(&one, 1, timeout_ms < 0 ? -1 : (int)timeout_ms);
+        int pms = timeout_ms < 0 ? -1 : (timeout_ms > 2147483647 ? 2147483647 : (int)timeout_ms);
+        int rc = vt_poll(&one, 1, pms);
         if (rc <= 0) return 0;
         return vt_poll_mask(one.revents, ev);
     }
@@ -1481,7 +1482,8 @@ void pa_vt_sleep(int64_t ms) {
     if (ms == 0) return;
     if (vt_mt_concurrent) pa_vt_gc_safepoint();
     PaVt* self = vt_current;
-    self->wake_ms = vt_now_ms() + ms;
+    int64_t now = vt_now_ms();
+    self->wake_ms = ms > 9223372036854775807 - now ? 9223372036854775807 : now + ms;
     if (vt_nm > 1) atomic_fetch_add_explicit(&vt_sleeping, 1, memory_order_seq_cst);
     q_link(&vt_timers, self);
     vt_block(VT_WAIT_SLEEP);

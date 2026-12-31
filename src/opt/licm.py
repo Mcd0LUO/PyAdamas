@@ -306,6 +306,8 @@ def licm_hoist_loop(f: IRFunc, h: int, body: list[int], dom: list[list[int]],
             while ii < len(insts):
                 ins: IRInst = insts[ii]
                 op: str = ins.op
+                if ins.rw_slot >= 0 and ins.rw_slot < nslots:
+                    slot_written[ins.rw_slot] = 1
                 if op == "store.slot":
                     idx: int = ins.operands.slot
                     if idx >= 0 and idx < nslots:

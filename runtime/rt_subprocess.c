@@ -30,7 +30,7 @@ static PyAdamasFile* popen_wrap(int64_t* fd, const char* mode) {
 #if defined(_WIN32)
     PyAdamasFile* f = pa_file_open(NULL, *fd, m, 0, 0, 1);
 #else
-    PyAdamasFile* f = pa_file_open(NULL, *fd, m, -1, 0, 1);
+    PyAdamasFile* f = pa_file_open(NULL, *fd, m, 0, 0, 1);
 #endif
     pa_gc_unpin(m);
     pa_rc_dec(m);

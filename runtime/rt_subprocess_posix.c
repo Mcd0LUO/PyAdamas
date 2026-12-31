@@ -149,7 +149,7 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
         }
         child_in = ip[0];
     } else if (stdin_mode == PYADAMAS_SP_DEVNULL) {
-        devnull = open("/dev/null", O_RDONLY);
+        devnull = open("/dev/null", O_RDWR);
         if (devnull < 0) {
             free(cargv);
             pa_raise_c("OSError", "subprocess: cannot open /dev/null");
@@ -161,7 +161,7 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
     if (capture_out) {
         child_out = op[1];
     } else if (stdout_mode == PYADAMAS_SP_DEVNULL) {
-        if (devnull < 0) devnull = open("/dev/null", O_WRONLY);
+        if (devnull < 0) devnull = open("/dev/null", O_RDWR);
         if (devnull < 0) pa_raise_c("OSError", "subprocess: cannot open /dev/null");
         child_out = devnull;
     } else if (stdout_mode > 0) {
@@ -173,7 +173,7 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
     } else if (capture_err) {
         child_err = ep[1];
     } else if (stderr_mode == PYADAMAS_SP_DEVNULL) {
-        if (devnull < 0) devnull = open("/dev/null", O_WRONLY);
+        if (devnull < 0) devnull = open("/dev/null", O_RDWR);
         if (devnull < 0) pa_raise_c("OSError", "subprocess: cannot open /dev/null");
         child_err = devnull;
     } else if (stderr_mode > 0) {
@@ -212,28 +212,25 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
     if (op[1] >= 0) close(op[1]);
     if (ep[1] >= 0) close(ep[1]);
     if (devnull >= 0) close(devnull);
-    /* Temporarily ignore SIGPIPE while writing input; ignore EPIPE and restore handler before closing. */
-    if (input && in_w >= 0) {
-        struct sigaction sa_ign, sa_old;
-        memset(&sa_ign, 0, sizeof sa_ign);
-        sa_ign.sa_handler = SIG_IGN;
-        sigemptyset(&sa_ign.sa_mask);
-        sigaction(SIGPIPE, &sa_ign, &sa_old);
-        size_t off = 0, total = (size_t)input->len;
-        const char* p = input->data;
-        while (off < total) {
-            ssize_t w = write(in_w, p + off, total - off);
-            if (w > 0) {
-                off += (size_t)w;
-            } else if (w < 0 && errno == EINTR) {
-                continue;
-            } else {
-                break;
-            }
+    const char* in_ptr = input ? input->data : NULL;
+    size_t in_off = 0, in_total = input ? (size_t)input->len : 0;
+    struct sigaction sa_old;
+    int sig_saved = 0;
+    if (in_w >= 0) {
+        int fl = fcntl(in_w, F_GETFL, 0);
+        if (fl >= 0) fcntl(in_w, F_SETFL, fl | O_NONBLOCK);
+        if (in_total == 0) {
+            close(in_w);
+            in_w = -1;
+        } else {
+            struct sigaction sa_ign;
+            memset(&sa_ign, 0, sizeof sa_ign);
+            sa_ign.sa_handler = SIG_IGN;
+            sigemptyset(&sa_ign.sa_mask);
+            sigaction(SIGPIPE, &sa_ign, &sa_old);
+            sig_saved = 1;
         }
-        sigaction(SIGPIPE, &sa_old, NULL);
     }
-    if (in_w >= 0) close(in_w);
     int ofd = -1, efd = -1;
     if (capture_out) ofd = op[0];
     if (capture_err) efd = ep[0];
@@ -248,24 +245,26 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
         if (deadline >= 0.0 && now_sec() >= deadline) {
             kill(pid, SIGKILL);
             waitpid(pid, &status, 0);
+            if (in_w >= 0) close(in_w);
             if (ofd >= 0) close(ofd);
             if (efd >= 0) close(efd);
+            if (sig_saved) sigaction(SIGPIPE, &sa_old, NULL);
             free(obuf);
             free(ebuf);
             char msg[256];
             snprintf(msg, sizeof msg, "Command timed out after %g seconds", timeout);
             pa_raise_c("TimeoutExpired", msg);
         }
-        int pipes_open = ofd >= 0 || efd >= 0;
-        if (reaped && !pipes_open) break;
+        if (reaped && ofd < 0 && efd < 0 && in_w < 0) break;
+        int pipes_open = ofd >= 0 || efd >= 0 || in_w >= 0;
         if (pipes_open) {
-            struct pollfd pfds[2];
-            int nf = 0;
+            struct pollfd pfds[3];
+            int nf = 0, out_i = -1, in_i = -1;
             if (ofd >= 0) {
                 pfds[nf].fd = ofd;
                 pfds[nf].events = POLLIN;
                 pfds[nf].revents = 0;
-                nf++;
+                out_i = nf++;
             }
             if (efd >= 0) {
                 pfds[nf].fd = efd;
@@ -273,31 +272,67 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
                 pfds[nf].revents = 0;
                 nf++;
             }
+            if (in_w >= 0) {
+                pfds[nf].fd = in_w;
+                pfds[nf].events = POLLOUT;
+                pfds[nf].revents = 0;
+                in_i = nf++;
+            }
             int wait_ms = -1;
             if (deadline >= 0.0) {
                 double rem = deadline - now_sec();
                 if (rem < 0.0) rem = 0.0;
-                wait_ms = (int)(rem * 1000.0) + 1;
+                wait_ms = rem > 2147483.0 ? 2147483647 : (int)(rem * 1000.0) + 1;
+            } else if (ofd < 0 && efd < 0) {
+                wait_ms = 10;
             }
             int pr = poll(pfds, (nfds_t)nf, wait_ms);
             if (pr > 0) {
                 for (int i = 0; i < nf; ++i) {
                     if (!pfds[i].revents) continue;
+                    if (i == in_i) {
+                        if (in_w >= 0) {
+                            short rev = pfds[i].revents;
+                            if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+                                close(in_w);
+                                in_w = -1;
+                            } else if (rev & POLLOUT) {
+                                while (in_off < in_total) {
+                                    ssize_t w = write(in_w, in_ptr + in_off, in_total - in_off);
+                                    if (w > 0) {
+                                        in_off += (size_t)w;
+                                    } else if (w < 0 && errno == EINTR) {
+                                        continue;
+                                    } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                                        break;
+                                    } else {
+                                        in_off = in_total;
+                                        break;
+                                    }
+                                }
+                                if (in_off >= in_total) {
+                                    close(in_w);
+                                    in_w = -1;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    int is_out = i == out_i;
+                    int *slot = is_out ? &ofd : &efd;
+                    if (*slot < 0) continue;
                     int fd = pfds[i].fd;
                     char tmp[8192];
                     ssize_t got = read(fd, tmp, sizeof tmp);
                     if (got > 0) {
-                        if (fd == ofd)
+                        if (is_out)
                             buf_append(&obuf, &olen, &ocap, tmp, (size_t)got);
                         else
                             buf_append(&ebuf, &elen, &ecap, tmp, (size_t)got);
                     } else if (got == 0 ||
                                (got < 0 && errno != EINTR && errno != EAGAIN)) {
                         close(fd);
-                        if (fd == ofd)
-                            ofd = -1;
-                        else
-                            efd = -1;
+                        *slot = -1;
                     }
                 }
             } else if (pr < 0 && errno != EINTR) {
@@ -309,22 +344,33 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
                     close(efd);
                     efd = -1;
                 }
+                if (in_w >= 0) {
+                    close(in_w);
+                    in_w = -1;
+                }
             }
         } else {
             int wait_ms = 10;
             if (deadline >= 0.0) {
                 double rem = deadline - now_sec();
                 if (rem < 0.0) rem = 0.0;
-                int rms = (int)(rem * 1000.0) + 1;
+                int rms = rem > 2147483.0 ? 2147483647 : (int)(rem * 1000.0) + 1;
                 if (rms < wait_ms) wait_ms = rms;
             }
             poll(NULL, 0, wait_ms);
         }
         if (!reaped) {
             pid_t w = waitpid(pid, &status, WNOHANG);
-            if (w == pid || (w < 0 && errno == ECHILD)) reaped = 1;
+            if (w == pid || (w < 0 && errno == ECHILD)) {
+                reaped = 1;
+                if (in_w >= 0) {
+                    close(in_w);
+                    in_w = -1;
+                }
+            }
         }
     }
+    if (sig_saved) sigaction(SIGPIPE, &sa_old, NULL);
 
     int rc;
     if (WIFEXITED(status))
@@ -527,103 +573,136 @@ void pa_popen_send_signal(PyAdamasPopen* p, int64_t sig) {
     if (!p->has_rc) kill((pid_t)p->pid, (int)sig);
 }
 
-/* Drain fd until EOF into buffer. */
-static void drain(int64_t* fd, char** buf, size_t* len, size_t* cap) {
-    char tmp[8192];
-    for (;;) {
-        ssize_t got = read((int)*fd, tmp, sizeof tmp);
-        if (got > 0) {
-            buf_append(buf, len, cap, tmp, (size_t)got);
-        } else if (got == 0) {
-            close((int)*fd);
-            *fd = -1;
-            return;
-        } else if (errno != EINTR) {
-            close((int)*fd);
-            *fd = -1;
-            return;
-        }
-    }
-}
-
 /* communicate(input): write input, close stdin, drain stdout/stderr, reap; returns [stdout, stderr]. */
 PyAdamasList* pa_popen_communicate(PyAdamasPopen* p, PyAdamasStr* input) {
-    if (input && p->in_obj) {
-        pa_file_write(p->in_obj, input);
-        pa_file_close(p->in_obj);
+    const char* in_ptr = input ? input->data : NULL;
+    size_t in_off = 0, in_total = input ? (size_t)input->len : 0;
+    int in_fd = -1, in_wrapped = 0;
+    if (p->in_obj) {
+        in_fd = (int)pa_file_fileno(p->in_obj);
+        in_wrapped = 1;
     } else if (p->in_fd >= 0) {
-        if (input && input->len) {
-            const char* q = input->data;
-            size_t left = (size_t)input->len;
-            while (left > 0) {
-                ssize_t w = write((int)p->in_fd, q, left);
-                if (w > 0) {
-                    q += w;
-                    left -= (size_t)w;
-                } else if (w < 0 && errno != EINTR) {
-                    break;
-                }
-            }
-        }
-        close((int)p->in_fd);
+        in_fd = (int)p->in_fd;
         p->in_fd = -1;
+    }
+    int out_fd = -1, err_fd = -1, out_wrapped = 0, err_wrapped = 0;
+    if (p->out_obj) {
+        out_fd = (int)pa_file_fileno(p->out_obj);
+        out_wrapped = 1;
+    } else if (p->out_fd >= 0) {
+        out_fd = (int)p->out_fd;
+        p->out_fd = -1;
+    }
+    if (p->err_obj) {
+        err_fd = (int)pa_file_fileno(p->err_obj);
+        err_wrapped = 1;
+    } else if (p->err_fd >= 0) {
+        err_fd = (int)p->err_fd;
+        p->err_fd = -1;
+    }
+    struct sigaction sa_old;
+    int sig_saved = 0;
+    if (in_fd >= 0) {
+        if (in_total == 0) {
+            if (in_wrapped) pa_file_close(p->in_obj);
+            else close(in_fd);
+            in_fd = -1;
+        } else {
+            int fl = fcntl(in_fd, F_GETFL, 0);
+            if (fl >= 0) fcntl(in_fd, F_SETFL, fl | O_NONBLOCK);
+            struct sigaction sa_ign;
+            memset(&sa_ign, 0, sizeof sa_ign);
+            sa_ign.sa_handler = SIG_IGN;
+            sigemptyset(&sa_ign.sa_mask);
+            sigaction(SIGPIPE, &sa_ign, &sa_old);
+            sig_saved = 1;
+        }
     }
 
     char* obuf = NULL;
     char* ebuf = NULL;
     size_t olen = 0, ocap = 0, elen = 0, ecap = 0;
 
-    if (p->out_obj && p->err_obj) {
-        /* Read sequentially once both pipes are wrapped in file objects. */
-        PyAdamasStr* a = pa_file_read(p->out_obj, -1);
-        /* Pin a across the second read allocation. */
-        pa_gc_pin(a);
-        PyAdamasStr* b = pa_file_read(p->err_obj, -1);
-        buf_append(&obuf, &olen, &ocap, a->data, (size_t)a->len);
-        buf_append(&ebuf, &elen, &ecap, b->data, (size_t)b->len);
-        pa_gc_unpin(a);
-        pa_rc_dec(a);
-        pa_rc_dec(b);
-    } else if (p->out_obj) {
-        PyAdamasStr* a = pa_file_read(p->out_obj, -1);
-        buf_append(&obuf, &olen, &ocap, a->data, (size_t)a->len);
-        pa_rc_dec(a);
-        if (p->err_fd >= 0) drain(&p->err_fd, &ebuf, &elen, &ecap);
-    } else if (p->err_obj) {
-        PyAdamasStr* b = pa_file_read(p->err_obj, -1);
-        buf_append(&ebuf, &elen, &ecap, b->data, (size_t)b->len);
-        pa_rc_dec(b);
-        if (p->out_fd >= 0) drain(&p->out_fd, &obuf, &olen, &ocap);
-    } else {
-        while (p->out_fd >= 0 || p->err_fd >= 0) {
-            struct pollfd pfds[2];
-            int nf = 0;
-            if (p->out_fd >= 0) {
-                pfds[nf].fd = (int)p->out_fd;
-                pfds[nf].events = POLLIN;
-                pfds[nf].revents = 0;
-                nf++;
+    while (out_fd >= 0 || err_fd >= 0 || in_fd >= 0) {
+        struct pollfd pfds[3];
+        int nf = 0, out_i = -1, in_i = -1;
+        if (out_fd >= 0) {
+            pfds[nf].fd = out_fd;
+            pfds[nf].events = POLLIN;
+            pfds[nf].revents = 0;
+            out_i = nf++;
+        }
+        if (err_fd >= 0) {
+            pfds[nf].fd = err_fd;
+            pfds[nf].events = POLLIN;
+            pfds[nf].revents = 0;
+            nf++;
+        }
+        if (in_fd >= 0) {
+            pfds[nf].fd = in_fd;
+            pfds[nf].events = POLLOUT;
+            pfds[nf].revents = 0;
+            in_i = nf++;
+        }
+        int pr = poll(pfds, (nfds_t)nf, -1);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        for (int i = 0; i < nf; ++i) {
+            if (!pfds[i].revents) continue;
+            if (i == in_i) {
+                if (in_fd < 0) continue;
+                short rev = pfds[i].revents;
+                if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+                    if (in_wrapped) pa_file_close(p->in_obj);
+                    else close(in_fd);
+                    in_fd = -1;
+                } else if (rev & POLLOUT) {
+                    while (in_off < in_total) {
+                        ssize_t w = write(in_fd, in_ptr + in_off, in_total - in_off);
+                        if (w > 0) {
+                            in_off += (size_t)w;
+                        } else if (w < 0 && errno == EINTR) {
+                            continue;
+                        } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                            break;
+                        } else {
+                            in_off = in_total;
+                            break;
+                        }
+                    }
+                    if (in_off >= in_total) {
+                        if (in_wrapped) pa_file_close(p->in_obj);
+                        else close(in_fd);
+                        in_fd = -1;
+                    }
+                }
+                continue;
             }
-            if (p->err_fd >= 0) {
-                pfds[nf].fd = (int)p->err_fd;
-                pfds[nf].events = POLLIN;
-                pfds[nf].revents = 0;
-                nf++;
-            }
-            int pr = poll(pfds, (nfds_t)nf, -1);
-            if (pr < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            for (int i = 0; i < nf; ++i) {
-                if (!pfds[i].revents) continue;
-                if ((int64_t)pfds[i].fd == p->out_fd)
-                    drain(&p->out_fd, &obuf, &olen, &ocap);
+            int is_out = i == out_i;
+            int *slot = is_out ? &out_fd : &err_fd;
+            if (*slot < 0) continue;
+            char tmp[8192];
+            ssize_t got = read(pfds[i].fd, tmp, sizeof tmp);
+            if (got > 0) {
+                if (is_out)
+                    buf_append(&obuf, &olen, &ocap, tmp, (size_t)got);
                 else
-                    drain(&p->err_fd, &ebuf, &elen, &ecap);
+                    buf_append(&ebuf, &elen, &ecap, tmp, (size_t)got);
+            } else if (got == 0 ||
+                       (got < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
+                if (is_out) {
+                    if (!out_wrapped) close(out_fd);
+                    out_fd = -1;
+                } else {
+                    if (!err_wrapped) close(err_fd);
+                    err_fd = -1;
+                }
             }
         }
     }
+    if (sig_saved) sigaction(SIGPIPE, &sa_old, NULL);
 
     popen_reap(p, 1);
 

@@ -507,6 +507,7 @@ def pa_str_to_i64(s_addr: int, base: int) -> int:
             neg = 1 if c0 == 45 else 0
             i += 1
     b = 10 if base == 0 else base
+    allow_us = 0
     if i + 1 < ln and p[i] == 48:
         c1: int = p[i + 1]
         pref = 0
@@ -521,13 +522,16 @@ def pa_str_to_i64(s_addr: int, base: int) -> int:
                 _raise_int_literal_err(s_addr, base)
             b = pref
             i += 2
+            allow_us = 1
     acc = 0
     any_d = 0
+    prev_us = 0
     while i < ln:
         c: int = p[i]
         if c == 95:
-            if any_d == 0:
+            if prev_us != 0 or (any_d == 0 and allow_us == 0):
                 break
+            prev_us = 1
             i += 1
             continue
         d = _digit_val(c)
@@ -535,14 +539,38 @@ def pa_str_to_i64(s_addr: int, base: int) -> int:
             break
         acc = acc * b + d
         any_d = 1
+        prev_us = 0
+        allow_us = 0
         i += 1
     while i < ln and _is_space(p[i]) != 0:
         i += 1
-    if any_d == 0 or i != ln:
-        _raise_int_literal_err(s_addr, b)
+    if any_d == 0 or prev_us != 0 or i != ln:
+        _raise_int_literal_err(s_addr, base)
     if neg != 0:
         return 0 - acc
     return acc
+
+
+def _sanitize_float_digits(buf: ptr[u8], ln: int) -> int:
+    w = 0
+    prev_digit = 0
+    i = 0
+    while i < ln:
+        c: int = buf[i]
+        if c == 95:
+            if prev_digit == 0 or i + 1 >= ln:
+                return -1
+            nxt: int = buf[i + 1]
+            if nxt < 48 or nxt > 57:
+                return -1
+            prev_digit = 0
+            i += 1
+            continue
+        buf[w] = c
+        w += 1
+        prev_digit = 1 if (c >= 48 and c <= 57) else 0
+        i += 1
+    return w
 
 
 def pa_str_to_f64(s_addr: int) -> float:
@@ -551,6 +579,11 @@ def pa_str_to_f64(s_addr: int) -> float:
     buf: ptr[u8] = rt.malloc(ln + 1)
     if ln > 0:
         rt.memcpy(buf, sd, ln)
+    ln2 = _sanitize_float_digits(buf, ln)
+    if ln2 < 0:
+        rt.free(buf)
+        _raise_str_conv_err("could not convert string to float: ", s_addr)
+    ln = ln2
     buf[ln] = 0
     end_p: ptr[int] = rt.malloc(8)
     end_p[0] = 0

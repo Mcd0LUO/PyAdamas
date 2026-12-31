@@ -255,7 +255,7 @@ def _bytes_decode_impl(s_addr: int, enc_addr: int, err_addr: int) -> int:
             j = 1
             while j < need:
                 if i + j >= n:
-                    span = j
+                    span = n - i
                     reason = "unexpected end of data"
                     break
                 bj: int = d[i + j]

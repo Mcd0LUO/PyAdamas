@@ -581,6 +581,8 @@ def cse_process(index: CseIndex, f: IRFunc, b: IRBlock, st: CseState, transform:
         c = cse_rn(rf, rt, c)
         if transform == 1:
             cse_rename_reads(ins, rf, rt)
+        if ins.rw_slot >= 0:
+            cse_state_kill(st, ins.rw_slot)
         if ins.op == "store.slot":
             s: int = cse_slot_of(ins)
             if s >= 0:

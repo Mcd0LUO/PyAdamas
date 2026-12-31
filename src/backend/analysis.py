@@ -42,6 +42,8 @@ def scan_machine_order(f: Func) -> MachineOrder:
         ub: list[int] = blk_use[b]
         for ins in f.blocks[b].insts:
             for u in ins.uses:
+                if u < 0:
+                    continue
                 use_count[u] += 1
                 if pos < first_use[u]:
                     first_use[u] = pos
@@ -281,6 +283,8 @@ def f64_bits(txt: str) -> int:
     if x < 0.0:
         sign = 1
         x = 0.0 - x
+    if x != x or x > 1.7976931348623157e308:
+        fail("float inf/nan constant unsupported: " + txt)
     if x == 0.0:
         if v < 0.0 or 1.0 / v < 0.0:
             sign = 1

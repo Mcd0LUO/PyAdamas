@@ -155,6 +155,7 @@ static int net_kind_get(int fd) {
 typedef struct NetRbuf {
     pthread_mutex_t mu;
     _Atomic int spin;   /* M>1 fast-path spinlock (PYADAMAS_NET_RBSPIN=0 falls back to mu). */
+    _Atomic int refs;   /* Table reference plus in-flight recv callers. */
     char* data;
     int cap;
     int len;
@@ -164,6 +165,9 @@ typedef struct NetRbuf {
 } NetRbuf;
 
 static _Atomic(NetRbuf*) net_rbuf_tab[NET_NB_FDS];
+static pthread_mutex_t net_rbuf_gate = PTHREAD_MUTEX_INITIALIZER;
+static NetRbuf* net_rbuf_acquire(int fd);
+static void net_rbuf_release(NetRbuf* rb);
 
 /* Lock only under M>1; reads the global mirror written by rt_vthread.c on 0->1 transition. */
 static int net_mt_mode(void) { return pa_mt_concurrent_flag; }
@@ -253,11 +257,12 @@ int pa_net_spin_prefill(int64_t fd, int64_t token) {
     if (fdi < 0 || fdi >= NET_NB_FDS) return 0;
     if (atomic_load_explicit(&net_pf_owner[fdi], memory_order_relaxed) != token) return 0;
     if (net_kind_get(fdi) != NET_KIND_STREAM) return 0;
-    NetRbuf* rb = atomic_load_explicit(&net_rbuf_tab[fdi], memory_order_acquire);
+    NetRbuf* rb = net_rbuf_acquire(fdi);
     if (!rb) return 0;
     NET_RB_LOCK(rb);
     if (rb->len > rb->off || rb->eof || rb->cap > NET_RBUF_MIN) {
         NET_RB_UNLOCK(rb);
+        net_rbuf_release(rb);
         return 0;
     }
     ssize_t got;
@@ -269,15 +274,18 @@ int pa_net_spin_prefill(int64_t fd, int64_t token) {
         rb->off = 0;
         rb->grow = (got == rb->cap);
         NET_RB_UNLOCK(rb);
+        net_rbuf_release(rb);
         return 1;
     }
     if (got == 0) {   /* EOF matches POLLHUP wakeup; waiter returns empty bytes. */
         rb->eof = 1;
         NET_RB_UNLOCK(rb);
+        net_rbuf_release(rb);
         return 1;
     }
     int e = errno;
     NET_RB_UNLOCK(rb);
+    net_rbuf_release(rb);
     return (e == EAGAIN || e == EWOULDBLOCK) ? -1 : 0;
 }
 
@@ -340,34 +348,51 @@ static int net_recvbuf_on(void) {
     return on;
 }
 
-static NetRbuf* net_rbuf_get(int fd) {
-    NetRbuf* rb = atomic_load_explicit(&net_rbuf_tab[fd], memory_order_acquire);
-    if (rb) return rb;
-    NetRbuf* nr = (NetRbuf*)calloc(1, sizeof(NetRbuf));
-    if (!nr) panic_c("out of memory");
-    nr->data = (char*)malloc(NET_RBUF_MIN);
-    if (!nr->data) { free(nr); panic_c("out of memory"); }
-    nr->cap = NET_RBUF_MIN;
-    pthread_mutex_init(&nr->mu, NULL);
-    NetRbuf* expect = NULL;
-    if (!atomic_compare_exchange_strong_explicit(&net_rbuf_tab[fd], &expect, nr,
-                                                memory_order_acq_rel, memory_order_acquire)) {
-        pthread_mutex_destroy(&nr->mu);
-        free(nr->data);
-        free(nr);
-        return expect;
+static void net_rbuf_release(NetRbuf* rb) {
+    if (!rb) return;
+    if (atomic_fetch_sub_explicit(&rb->refs, 1, memory_order_acq_rel) == 1) {
+        pthread_mutex_destroy(&rb->mu);
+        free(rb->data);
+        free(rb);
     }
+}
+
+static NetRbuf* net_rbuf_acquire(int fd) {
+    if (fd < 0 || fd >= NET_NB_FDS) return NULL;
+    pthread_mutex_lock(&net_rbuf_gate);
+    NetRbuf* rb = atomic_load_explicit(&net_rbuf_tab[fd], memory_order_acquire);
+    if (rb) {
+        atomic_fetch_add_explicit(&rb->refs, 1, memory_order_acq_rel);
+        pthread_mutex_unlock(&net_rbuf_gate);
+        return rb;
+    }
+    NetRbuf* nr = (NetRbuf*)calloc(1, sizeof(NetRbuf));
+    if (!nr) {
+        pthread_mutex_unlock(&net_rbuf_gate);
+        panic_c("out of memory");
+    }
+    nr->data = (char*)malloc(NET_RBUF_MIN);
+    if (!nr->data) {
+        free(nr);
+        pthread_mutex_unlock(&net_rbuf_gate);
+        panic_c("out of memory");
+    }
+    nr->cap = NET_RBUF_MIN;
+    atomic_init(&nr->refs, 2);   /* Table reference plus this caller's reference. */
+    pthread_mutex_init(&nr->mu, NULL);
+    atomic_store_explicit(&net_rbuf_tab[fd], nr, memory_order_release);
+    pthread_mutex_unlock(&net_rbuf_gate);
     return nr;
 }
 
 static void net_rbuf_del(int fd) {
     if (fd < 0 || fd >= NET_NB_FDS) return;
+    pthread_mutex_lock(&net_rbuf_gate);
     NetRbuf* rb = atomic_exchange_explicit(&net_rbuf_tab[fd], NULL, memory_order_acq_rel);
+    pthread_mutex_unlock(&net_rbuf_gate);
     if (!rb) return;
     atomic_store_explicit(&net_pf_owner[fd], 0, memory_order_relaxed);
-    pthread_mutex_destroy(&rb->mu);
-    free(rb->data);
-    free(rb);
+    net_rbuf_release(rb);
 }
 
 /* True if buffer has unread bytes or EOF (immediate POLLIN readiness). */
@@ -375,11 +400,12 @@ static int net_rbuf_readable(int64_t fd) {
     if (!net_recvbuf_on()) return 0;
     int fdi = (int)fd;
     if (fdi < 0 || fdi >= NET_NB_FDS || net_kind_get(fdi) != NET_KIND_STREAM) return 0;
-    NetRbuf* rb = atomic_load_explicit(&net_rbuf_tab[fdi], memory_order_acquire);
+    NetRbuf* rb = net_rbuf_acquire(fdi);
     if (!rb) return 0;
     NET_RB_LOCK(rb);
     int avail = (rb->len > rb->off) || rb->eof;
     NET_RB_UNLOCK(rb);
+    net_rbuf_release(rb);
     return avail;
 }
 
@@ -394,7 +420,8 @@ static int64_t net_poll_wait(int64_t fd, int64_t timeout_ms, short events) {
     pfd.fd = (int)fd;
     pfd.events = events;
     pfd.revents = 0;
-    int rc = poll(&pfd, 1, timeout_ms < 0 ? -1 : (int)timeout_ms);
+    int pms = timeout_ms < 0 ? -1 : (timeout_ms > 2147483647 ? 2147483647 : (int)timeout_ms);
+    int rc = poll(&pfd, 1, pms);
     if (rc < 0) {
         if (errno == EINTR) return 0;
         net_raise("wait", errno);
@@ -431,6 +458,8 @@ typedef struct NetSbuf {
     int grow;
     int fd;
     int listed;
+    int refs;
+    int dead;
     struct NetSbuf* prev;
     struct NetSbuf* next;
 } NetSbuf;
@@ -496,8 +525,27 @@ static void net_sbuf_pend(NetSbuf* sb) {
     net_sbuf_pending_n++;
 }
 
-static NetSbuf* net_sbuf_get(int fd) {
+static void net_sbuf_ref(NetSbuf* sb) {
+    if (sb) sb->refs++;
+}
+
+static void net_sbuf_unref(NetSbuf* sb) {
+    if (!sb) return;
+    if (--sb->refs == 0) {
+        free(sb->data);
+        free(sb);
+    }
+}
+
+static NetSbuf* net_sbuf_lookup(int fd) {
+    if (fd < 0 || fd >= NET_NB_FDS) return NULL;
     NetSbuf* sb = net_sbuf_tab[fd];
+    if (sb) sb->refs++;
+    return sb;
+}
+
+static NetSbuf* net_sbuf_get(int fd) {
+    NetSbuf* sb = net_sbuf_lookup(fd);
     if (sb) return sb;
     sb = (NetSbuf*)calloc(1, sizeof(NetSbuf));
     if (!sb) return NULL;
@@ -505,6 +553,7 @@ static NetSbuf* net_sbuf_get(int fd) {
     if (!sb->data) { free(sb); return NULL; }
     sb->cap = NET_SBUF_MIN;
     sb->fd = fd;
+    sb->refs = 2;   /* Table reference plus this caller's reference. */
     net_sbuf_tab[fd] = sb;
     return sb;
 }
@@ -565,23 +614,33 @@ static void net_sbuf_flush_ex(NetSbuf* sb, int complete, int noraise) {
 }
 
 static void net_sbuf_flush_all(int complete, int noraise) {
-    for (NetSbuf* sb = net_sbuf_pending; sb;) {
+    NetSbuf* sb = net_sbuf_pending;
+    if (!sb) return;
+    net_sbuf_ref(sb);
+    while (sb) {
         NetSbuf* nx = sb->next;
+        net_sbuf_ref(nx);
         net_sbuf_flush_ex(sb, complete, noraise);
+        net_sbuf_unref(sb);
         sb = nx;
     }
 }
 
 static void net_sbuf_flush_fd(int fd, int complete, int noraise) {
     if (fd < 0 || fd >= NET_NB_FDS) return;
-    NetSbuf* sb = net_sbuf_tab[fd];
+    NetSbuf* sb = net_sbuf_lookup(fd);
     if (sb && sb->len > 0) net_sbuf_flush_ex(sb, complete, noraise);
+    net_sbuf_unref(sb);
 }
 
 /* Return 1 if buffered, 0 if caller should send directly (pending already flushed). */
 static int net_sbuf_append(int fd, PyAdamasStr* data) {
     NetSbuf* sb = net_sbuf_get(fd);
     if (!sb) return 0;
+    if (sb->dead != 0) {
+        net_sbuf_unref(sb);
+        return 0;
+    }
     if ((int64_t)sb->off + sb->len + data->len > sb->cap) {
         if ((int64_t)sb->len + data->len <= sb->cap) {
             /* Compact sent prefix when the new payload fits after memmove. */
@@ -589,7 +648,10 @@ static int net_sbuf_append(int fd, PyAdamasStr* data) {
             sb->off = 0;
         } else {
             net_sbuf_flush_ex(sb, 1, 0);
-            if (sb->len > 0 || data->len > sb->cap) return 0;
+            if (sb->dead != 0 || sb->len > 0 || data->len > sb->cap) {
+                net_sbuf_unref(sb);
+                return 0;
+            }
         }
     }
     memcpy(sb->data + sb->off + sb->len, data->data, (size_t)data->len);
@@ -597,9 +659,11 @@ static int net_sbuf_append(int fd, PyAdamasStr* data) {
     net_sbuf_pend(sb);
     if (sb->off + sb->len >= sb->cap) {   /* Flush immediately once buffer reaches capacity. */
         net_sbuf_flush_ex(sb, 1, 0);
-        sb->grow = 1;
+        if (sb->dead == 0) sb->grow = 1;
     }
-    return 1;
+    int buffered = sb->dead == 0 ? 1 : 0;
+    net_sbuf_unref(sb);
+    return buffered;
 }
 
 static void net_sbuf_del(int fd) {
@@ -607,10 +671,10 @@ static void net_sbuf_del(int fd) {
     NetSbuf* sb = net_sbuf_tab[fd];
     if (!sb) return;
     net_sbuf_tab[fd] = NULL;
-    net_sbuf_flush_ex(sb, 1, 0);
     net_sbuf_unpend(sb);
-    free(sb->data);
-    free(sb);
+    sb->dead = 1;
+    net_sbuf_flush_ex(sb, 1, 0);
+    net_sbuf_unref(sb);
 }
 
 /* M>1 per-vthread private send buffer (same PYADAMAS_NET_SNDBUF flag).
@@ -1140,14 +1204,17 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
     int fdi = (int)fd;
     if (fdi < 0 || fdi >= NET_NB_FDS || net_kind_get(fdi) != NET_KIND_STREAM)
         return net_recv_direct(fd, n);
-    NetRbuf* rb = net_rbuf_get(fdi);
+    NetRbuf* rb = net_rbuf_acquire(fdi);
     const int rcap = net_rbuf_cap();
     const int fold_on = net_mt_mode();
     const int recvfast = __builtin_expect(fold_on, 0) ? net_recvfast_on() : 0;
     if (__builtin_expect(fold_on, 0) && (!recvfast || rb->cap <= NET_RBUF_MIN) &&
         net_br_eligible(fdi, n, rcap)) {
         PyAdamasStr* s = net_blockrecv_fold(rb, fdi, n);
-        if (s) return s;
+        if (s) {
+            net_rbuf_release(rb);
+            return s;
+        }
     }
     int wf_waited = 0;
     int wf_first = 1;
@@ -1185,17 +1252,20 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
             rb->off += (int)k;
             if (rb->off >= rb->len) { rb->off = 0; rb->len = 0; }
             NET_RB_UNLOCK(rb);
+            net_rbuf_release(rb);
             return s;
         }
         if (rb->eof) {
             PyAdamasStr* s = str_alloc_raw(0);
             s->pub = 0;
             NET_RB_UNLOCK(rb);
+            net_rbuf_release(rb);
             return s;
         }
         if (n > rcap) {
             /* Request exceeds buffer cap and buffer is empty: read directly into target string. */
             NET_RB_UNLOCK(rb);
+            net_rbuf_release(rb);
             return net_recv_direct(fd, n);
         }
         /* Under RECVFAST this is the sole wait-first check; cap>NET_RBUF_MIN checks only on first loop iteration. */
@@ -1502,6 +1572,7 @@ int64_t pa_net_getsockname_port(int64_t fd) {
 }
 
 static int64_t net_wait_events(int64_t fd, int64_t timeout_ms, short events) {
+    if (timeout_ms > 2147483647) timeout_ms = 2147483647;
     net_sbuf_touch(fd);
     if (net_sbuf_pending_n) net_sbuf_flush_all(0, 1);
     /* Immediate POLLIN readiness if buffer holds unread bytes or EOF. */

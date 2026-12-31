@@ -588,6 +588,9 @@ def gen_index_set_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit_machine_call(st, "pa_list_set")
     emit(st, "\tud2")
     emit(st, fast + ":")
+    if hk == 1 or hk == 2:
+        emit1(st, "cmpl", "$0, pa_gc_incr_mark_fast(%rip)")
+        emit1(st, "jne", slow)
     if is_fp_ty(f.vtypes[ins.uses[2]]) == 1:
         gen_index_set_o2_fp(st, f, ins, hk, done)
         return

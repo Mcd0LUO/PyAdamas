@@ -66,6 +66,23 @@ def emit_func_blocks(st: EmitState, m: Module, f: Func, skip0: int) -> int:
     return last
 
 
+def emit_win64_stack_probe(st: EmitState, size: int) -> None:
+    # Touch each fresh stack page below rsp before allocating a large Win64 frame;
+    # xmm4 is volatile and has no Win64 argument role, preserving ptag's %r11.
+    if st.abi.win64 == 0 or size < 4096:
+        return
+    loop: str = fresh_label(st, "wprobe")
+    emit2(st, "movq", "%r11", "%xmm4")
+    emit2(st, "leaq", "-" + str(size) + "(%rsp)", "%rax")
+    emit2(st, "andq", "$-4096", "%rax")
+    emit2(st, "leaq", "-4096(%rsp)", "%r11")
+    emit(st, loop + ":")
+    emit2(st, "orq", "$0", "(%r11)")
+    emit2(st, "leaq", "-4096(%r11)", "%r11")
+    emit2(st, "cmpq", "%rax", "%r11")
+    emit1(st, "jae", loop)
+    emit2(st, "movq", "%xmm4", "%r11")
+
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
     # Finish target allocation, including compact frames, before emitting labels.
     o2_analyze(m, f)
@@ -110,6 +127,7 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit1(st, "pushq", "%r15")
         abi_func_push(st, "%r15", 16)
         emit2(st, "movq", st.abi.arg_int[0], "%r15")
+        emit_win64_stack_probe(st, f.pad)
         if f.pad > 0:
             emit2(st, "subq", "$" + str(f.pad), "%rsp")
             abi_func_alloc(st, f.pad, 16 + f.pad)
@@ -126,6 +144,7 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
             cfa += 8
             abi_func_push(st, f.saved_regs[i], cfa)
             i += 1
+        emit_win64_stack_probe(st, f.pad)
         if f.pad > 0:
             emit2(st, "subq", "$" + str(f.pad), "%rsp")
             cfa = 8 + 8 * f.n_saved + f.pad

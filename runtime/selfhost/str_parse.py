@@ -20,6 +20,7 @@ def rt_parse_i64(src: ptr[u8], n: int, base: int,
             neg = 1 if cs == 45 else 0
             i += 1
     b = 10 if base == 0 else base
+    allow_us = 0
     if i + 1 < n and src[i] == 48:
         p1: int = src[i + 1]
         pref = 0
@@ -34,14 +35,17 @@ def rt_parse_i64(src: ptr[u8], n: int, base: int,
                 return -2
             b = pref
             i += 2
+            allow_us = 1
     acc: u64 = 0
     ub: u64 = b
     any_digit = 0
+    prev_us = 0
     while i < n:
         c: int = src[i]
         if c == 95:
-            if any_digit == 0:
+            if prev_us != 0 or (any_digit == 0 and allow_us == 0):
                 break
+            prev_us = 1
             i += 1
             continue
         d = -1
@@ -56,13 +60,15 @@ def rt_parse_i64(src: ptr[u8], n: int, base: int,
         ud: u64 = d
         acc = acc * ub + ud
         any_digit = 1
+        prev_us = 0
+        allow_us = 0
         i += 1
     while i < n:
         c: int = src[i]
         if c != 32 and c != 9 and c != 10 and c != 13 and c != 11 and c != 12:
             break
         i += 1
-    if any_digit == 0 or i != n:
+    if any_digit == 0 or prev_us != 0 or i != n:
         return -2
     res: u64 = (0 - acc) if neg != 0 else acc
     out[0] = res

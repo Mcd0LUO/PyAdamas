@@ -143,6 +143,18 @@ def _rng_randbelow(r: int, n: u64) -> u64:
             return v
 
 
+def _rng_randbelow_full64(r: int) -> u64:
+    # CPython draws getrandbits(65) and rejects values with bit 64 set.
+    while True:
+        w0: u32 = _rng_next_u32(r)
+        w1: u32 = _rng_next_u32(r)
+        top: u32 = _rng_next_u32(r) >> 31
+        if top == 0:
+            hi: u64 = w1
+            lo: u64 = w0
+            return (hi << 32) | lo
+
+
 def _rng_time_seed(r: int) -> None:
     tp: ptr[PaTimespec] = rt.malloc(16)
     rt.clock_gettime(0, tp)
@@ -243,6 +255,12 @@ def pa_random_randint(r: int, a: int, b: int) -> int:
     au: u64 = a
     bu: u64 = b
     width: u64 = bu - au + 1
+    if width == 0:
+        total: u64 = au + _rng_randbelow_full64(r)
+        lo: int = total & 9223372036854775807
+        if (total >> 63) != 0:
+            return lo + (-9223372036854775807 - 1)
+        return lo
     return au + _rng_randbelow(r, width)
 
 
@@ -356,6 +374,8 @@ def pa_random_randbytes(n: int) -> ptr[PaStr]:
 def pa_random_getrandbits(r: int, k: int) -> int:
     if k < 0:
         rt.pa_raise_c("ValueError", "number of bits must be greater than zero")
+    if k > 63:
+        rt.pa_raise_c("ValueError", "number of bits must be at most 63")
     g = _rng_of(r)
     bits: u64 = _rng_getrandbits_u64(g, k)
     return bits & 9223372036854775807

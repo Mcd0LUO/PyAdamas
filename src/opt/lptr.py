@@ -154,7 +154,7 @@ def lptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[
                     if single_def:
                         sidx: int = lptr_slot_of(ins)
                         if sidx >= 0 and sidx < ns:
-                            if bce_ty_heap(f.slot_tys[sidx]) == 1:
+                            if bce_ty_heap(f.slot_tys[sidx]) == 1 and f.slot_tys[sidx].find("|") < 0 and f.slot_tys[sidx].find("None") < 0:
                                 if sidx >= len(addr_taken) or addr_taken[sidx] == 0:
                                     while len(vreg_slot) <= dv:
                                         vreg_slot.append(-1)

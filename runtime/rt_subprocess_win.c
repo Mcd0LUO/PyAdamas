@@ -86,13 +86,19 @@ static void wcl_arg(WinCmdLine* c, const char* a) {
 }
 
 static char* win_command_line(PyAdamasList* argv, int64_t n, int64_t shell) {
+    for (int64_t i = 0; i < n; ++i) {
+        PyAdamasStr* a = (PyAdamasStr*)argv->data[i];
+        if (strlen(a->data) != (size_t)a->len)
+            pa_raise_c("ValueError", "embedded null byte");
+    }
     WinCmdLine c = {NULL, 0, 0};
     if (shell) {
-        /* shell=True invokes COMSPEC /c; single-string cmd is passed verbatim, lists are quoted. */
+        /* shell=True invokes quoted COMSPEC /c; single-string cmd is passed verbatim, lists are quoted. */
         const char* comspec = getenv("COMSPEC");
         if (!comspec || !*comspec) comspec = "cmd.exe";
+        wcl_putc(&c, '"');
         wcl_puts(&c, comspec);
-        wcl_puts(&c, " /c \"");
+        wcl_puts(&c, "\" /c \"");
         if (n == 1) {
             wcl_puts(&c, ((PyAdamasStr*)argv->data[0])->data);
         } else {

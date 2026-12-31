@@ -4,14 +4,18 @@
 
 #ifndef _WIN32
 #include <dlfcn.h>
+#include <string.h>
 
 int64_t pa_dylib_load(PyAdamasStr* path) {
+    if (path->len > 0 && memchr(path->data, '\0', (size_t)path->len))
+        pa_raise_c("ValueError", "embedded null byte");
     void* h = dlopen(path->data, RTLD_NOW | RTLD_LOCAL);
     if (!h) {
         const char* e = dlerror();
         char buf[1024];
-        snprintf(buf, sizeof buf, "dylib.load: cannot open '%s': %s",
-                 path->data, e ? e : "unknown error");
+        int plen = path->len > 900 ? 900 : (int)path->len;
+        snprintf(buf, sizeof buf, "dylib.load: cannot open '%.*s': %s",
+                 plen, path->data, e ? e : "unknown error");
         pa_raise_c("OSError", buf);
     }
     return (int64_t)(uintptr_t)h;
@@ -68,11 +72,14 @@ static void cffi_win_err_text(DWORD err, char* out, size_t cap) {
 }
 
 int64_t pa_dylib_load(PyAdamasStr* path) {
-    wchar_t* wpath = pa_win_path(path->data);
+    if (path->len > 0 && memchr(path->data, '\0', (size_t)path->len))
+        pa_raise_c("ValueError", "embedded null byte");
+    int plen = path->len > 900 ? 900 : (int)path->len;
+    wchar_t* wpath = pa_win_path_n(path->data, (size_t)path->len);
     if (!wpath) {
         char buf[1200];
-        snprintf(buf, sizeof buf, "dylib.load: cannot open '%s': invalid UTF-8 path",
-                 path->data);
+        snprintf(buf, sizeof buf, "dylib.load: cannot open '%.*s': invalid UTF-8 path",
+                 plen, path->data);
         pa_raise_c("OSError", buf);
     }
     HMODULE h = LoadLibraryW(wpath);
@@ -81,7 +88,7 @@ int64_t pa_dylib_load(PyAdamasStr* path) {
     if (!h) {
         char eb[512], buf[1200];
         cffi_win_err_text(err, eb, sizeof eb);
-        snprintf(buf, sizeof buf, "dylib.load: cannot open '%s': %s", path->data, eb);
+        snprintf(buf, sizeof buf, "dylib.load: cannot open '%.*s': %s", plen, path->data, eb);
         pa_raise_c("OSError", buf);
     }
     return (int64_t)(uintptr_t)h;
