@@ -58,8 +58,8 @@ def vb_body_safe(f: IRFunc, body_sorted: list[int]) -> bool:
             if op == "call.rt":
                 if ir_op_in(BCE_RT_PURE, bce_rt_name(ins)) == 0:
                     return False
-            elif op == "index.set":
-                # Only checked index.set appears before ILV/BCE.
+            elif op == "index.set" or op == "index.set.unchecked":
+                # Unchecked writes can appear with an explicit ilv,bounds pass order.
                 return False
             k += 1
         i += 1

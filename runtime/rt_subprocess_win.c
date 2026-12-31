@@ -294,6 +294,35 @@ static int64_t win_exit_code(DWORD code) {
     return (int64_t)(uint32_t)code;
 }
 
+typedef struct {
+    HANDLE h;
+    const char* p;
+    size_t total;
+    int close_h;
+} WinWriter;
+
+static DWORD WINAPI win_writer_thread(LPVOID arg) {
+    WinWriter* w = (WinWriter*)arg;
+    size_t off = 0;
+    while (off < w->total) {
+        size_t rem = w->total - off;
+        DWORD chunk = rem > (size_t)(1u << 20) ? (DWORD)(1u << 20) : (DWORD)rem;
+        DWORD written = 0;
+        if (!WriteFile(w->h, w->p + off, chunk, &written, NULL) || written == 0) break;
+        off += (size_t)written;
+    }
+    if (w->close_h) CloseHandle(w->h);
+    return 0;
+}
+
+static void win_join_thread(HANDLE* th) {
+    if (*th) {
+        WaitForSingleObject(*th, INFINITE);
+        CloseHandle(*th);
+        *th = NULL;
+    }
+}
+
 
 /* Duplicate inheritable HANDLE from a parent CRT fd. */
 static HANDLE win_dup_fd(int64_t fd) {
@@ -435,19 +464,32 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
     if (capture_out) win_close(&op[1]);
     if (capture_err) win_close(&ep[1]);
     win_close(&ip[0]);
-    /* Close stdin write end after sending input; ignore BrokenPipe if child exited early. */
-    if (input && win_valid(ip[1])) {
-        size_t off = 0, total = (size_t)input->len;
-        const char* p = input->data;
-        while (off < total) {
-            size_t rem = total - off;
-            DWORD chunk = rem > (size_t)(1u << 20) ? (DWORD)(1u << 20) : (DWORD)rem;
-            DWORD written = 0;
-            if (!WriteFile(ip[1], p + off, chunk, &written, NULL) || written == 0) break;
-            off += (size_t)written;
+    /* Pump stdin on a writer thread while this thread drains stdout/stderr. */
+    HANDLE writer_th = NULL;
+    WinWriter writer;
+    if (input && input->len > 0 && win_valid(ip[1])) {
+        writer.h = ip[1];
+        writer.p = input->data;
+        writer.total = (size_t)input->len;
+        writer.close_h = 1;
+        writer_th = CreateThread(NULL, 0, win_writer_thread, &writer, 0, NULL);
+        if (writer_th) {
+            ip[1] = NULL;   /* owned and closed by the writer thread */
+        } else {
+            size_t off = 0;
+            const char* p = input->data;
+            while (off < writer.total) {
+                size_t rem = writer.total - off;
+                DWORD chunk = rem > (size_t)(1u << 20) ? (DWORD)(1u << 20) : (DWORD)rem;
+                DWORD written = 0;
+                if (!WriteFile(ip[1], p + off, chunk, &written, NULL) || written == 0) break;
+                off += (size_t)written;
+            }
+            win_close(&ip[1]);
         }
+    } else {
+        win_close(&ip[1]);
     }
-    win_close(&ip[1]);
     if (nul) win_close(&nul);
     CloseHandle(pi.hThread);
     HANDLE hproc = pi.hProcess;
@@ -465,6 +507,7 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
                 TerminateProcess(hproc, 1);
                 WaitForSingleObject(hproc, INFINITE);
                 CloseHandle(hproc);
+                win_join_thread(&writer_th);
                 char msg[256];
                 snprintf(msg, sizeof msg, "Command timed out after %g seconds", timeout);
                 pa_raise_c("TimeoutExpired", msg);
@@ -472,6 +515,9 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
             DWORD w = WaitForSingleObject(hproc, 10);
             if (w == WAIT_OBJECT_0) break;
             if (w == WAIT_FAILED) {
+                TerminateProcess(hproc, 1);
+                WaitForSingleObject(hproc, INFINITE);
+                win_join_thread(&writer_th);
                 CloseHandle(hproc);
                 pa_raise_c("OSError", "subprocess: wait failed");
             }
@@ -489,6 +535,7 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
                 CloseHandle(hproc);
                 win_close(&out_h);
                 win_close(&err_h);
+                win_join_thread(&writer_th);
                 free(obuf);
                 free(ebuf);
                 char msg[256];
@@ -503,9 +550,12 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
                     if (!GetExitCodeProcess(hproc, &code)) code = (DWORD)-1;
                     exited = 1;
                 } else if (w == WAIT_FAILED) {
+                    TerminateProcess(hproc, 1);
+                    WaitForSingleObject(hproc, INFINITE);
                     win_close(&out_h);
                     win_close(&err_h);
                     CloseHandle(hproc);
+                    win_join_thread(&writer_th);
                     free(obuf);
                     free(ebuf);
                     pa_raise_c("OSError", "subprocess: wait failed");
@@ -516,6 +566,7 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
         }
         CloseHandle(hproc);
     }
+    win_join_thread(&writer_th);
 
     int64_t rc = win_exit_code(code);
 
@@ -797,12 +848,12 @@ void pa_popen_send_signal(PyAdamasPopen* p, int64_t sig) {
         TerminateProcess((HANDLE)(intptr_t)p->hproc, 1);
 }
 
-/* Read until no data remains; *fd becomes -1 when closed. */
-static void win_fd_pump(int64_t* fd, char** buf, size_t* len, size_t* cap) {
+/* Read until no data remains; *fd becomes -1 when closed or drained. */
+static void win_fd_pump(int64_t* fd, int close_fd, char** buf, size_t* len, size_t* cap) {
     int f = (int)*fd;
     intptr_t hv = _get_osfhandle(f);
     if (hv == -1) {
-        _close(f);
+        if (close_fd) _close(f);
         *fd = -1;
         return;
     }
@@ -816,7 +867,7 @@ static void win_fd_pump(int64_t* fd, char** buf, size_t* len, size_t* cap) {
             if (got > 0)
                 buf_append(buf, len, cap, tmp, (size_t)got);
             else {
-                _close(f);
+                if (close_fd) _close(f);
                 *fd = -1;
             }
             return;
@@ -827,7 +878,7 @@ static void win_fd_pump(int64_t* fd, char** buf, size_t* len, size_t* cap) {
         if ((size_t)want > budget) want = (DWORD)budget;
         int got = _read(f, tmp, (unsigned)want);
         if (got <= 0) {
-            _close(f);
+            if (close_fd) _close(f);
             *fd = -1;
             return;
         }
@@ -838,59 +889,100 @@ static void win_fd_pump(int64_t* fd, char** buf, size_t* len, size_t* cap) {
 
 /* communicate(input): write input, close stdin, drain stdout/stderr, reap; returns [stdout, stderr]. */
 PyAdamasList* pa_popen_communicate(PyAdamasPopen* p, PyAdamasStr* input) {
-    if (input && p->in_obj) {
-        pa_file_write(p->in_obj, input);
-        pa_file_close(p->in_obj);
+    int out_wrapped = 0, err_wrapped = 0, in_wrapped = 0;
+    int64_t out_fd = -1, err_fd = -1, in_fd = -1;
+    if (p->out_obj) {
+        out_fd = pa_file_fileno(p->out_obj);
+        out_wrapped = 1;
+    } else if (p->out_fd >= 0) {
+        out_fd = p->out_fd;
+        p->out_fd = -1;
+    }
+    if (p->err_obj) {
+        err_fd = pa_file_fileno(p->err_obj);
+        err_wrapped = 1;
+    } else if (p->err_fd >= 0) {
+        err_fd = p->err_fd;
+        p->err_fd = -1;
+    }
+    if (p->in_obj) {
+        in_fd = pa_file_fileno(p->in_obj);
+        in_wrapped = 1;
     } else if (p->in_fd >= 0) {
-        if (input && input->len) {
-            const char* q = input->data;
-            size_t left = (size_t)input->len;
-            while (left > 0) {
-                unsigned chunk = left > (size_t)(1u << 20) ? (unsigned)(1u << 20) : (unsigned)left;
-                int w = _write((int)p->in_fd, q, chunk);
-                if (w > 0) {
-                    q += w;
-                    left -= (size_t)w;
-                } else if (w < 0 && errno != EINTR) {
-                    break;
-                }
+        in_fd = p->in_fd;
+        p->in_fd = -1;
+    }
+
+    HANDLE writer_th = NULL;
+    WinWriter writer;
+    int in_open = in_fd >= 0;
+    int in_async = 0;
+    if (in_open) {
+        if (input && input->len > 0) {
+            intptr_t hv = _get_osfhandle((int)in_fd);
+            if (hv != -1) {
+                writer.h = (HANDLE)hv;
+                writer.p = input->data;
+                writer.total = (size_t)input->len;
+                writer.close_h = 0;
+                writer_th = CreateThread(NULL, 0, win_writer_thread, &writer, 0, NULL);
+                if (writer_th) in_async = 1;
             }
         }
-        _close((int)p->in_fd);
-        p->in_fd = -1;
+        if (!in_async) {
+            if (input && input->len > 0) {
+                const char* q = input->data;
+                size_t left = (size_t)input->len;
+                while (left > 0) {
+                    unsigned chunk = left > (size_t)(1u << 20) ? (unsigned)(1u << 20) : (unsigned)left;
+                    int w = _write((int)in_fd, q, chunk);
+                    if (w > 0) {
+                        q += w;
+                        left -= (size_t)w;
+                    } else if (w < 0 && errno != EINTR) {
+                        break;
+                    } else if (w == 0) {
+                        break;
+                    }
+                }
+            }
+            if (in_wrapped) pa_file_close(p->in_obj);
+            else _close((int)in_fd);
+            in_fd = -1;
+            in_open = 0;
+        }
     }
 
     char* obuf = NULL;
     char* ebuf = NULL;
     size_t olen = 0, ocap = 0, elen = 0, ecap = 0;
 
-    if (p->out_obj && p->err_obj) {
-        /* Read sequentially once both pipes are wrapped in file objects. */
-        PyAdamasStr* a = pa_file_read(p->out_obj, -1);
-        /* Pin a across the second read allocation. */
-        pa_gc_pin(a);
-        PyAdamasStr* b = pa_file_read(p->err_obj, -1);
-        buf_append(&obuf, &olen, &ocap, a->data, (size_t)a->len);
-        buf_append(&ebuf, &elen, &ecap, b->data, (size_t)b->len);
-        pa_gc_unpin(a);
-        pa_rc_dec(a);
-        pa_rc_dec(b);
-    } else if (p->out_obj) {
-        PyAdamasStr* a = pa_file_read(p->out_obj, -1);
-        buf_append(&obuf, &olen, &ocap, a->data, (size_t)a->len);
-        pa_rc_dec(a);
-        if (p->err_fd >= 0) win_fd_pump(&p->err_fd, &ebuf, &elen, &ecap);
-    } else if (p->err_obj) {
-        PyAdamasStr* b = pa_file_read(p->err_obj, -1);
-        buf_append(&ebuf, &elen, &ecap, b->data, (size_t)b->len);
-        pa_rc_dec(b);
-        if (p->out_fd >= 0) win_fd_pump(&p->out_fd, &obuf, &olen, &ocap);
-    } else {
-        while (p->out_fd >= 0 || p->err_fd >= 0) {
-            if (p->out_fd >= 0) win_fd_pump(&p->out_fd, &obuf, &olen, &ocap);
-            if (p->err_fd >= 0) win_fd_pump(&p->err_fd, &ebuf, &elen, &ecap);
-            if (p->out_fd < 0 && p->err_fd < 0) break;
-            Sleep(1);
+    while (out_fd >= 0 || err_fd >= 0 || in_open) {
+        if (out_fd >= 0) win_fd_pump(&out_fd, out_wrapped ? 0 : 1, &obuf, &olen, &ocap);
+        if (err_fd >= 0) win_fd_pump(&err_fd, err_wrapped ? 0 : 1, &ebuf, &elen, &ecap);
+        if (in_open && in_async) {
+            if (WaitForSingleObject(writer_th, 0) == WAIT_OBJECT_0) {
+                CloseHandle(writer_th);
+                writer_th = NULL;
+                in_async = 0;
+                if (in_wrapped) pa_file_close(p->in_obj);
+                else _close((int)in_fd);
+                in_fd = -1;
+                in_open = 0;
+            }
+        }
+        if (out_fd < 0 && err_fd < 0 && !in_open) break;
+        Sleep(1);
+    }
+    if (writer_th) {
+        WaitForSingleObject(writer_th, INFINITE);
+        CloseHandle(writer_th);
+        writer_th = NULL;
+        if (in_open) {
+            if (in_wrapped) pa_file_close(p->in_obj);
+            else _close((int)in_fd);
+            in_fd = -1;
+            in_open = 0;
         }
     }
 

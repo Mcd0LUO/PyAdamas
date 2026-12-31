@@ -599,13 +599,22 @@ def unr_analyze(f: IRFunc, h: int, dblk: list[int], dpos: list[int],
     # Latch must update IV as load.slot(IV) +/- non-zero foldable constant.
     iv_store: IRInst = IRInst()
     bi = f.blocks[latch].insts
+    iv_store_pos: int = -1
     ii = 0
     while ii < len(bi):
         if bi[ii].op == "store.slot" and unr_slot_index(bi[ii]) == iv:
             iv_store = bi[ii]
+            iv_store_pos = ii
         ii += 1
-    if iv_store.op == "":
+    if iv_store.op == "" or iv_store_pos < 0:
         return -1
+    # Cloned IV loads are folded to the current iteration constant; a latch
+    # load after the induction store would observe the next iteration value.
+    ii = iv_store_pos + 1
+    while ii < len(bi):
+        if bi[ii].op == "load.slot" and unr_slot_index(bi[ii]) == iv:
+            return -1
+        ii += 1
     if len(iv_store.uses) < 1:
         return -1
     inc_reg: int = iv_store.uses[0]

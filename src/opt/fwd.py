@@ -830,6 +830,8 @@ def fwd_drop_dead_slot_stores(f: IRFunc) -> int:
                 s: int = fwd_mem_idx(insts[ii])
                 if s >= 0 and s < nslots:
                     live[s] = 1
+            if insts[ii].rw_slot >= 0 and insts[ii].rw_slot < nslots:
+                live[insts[ii].rw_slot] = 1
             ii += 1
         bi += 1
     deleted: int = 0

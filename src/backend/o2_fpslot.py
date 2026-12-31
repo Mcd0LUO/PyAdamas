@@ -66,19 +66,56 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
     nb: int = len(f.blocks)
     if hf == 1:
         in_handler: list[int] = zero_list(nb)
-        opened: int = 0
-        b: int = 0
-        while b < nb:
-            for ins in f.blocks[b].insts:
-                if ins.op == "call.rt" and ins.rt == "pa_handler_push":
-                    opened += 1
-                elif ins.op == "call.rt" and (ins.rt == "pa_handler_leave" or
-                                               ins.rt == "pa_handler_discard"):
-                    if opened > 0:
-                        opened -= 1
-            if opened > 0:
-                in_handler[b] = 1
-            b += 1
+        if m.plan.policy.modern_frames:
+            seen_depth: list[int] = [-1] * nb
+            work_b: list[int] = [0]
+            work_d: list[int] = [0]
+            while len(work_b) > 0:
+                cb: int = work_b.pop()
+                cd: int = work_d.pop()
+                if cb < 0 or cb >= nb or cd <= seen_depth[cb]:
+                    continue
+                seen_depth[cb] = cd
+                d_cur: int = cd
+                if d_cur > 0:
+                    in_handler[cb] = 1
+                for ins in f.blocks[cb].insts:
+                    if ins.op == "call.rt" and ins.rt == "pa_handler_push":
+                        d_cur += 1
+                        in_handler[cb] = 1
+                    elif ins.op == "call.rt" and (ins.rt == "pa_handler_leave" or
+                                                   ins.rt == "pa_handler_discard"):
+                        if d_cur > 0:
+                            d_cur -= 1
+                if d_cur > 16:
+                    d_cur = 16
+                if len(f.blocks[cb].insts) > 0:
+                    last_ins: Inst = f.blocks[cb].insts[len(f.blocks[cb].insts) - 1]
+                    if last_ins.op == "jump":
+                        if last_ins.tgt >= 0 and last_ins.tgt < nb and d_cur > seen_depth[last_ins.tgt]:
+                            work_b.append(last_ins.tgt)
+                            work_d.append(d_cur)
+                    elif last_ins.op == "branch":
+                        if last_ins.tgt >= 0 and last_ins.tgt < nb and d_cur > seen_depth[last_ins.tgt]:
+                            work_b.append(last_ins.tgt)
+                            work_d.append(d_cur)
+                        if last_ins.tgt2 >= 0 and last_ins.tgt2 < nb and d_cur > seen_depth[last_ins.tgt2]:
+                            work_b.append(last_ins.tgt2)
+                            work_d.append(d_cur)
+        else:
+            opened: int = 0
+            b: int = 0
+            while b < nb:
+                for ins in f.blocks[b].insts:
+                    if ins.op == "call.rt" and ins.rt == "pa_handler_push":
+                        opened += 1
+                    elif ins.op == "call.rt" and (ins.rt == "pa_handler_leave" or
+                                                   ins.rt == "pa_handler_discard"):
+                        if opened > 0:
+                            opened -= 1
+                if opened > 0:
+                    in_handler[b] = 1
+                b += 1
         s0: int = 0
         while s0 < ns:
             wrote: bool = False

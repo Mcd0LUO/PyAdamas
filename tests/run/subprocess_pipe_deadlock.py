@@ -21,6 +21,12 @@ se = p.stderr
 out, err = p.communicate()
 print("wrapped", p.returncode, len(out), len(err))
 
+p = subprocess.Popen([_py, "-c", "import sys; sys.stdout.buffer.write(b'closed:' + str(sys.stdin.buffer.read() == b'').encode())"],
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+si = p.stdin
+out, err = p.communicate()
+print("wrapped-in", p.returncode, out)
+
 r = subprocess.run([_py, "-c", "import sys; sys.stdout.buffer.write(b'z' * 100); sys.stderr.buffer.write(b'^' * 100)"],
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 print("devnull", r.returncode)
@@ -28,4 +34,5 @@ print("devnull", r.returncode)
 # run 0 150000 got:150000
 # communicate 0 150000 got:150000
 # wrapped 0 100000 100000
+# wrapped-in 0 closed:True
 # devnull 0

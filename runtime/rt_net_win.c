@@ -249,8 +249,27 @@ PyAdamasList* pa_net_socketpair(void) {
         err = WSAGetLastError();
         goto fail;
     }
-    b = accept(ls, NULL, NULL);
-    if (b == INVALID_SOCKET) { err = WSAGetLastError(); goto fail; }
+    {
+        struct sockaddr_in local_a;
+        int llen = (int)sizeof local_a;
+        memset(&local_a, 0, sizeof local_a);
+        if (getsockname(a, (struct sockaddr*)&local_a, &llen) != 0) {
+            err = WSAGetLastError();
+            goto fail;
+        }
+        for (;;) {
+            struct sockaddr_in peer;
+            int plen = (int)sizeof peer;
+            memset(&peer, 0, sizeof peer);
+            b = accept(ls, (struct sockaddr*)&peer, &plen);
+            if (b == INVALID_SOCKET) { err = WSAGetLastError(); goto fail; }
+            if (peer.sin_family == AF_INET &&
+                peer.sin_addr.s_addr == local_a.sin_addr.s_addr &&
+                peer.sin_port == local_a.sin_port) break;
+            closesocket(b);
+            b = INVALID_SOCKET;
+        }
+    }
     closesocket(ls);
     ls = INVALID_SOCKET;
     {
@@ -632,15 +651,31 @@ static int64_t net_poll_wait(int64_t fd, int64_t timeout_ms, short events) {
     return 0;
 }
 
+static int64_t net_vt_poll_slice(int64_t fd, int64_t timeout_ms, short events) {
+    if (timeout_ms > 2147483647) timeout_ms = 2147483647;
+    ULONGLONG deadline = GetTickCount64() + (ULONGLONG)timeout_ms;
+    for (;;) {
+        if (net_poll_wait(fd, 0, events)) return 1;
+        if (timeout_ms == 0 || GetTickCount64() >= deadline) return 0;
+        pa_vt_sleep(1);
+    }
+}
+
 int64_t pa_net_wait_readable(int64_t fd, int64_t timeout_ms) {
     net_win_ready();
-    if (pa_vt_active() && timeout_ms < 0) return pa_vt_wait_fd(fd, 1, -1) ? 1 : 0;
+    if (pa_vt_active()) {
+        if (timeout_ms < 0) return pa_vt_wait_fd(fd, 1, -1) ? 1 : 0;
+        return net_vt_poll_slice(fd, timeout_ms, POLLIN);
+    }
     return net_poll_wait(fd, timeout_ms, POLLIN);
 }
 
 int64_t pa_net_wait_writable(int64_t fd, int64_t timeout_ms) {
     net_win_ready();
-    if (pa_vt_active() && timeout_ms < 0) return pa_vt_wait_fd(fd, 2, -1) ? 1 : 0;
+    if (pa_vt_active()) {
+        if (timeout_ms < 0) return pa_vt_wait_fd(fd, 2, -1) ? 1 : 0;
+        return net_vt_poll_slice(fd, timeout_ms, POLLOUT);
+    }
     return net_poll_wait(fd, timeout_ms, POLLOUT);
 }
 
