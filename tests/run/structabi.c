@@ -30,6 +30,20 @@ struct triple triple_sum(struct triple p) {
     return r;
 }
 
+/* Mutating by-value parameters must only touch the callee's copy (Win64 byref ABI). */
+struct pair pair_bump(struct pair p) {
+    p.a += 10.0;
+    p.b += 20.0;
+    return p;
+}
+
+struct triple triple_bump(struct triple p) {
+    p.a += 10;
+    p.b += 20;
+    p.c += 30;
+    return p;
+}
+
 /* Scalar + MEMORY struct + scalar: verifies the hidden pointer and register shift. */
 int64_t triple_mix(int64_t x, struct triple p, int64_t y) {
     return x + p.a + p.b + p.c + y;

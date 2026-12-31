@@ -302,8 +302,38 @@ def gp_entry_private_globals(m: IRModule) -> list[int]:
     return priv
 
 
+# Globals whose address is taken anywhere in the module can be aliased by pointer stores.
+def gp_addr_taken_globals(m: IRModule) -> list[int]:
+    ng: int = len(m.globals)
+    addr: list[int] = []
+    i: int = 0
+    while i < ng:
+        addr.append(0)
+        i += 1
+    fi: int = 0
+    while fi < len(m.funcs):
+        f: IRFunc = m.funcs[fi]
+        bi: int = 0
+        while bi < len(f.blocks):
+            insts: list[IRInst] = f.blocks[bi].insts
+            ii: int = 0
+            while ii < len(insts):
+                ins: IRInst = insts[ii]
+                if ins.op == "global.addr":
+                    gi: int = ins.operands.global_id
+                    if gi >= 0 and gi < ng:
+                        addr[gi] = 1
+                ii += 1
+            bi += 1
+        fi += 1
+    return addr
+
 # Returns [promoted_globals, loops_promoted, changed].
 def gp_promote_function(f: IRFunc, m: IRModule) -> list[int]:
+    return gp_promote_function_ctx(f, m, gp_addr_taken_globals(m))
+
+
+def gp_promote_function_ctx(f: IRFunc, m: IRModule, addr_taken: list[int]) -> list[int]:
     promoted: int = 0
     loops: int = 0
     nblk: int = len(f.blocks)
@@ -452,6 +482,8 @@ def gp_promote_function(f: IRFunc, m: IRModule) -> list[int]:
                         ty: str = m.globals[gi].ty
                         if gp_op_in(GP_SCALAR_TYS, ty):
                             allowed: bool = True
+                            if len(addr_taken) > gi and addr_taken[gi] != 0:
+                                allowed = False
                             if is_entry:
                                 if len(priv) == 0 or priv[gi] == 0:
                                     allowed = False
@@ -594,9 +626,10 @@ def opt_pass_gpromote(m: IRModule) -> list[int]:
     promoted: int = 0
     loops: int = 0
     changed_funcs: int = 0
+    addr_taken: list[int] = gp_addr_taken_globals(m)
     fi: int = 0
     while fi < len(m.funcs):
-        r: list[int] = gp_promote_function(m.funcs[fi], m)
+        r: list[int] = gp_promote_function_ctx(m.funcs[fi], m, addr_taken)
         promoted += r[0]
         loops += r[1]
         if r[2] == 1:

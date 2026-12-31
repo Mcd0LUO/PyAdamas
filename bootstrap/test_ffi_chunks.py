@@ -125,6 +125,29 @@ class FFIChunks(unittest.TestCase):
         self.assertEqual(self.token(["x", "d", "A3_X"], packed=1), "")
         self.assertEqual(self.token(["A20_X"]), "")
 
+    def test_win64_byref_struct_arg_copies_to_caller_stack(self):
+        tok = "A24.0;"
+        self.assertEqual(self.ns["ext_place_abi"](self.ns["ABI_WIN64"], "vA0.0;"), [])
+        plan = self.ns["ext_place_abi"](self.ns["ABI_WIN64"], "v" + tok + "i")
+        head, arg, scalar = plan[0], plan[1], plan[2]
+        self.assertEqual(head[4], 4)
+        self.assertEqual(head[5], 24)
+        self.assertEqual(arg, [2, 24, 0, -1, 32, 3])
+        self.assertEqual(scalar, [0, 0, 1, -1])
+        self.assertEqual(self.ns["ext_out_bytes_abi"](self.ns["ABI_WIN64"], "v" + tok + "i_echo"), 56)
+        st = self.ns["EmitState"](1)
+        st.abi = self.ns["ABI_WIN64"]
+        f = SimpleNamespace(nv=1, use_count=[1])
+        m = SimpleNamespace(plan=SimpleNamespace(opt2=1))
+        ins = SimpleNamespace(rt="v" + tok + "i_echo", uses=[-1, -1], dst=-1, text="echo")
+        self.ns["gen_call_extern"](st, m, f, ins)
+        code = [line.strip() for line in st.out]
+        self.assertIn("movq $0, %r11", code)
+        self.assertIn("movq %r10, 32(%rsp)", code)
+        self.assertIn("movq %r10, 40(%rsp)", code)
+        self.assertIn("movq %r10, 48(%rsp)", code)
+        self.assertIn("leaq 32(%rsp), %rcx", code)
+
 
 if __name__ == "__main__":
     unittest.main()

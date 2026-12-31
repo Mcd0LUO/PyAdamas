@@ -453,5 +453,56 @@ class DsePathsTests(unittest.TestCase):
         self.assertEqual(self.stores(ml, 0, 0), 1)
 
 
+class GpromoteAliasTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+        try:
+            import selfhost_manifest
+            cls.ir = selfhost_manifest.load_ir_reference((
+                "ir_optmeta.py", "opt_registry.py", "opt_gpromote.py"))
+        finally:
+            sys.path.pop(0)
+
+    def test_addr_taken_global_not_promoted(self):
+        base = (
+            "; globals: 1\n"
+            "global g0 counter : int\n"
+            "func f0 bump() -> int {\n"
+            "  slots:\n"
+            "bb0 (entry):\n"
+            "  jump bb1\n"
+            "bb1 (while.cond):\n"
+            "  %0 = load.global g0  ; int\n"
+            "  %1 = const.int 2  ; int\n"
+            "  %2 = cmp.lt %0, %1  ; bool\n"
+            "  branch %2, bb2, bb3\n"
+            "bb2 (body):\n"
+            "  %3 = load.global g0  ; int\n"
+            "  %4 = const.int 1  ; int\n"
+            "  %5 = bin.add %3, %4  ; int\n"
+            "  store.global g0, %5\n"
+            "  jump bb1\n"
+            "bb3 (exit):\n"
+            "  %6 = load.global g0  ; int\n"
+            "  return %6\n"
+            "}\n")
+        m = self.ir["ir_parse_text"](base)
+        r = self.ir["opt_pass_gpromote"](m)
+        self.assertGreater(r[0], 0)
+        ma = self.ir["ir_parse_text"](base)
+        addr = self.ir["IRInst"]()
+        addr.op = "global.addr"
+        addr.dst = 7
+        addr.typ = "ptr"
+        addr.args = "g0"
+        addr.uses = []
+        addr.operands.global_id = 0
+        ma.funcs[0].blocks[0].insts.insert(0, addr)
+        self.assertEqual(self.ir["gp_addr_taken_globals"](ma), [1])
+        ra = self.ir["opt_pass_gpromote"](ma)
+        self.assertEqual(ra[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

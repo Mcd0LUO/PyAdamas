@@ -193,9 +193,13 @@ def _substitute(tpl: Template, mapping: object, strict: bool) -> str:
     # Character list plus a single join, avoiding the O(n^2) copying of out = out + c.
     parts: list[str] = []
     i: int = 0
-    # Fetch the mapping items once instead of rebuilding them per placeholder.
+    # Dict mappings use O(1) lookup; other mappings snapshot items once.
+    is_dict: bool = isinstance(mapping, dict)
+    dmap: dict = {}
+    if is_dict:
+        dmap = mapping
     pairs: list[object] = []
-    if mapping is not None:
+    if mapping is not None and not is_dict:
         pairs = __pa_any_items(mapping)
     while i < n:
         c: str = text[i]
@@ -218,11 +222,16 @@ def _substitute(tpl: Template, mapping: object, strict: bool) -> str:
         value: object = None
         found: bool = False
         if mapping is not None:
-            for p in pairs:
-                if p[0] == name:
-                    value = p[1]
+            if is_dict:
+                if name in dmap:
+                    value = dmap[name]
                     found = True
-                    break
+            else:
+                for p in pairs:
+                    if p[0] == name:
+                        value = p[1]
+                        found = True
+                        break
         if found:
             parts.append(str(value))
             i = stop

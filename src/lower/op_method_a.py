@@ -982,6 +982,9 @@ def callable_member_sig(cl: Cls, attr: str) -> str:
         ft: str = cl.field_tys[field]
         if ft.startswith("func("):
             return ft
+        if ft == "unknown" or ft == "Any":
+            # Any-typed callable field: dispatch through the dynamic call path.
+            return "unknown"
         return ""
     return dyn_hook_sig(cl)
 

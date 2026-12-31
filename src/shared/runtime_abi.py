@@ -78,7 +78,7 @@ RT_PROTOTYPES: list[str] = [
     "ipiiii pa_bytes_method pa_list_index pa_str_method pa_strvec_split pa_strvec_split_read",
     "ipip pa_gen_send_opt pa_gen_throw_opt pa_tuple_dynamic_get",
     "ipipi pa_re_sub_fn",
-    "ipp pa_attr_has pa_big_cmp pa_complex_eq pa_complex_eq_unknown pa_datetime_cmp pa_dyn_get_attr "
+    "ipp pa_attr_has pa_big_cmp pa_class_eq_any pa_complex_eq pa_complex_eq_unknown pa_datetime_cmp pa_dyn_get_attr "
     "pa_dyn_get_attr_need pa_dyn_has_attr pa_exc_class_is_a pa_exc_enter pa_exc_subclass pa_file_write "
     "pa_gen_next_opt pa_gen_throw pa_is_exc pa_is_named_class pa_list_contains_str pa_method_call0 "
     "pa_path_cmp pa_path_write_bytes pa_range_eq pa_re_expand pa_re_findall pa_re_finditer "

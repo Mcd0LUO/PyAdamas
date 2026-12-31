@@ -107,6 +107,10 @@ def gen_cls_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
                 hole = True
             elif ty_is_tuple_ty(aty) == 1 and ty_is_tuple_ty(wv0) == 1:
                 hole = True
+            elif (ty_opt_inner(wv0) != "" and (aty == IR_NONE or aty == ty_opt_inner(wv0) or
+                                               ty_opt_inner(aty) == ty_opt_inner(wv0))):
+                # T / T|None / None passed to an Optional[T] method parameter.
+                hole = True
             elif cls_assignable_ty(m.imports, wv0, aty) == 1:
                 hole = True
             if not hole:

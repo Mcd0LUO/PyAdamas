@@ -12,7 +12,9 @@ class triple:
     c: int
 
 def pair_add(p: pair, q: pair) -> pair: pass
+def pair_bump(p: pair) -> pair: pass
 def triple_sum(p: triple) -> triple: pass
+def triple_bump(p: triple) -> triple: pass
 def triple_mix(x: int, p: triple, y: int) -> int: pass
 
 # Globals of different widths: reads and writes both follow the declared width.

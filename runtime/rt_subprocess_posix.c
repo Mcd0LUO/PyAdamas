@@ -5,42 +5,97 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 extern char** environ;
 
-/* Child setup: dup2 stdio, close inherited parent pipe ends in close_list, chdir, exec. */
-static void child_setup(int c_in, int c_out, int c_err, const int* close_list, int nclose,
-                        const char* cwd, char** argv, int64_t shell, char** envp) {
+/* Reject embedded NULs in argv/cwd before fork (execve would silently truncate). */
+static void sp_check_args(PyAdamasList* argv, int64_t n, PyAdamasStr* cwd) {
+    for (int64_t i = 0; i < n; ++i) {
+        PyAdamasStr* s = (PyAdamasStr*)argv->data[i];
+        if (strlen(s->data) != (size_t)s->len)
+            pa_raise_c("ValueError", "embedded null byte");
+    }
+    if (cwd && strlen(cwd->data) != (size_t)cwd->len)
+        pa_raise_c("ValueError", "embedded null byte");
+}
+
+/* Build the shell argv in the parent so the post-fork child only uses async-signal-safe ops. */
+static char** sp_shell_argv(char** cargv, int64_t n) {
+    char** sa = (char**)malloc(sizeof(char*) * (size_t)(n + 3));
+    if (!sa) panic_c("out of memory");
+    sa[0] = (char*)"sh";
+    sa[1] = (char*)"-c";
+    for (int64_t i = 0; i < n; ++i) sa[i + 2] = cargv[i];
+    sa[n + 2] = NULL;
+    return sa;
+}
+
+/* Resolve a bare program name using PATH in the parent; NULL keeps the original name. */
+static char* sp_resolve_path(const char* prog, char** envp) {
+    if (!prog || !prog[0] || strchr(prog, '/')) return NULL;
+    const char* path = NULL;
+    if (envp) {
+        for (char** e = envp; *e; ++e) {
+            if (strncmp(*e, "PATH=", 5) == 0) {
+                path = *e + 5;
+                break;
+            }
+        }
+    } else {
+        path = getenv("PATH");
+    }
+    if (!path) path = "/bin:/usr/bin";
+    const char* p = path;
+    size_t plen = strlen(prog);
+    for (;;) {
+        const char* q = strchr(p, ':');
+        size_t dlen = q ? (size_t)(q - p) : strlen(p);
+        char* cand = (char*)malloc(dlen + (dlen ? 1 : 0) + plen + 1);
+        if (!cand) panic_c("out of memory");
+        if (dlen) {
+            memcpy(cand, p, dlen);
+            cand[dlen] = '/';
+            memcpy(cand + dlen + 1, prog, plen + 1);
+        } else {
+            memcpy(cand, prog, plen + 1);
+        }
+        struct stat sb;
+        if (stat(cand, &sb) == 0 && !S_ISDIR(sb.st_mode) && access(cand, X_OK) == 0)
+            return cand;
+        free(cand);
+        if (!q) break;
+        p = q + 1;
+    }
+    return NULL;
+}
+
+/* Close all inherited fds > 2 after stdio dup2 so the child does not leak parent handles. */
+static void child_close_fds(void) {
+#if defined(__linux__) && defined(SYS_close_range)
+    if (syscall(SYS_close_range, 3U, ~0U, 0) == 0) return;
+#endif
+    long mx = sysconf(_SC_OPEN_MAX);
+    if (mx < 3) mx = 1024;
+    if (mx > 1048576) mx = 1048576;
+    for (int fd = 3; fd < (int)mx; ++fd) close(fd);
+}
+
+/* Child setup: dup2 stdio, close all other inherited fds, chdir, execve. */
+static void child_setup(int c_in, int c_out, int c_err, const char* cwd,
+                        char** argv, const char* exec_file, char** envp) {
     if (c_in >= 0 && c_in != 0) dup2(c_in, 0);
     if (c_out >= 0 && c_out != 1) dup2(c_out, 1);
     if (c_err >= 0 && c_err != 2) dup2(c_err, 2);
-    for (int i = 0; i < nclose; ++i)
-        if (close_list[i] >= 0) close(close_list[i]);
+    child_close_fds();
     if (cwd && cwd[0] && chdir(cwd) != 0) _exit(127);
-    /* Non-NULL envp replaces environ completely (env={} gives an empty environment). */
-    if (envp) environ = envp;
-    if (shell) {
-        int64_t n = 0;
-        while (argv[n]) ++n;
-        /* CPython shell=True: sh -c argv[0] argv[1] ... */
-        char** sa = (char**)malloc(sizeof(char*) * (size_t)(n + 3));
-        if (!sa) _exit(127);
-        sa[0] = (char*)"sh";
-        sa[1] = (char*)"-c";
-        for (int64_t i = 0; i < n; ++i) sa[i + 2] = argv[i];
-        sa[n + 2] = NULL;
-        execv("/bin/sh", sa);
-        _exit(127);
-    }
-    execvp(argv[0], argv);
+    execve(exec_file, argv, envp ? envp : environ);
     _exit(127);
-}
-
-/* Only close inherited parent fds > 2 so standard streams 0/1/2 stay open after dup2. */
-static void push_close_fd(int* cl, int* ncl, int fd) {
-    if (fd > 2 && *ncl < 10) cl[(*ncl)++] = fd;
 }
 
 /* NULL-terminated POSIX envp vector; NULL inherits parent environ, else freed by sp_env_free. */
@@ -102,6 +157,7 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
     int64_t stderr_mode = sp_mode(modes, 42);
     int64_t n = argv ? argv->len : 0;
     if (n == 0) pa_raise_c("ValueError", "subprocess.run() needs a non-empty argument list");
+    sp_check_args(argv, n, cwd);
     char** cargv = (char**)malloc(sizeof(char*) * (size_t)(n + 1));
     if (!cargv) panic_c("out of memory");
     for (int64_t i = 0; i < n; ++i) cargv[i] = (char*)((PyAdamasStr*)argv->data[i])->data;
@@ -181,28 +237,23 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
     }
 
     char** envp = sp_env_build(env);
+    char** shell_argv = shell ? sp_shell_argv(cargv, n) : NULL;
+    char* resolved = (shell || !cargv[0]) ? NULL : sp_resolve_path(cargv[0], envp);
+    const char* exec_file = shell ? "/bin/sh" : (resolved ? resolved : cargv[0]);
+    char** exec_argv = shell ? shell_argv : cargv;
     pid_t pid = fork();
     if (pid < 0) {
+        free(resolved);
+        free(shell_argv);
         sp_env_free(envp);
         free(cargv);
         pa_raise_c("OSError", "subprocess: fork failed");
     }
-    if (pid == 0) {
-        int cl[10];
-        int ncl = 0;
-        push_close_fd(cl, &ncl, ip[0]);
-        push_close_fd(cl, &ncl, ip[1]);
-        push_close_fd(cl, &ncl, op[0]);
-        push_close_fd(cl, &ncl, op[1]);
-        push_close_fd(cl, &ncl, ep[0]);
-        push_close_fd(cl, &ncl, ep[1]);
-        push_close_fd(cl, &ncl, devnull);
-        push_close_fd(cl, &ncl, (int)stdin_mode);
-        push_close_fd(cl, &ncl, (int)stdout_mode);
-        push_close_fd(cl, &ncl, (int)stderr_mode);
-        child_setup(child_in, child_out, child_err, cl, ncl,
-                    cwd ? cwd->data : NULL, cargv, shell, envp);
-    }
+    if (pid == 0)
+        child_setup(child_in, child_out, child_err, cwd ? cwd->data : NULL,
+                    exec_argv, exec_file, envp);
+    free(resolved);
+    free(shell_argv);
     free(cargv);
     sp_env_free(envp);
     /* Close child/temp fds in parent; retain capture ends for poll loop. */
@@ -464,6 +515,7 @@ PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd,
     int64_t stderr_mode = sp_mode(modes, 42);
     int64_t n = argv ? argv->len : 0;
     if (n == 0) pa_raise_c("ValueError", "Popen() needs a non-empty argument list");
+    sp_check_args(argv, n, cwd);
     char** cargv = (char**)malloc(sizeof(char*) * (size_t)(n + 1));
     if (!cargv) panic_c("out of memory");
     for (int64_t i = 0; i < n; ++i) cargv[i] = (char*)((PyAdamasStr*)argv->data[i])->data;
@@ -508,17 +560,23 @@ PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd,
     }
 
     char** envp = sp_env_build(env);
+    char** shell_argv = shell ? sp_shell_argv(cargv, n) : NULL;
+    char* resolved = (shell || !cargv[0]) ? NULL : sp_resolve_path(cargv[0], envp);
+    const char* exec_file = shell ? "/bin/sh" : (resolved ? resolved : cargv[0]);
+    char** exec_argv = shell ? shell_argv : cargv;
     pid_t pid = fork();
     if (pid < 0) {
+        free(resolved);
+        free(shell_argv);
         sp_env_free(envp);
         free(cargv);
         pa_raise_c("OSError", "Popen: fork failed");
     }
-    if (pid == 0) {
-        int cl[7] = {ip[0], ip[1], op[0], op[1], ep[0], ep[1], devnull};
-        child_setup(child_in, child_out, child_err, cl, 7, cwd ? cwd->data : NULL, cargv,
-                    shell, envp);
-    }
+    if (pid == 0)
+        child_setup(child_in, child_out, child_err, cwd ? cwd->data : NULL,
+                    exec_argv, exec_file, envp);
+    free(resolved);
+    free(shell_argv);
     free(cargv);
     sp_env_free(envp);
 

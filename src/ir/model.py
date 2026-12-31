@@ -1111,7 +1111,8 @@ def ir_func_check(f: IRFunc) -> list[int]:
                     dup += 1
             k: int = 0
             while k < len(ins.uses):
-                if ins.uses[k] >= nv:
+                u: int = ins.uses[k]
+                if u >= nv or (u >= 0 and ud.def_blk[u] == -1):
                     undef += 1
                 k += 1
             ii += 1

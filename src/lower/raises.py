@@ -526,7 +526,9 @@ def exc_handler_bind_ty(imports_ctx: PyImportContext, ht: Node) -> str:
         if row.kind == 3:
             idx: int = pymodcls_of_attr(imports_ctx, row.mod, row.member)
             if idx >= 0 and imports_ctx.layouts[idx].is_exc == 1 and imports_ctx.layouts[idx].rich == 1 and imports_ctx.layouts[idx].unsupported == 0:
-                return nm
+                # Use the canonical imported class type (module-qualified); backend frame
+                # classification keys on layout ty, not the local alias spelling.
+                return imports_ctx.layouts[idx].ty
         cix: int = cls_find(imports_ctx, nm)
         if cix >= 0 and imports_ctx.registry.items[cix].is_exc == 1 and imports_ctx.registry.items[cix].rich == 1:
             return imports_ctx.registry.items[cix].name

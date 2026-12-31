@@ -239,6 +239,7 @@ concrete consequences so they are not re-investigated as bugs.
 | Compare after overflow: `(MAX + 1) > MAX` | `False` | `True` | **silent wrong value**: overflow contaminates later comparisons/indexing |
 | `MIN // -1` | raises `OverflowError` | `9223372036854775808` | conservative choice within int64 (wrapping would be worse) |
 | `int(float(2**63))` / `int(1e300)` | raises `OverflowError` | arbitrary-precision integer | inevitable consequence of the int64 design |
+| `int("9223372036854775808")` / out-of-range base string | raises `OverflowError` | arbitrary-precision integer | checked magnitude accumulation; `-9223372036854775808` is accepted |
 | `int(float("inf"))` / `int(float("nan"))` | `OverflowError` / `ValueError` | same (aligned, same text) | previously silently returned MIN |
 | `math.floor/ceil/trunc(inf)` / `(nan)` | `OverflowError` / `ValueError` | same | aligned |
 

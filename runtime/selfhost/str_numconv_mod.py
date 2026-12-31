@@ -526,6 +526,9 @@ def pa_str_to_i64(s_addr: int, base: int) -> int:
     acc = 0
     any_d = 0
     prev_us = 0
+    lim = 9223372036854775807 if neg == 0 else (-9223372036854775807 - 1)
+    qlim = _u64_div(lim, b)
+    rlim = _u64_rem(lim, b)
     while i < ln:
         c: int = p[i]
         if c == 95:
@@ -537,6 +540,9 @@ def pa_str_to_i64(s_addr: int, base: int) -> int:
         d = _digit_val(c)
         if d < 0 or d >= b:
             break
+        if _u64_ge(acc, qlim) != 0:
+            if acc != qlim or d > rlim:
+                rt.pa_raise_c("OverflowError", "int too large to convert to int64")
         acc = acc * b + d
         any_d = 1
         prev_us = 0

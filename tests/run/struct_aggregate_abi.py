@@ -15,6 +15,12 @@ print(u.c)
 
 print(c.triple_mix(10, t, 20))
 
+# By-value parameters mutate only the callee's copy (Win64 >8-byte structs pass by pointer to a copy).
+pb = c.pair_bump(p)
+print(p.a, p.b, pb.a, pb.b)
+tb = c.triple_bump(t)
+print(t.a, t.b, t.c, tb.a, tb.b, tb.c)
+
 # extern variables: reading and writing back int / uint32 / float / bool
 print(c.cvar_i)
 c.cvar_i = 42
@@ -44,6 +50,8 @@ print(pu[1])
 # 4
 # 6
 # 36
+# 1.5 2.5 11.5 22.5
+# 1 2 3 11 22 33
 # 1234567890123
 # 42
 # 4294967295

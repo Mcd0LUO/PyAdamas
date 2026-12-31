@@ -206,6 +206,22 @@ def pa_class_new(cid: int, ctor: int, vtable: int, name: int) -> int:
     return c
 
 
+def pa_class_eq_any(a: int, b: int) -> int:
+    # Class objects for the same class can be materialized by different modules
+    # (defining module singleton vs imported-class wrapper); compare by qualname.
+    if a == b:
+        return 1
+    if a == 0 or b == 0:
+        return 0
+    if _as_class(a) == 0 or _as_class(b) == 0:
+        return 0
+    na = _rd64(a + 32)
+    nb = _rd64(b + 32)
+    if na == 0 or nb == 0:
+        return 0
+    return rt.pa_str_eq(na, nb)
+
+
 def pa_class_cid(cls: int) -> int:
     c = _as_class(cls)
     return _rd64(c + 8) if c != 0 else -1

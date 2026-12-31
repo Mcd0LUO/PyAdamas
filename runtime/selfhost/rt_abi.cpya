@@ -272,6 +272,7 @@ pa_sh_lang_gaps_rt_ptr: int
 pa_sh_exc_class_regs_ptr: int
 pa_sh_method_regs_ptr: int
 def pa_class_new(cid: int, ctor: int, vtable: ptr, name: ptr) -> ptr: pass
+def pa_class_eq_any(a: int, b: int) -> int: pass
 def pa_is_str(v: int) -> int32: pass
 def pa_is_file(v: int) -> int32: pass
 def pa_isinstance(obj: int, class_id: int) -> int: pass

@@ -790,6 +790,10 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
     sv: int = gen_str_cross_eq_v(m, f, lt, rt, va, vb, kind, ne)
     if sv >= 0:
         return sv
+    if lt.startswith("type[") or rt.startswith("type["):
+        # Class objects compare by canonical qualname (cross-module wrappers differ by pointer).
+        ceq: int = e_call_rt(m, f, "pa_class_eq_any", IR_BOOL, [va, vb])
+        return e_cmp(m, f, "eq", ceq, e_const_bool(m, f, 1 - ne))
     if is_dyn_ty(lt) or is_dyn_ty(rt):
         cop: int = any_cmp_code(kind)
         c1: int = e_const_int(m, f, cop)

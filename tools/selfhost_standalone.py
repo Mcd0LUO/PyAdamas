@@ -367,6 +367,8 @@ REQUIRED = (
     "int_bytes_signed.py",
     "math_dist_overflow.py",
     "float_cmp_arg_reg.py",
+    "subprocess_posix_closefds.py",
+    "int_parse_overflow.py",
 )
 
 

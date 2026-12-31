@@ -728,12 +728,17 @@ def _jw_any_value(jw: ptr[int], v: int, depth: int) -> None:
         _jw_ch(jw, 91)
         llen = l.len
         ld: ptr[int] = l.data
+        lk = l.elem_kind
         i = 0
         while i < llen:
             if i != 0:
                 _jw_item_sep(jw)
             _jw_nl(jw, depth + 1)
-            _jw_any_value(jw, ld[i], depth + 1)
+            if lk == 4:
+                # list[float] stores raw IEEE-754 bit patterns, not tagged words.
+                _jw_f64(jw, _i64_to_f64(ld[i]))
+            else:
+                _jw_any_value(jw, ld[i], depth + 1)
             i += 1
         if llen != 0:
             _jw_nl(jw, depth)
@@ -744,6 +749,8 @@ def _jw_any_value(jw: ptr[int], v: int, depth: int) -> None:
         _jw_ch(jw, 123)
         mlen: int = m.len
         mk: int = m.key_kind
+        # Shape flags live at offset 96 (DICT_F_VALFLOAT=32, DICT_F_VALBOOL=64).
+        df: int = _read_i64(v + 96)
         i = 0
         while i < mlen:
             if i != 0:
@@ -768,7 +775,17 @@ def _jw_any_value(jw: ptr[int], v: int, depth: int) -> None:
                 _jw_i64(jw, kv)
                 _jw_ch(jw, 34)
             _jw_key_sep(jw)
-            _jw_any_value(jw, rt.pa_dict_val_at(m, i), depth + 1)
+            vv: int = rt.pa_dict_val_at(m, i)
+            if (df & 32) != 0:
+                # dict[*, float] stores raw IEEE-754 bit patterns as values.
+                _jw_f64(jw, _i64_to_f64(vv))
+            elif (df & 64) != 0:
+                if vv != 0:
+                    _jw_lit_true(jw)
+                else:
+                    _jw_lit_false(jw)
+            else:
+                _jw_any_value(jw, vv, depth + 1)
             i += 1
         if mlen != 0:
             _jw_nl(jw, depth)

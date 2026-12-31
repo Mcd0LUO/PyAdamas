@@ -131,14 +131,29 @@ def vt_spawn_pymod_values(m: IrMod, f: IrFn, callee: int, fi: int,
     return h
 
 
-def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str) -> int:
+def vt_go_pymod(m: IrMod, f: IrFn, env: Env, call: Node, mod: str, member: str,
+                from_nm: str) -> int:
     fi: int = pymod_fn_row(m.imports, mod, member)
     if fi < 0:
         unsup("go import " + mod + " member " + member + " (module member table not modeled)")
     params: list[str] = m.imports.functions[fi].params
     defs: list[str] = m.imports.functions[fi].defaults
+    ret: str = m.imports.functions[fi].ret
     fn: Node = grp(call, "func:")[0]
-    callee: int = pymod_fn_value(m, f, fn.kids[0], mod, member)
+    callee: int = -1
+    if from_nm != "":
+        # from-import binding: same slot/global load as pymod_call_bound.
+        fty: str = pymod_ftype(params, defs, ret)
+        gi: int = gfind(m, from_nm)
+        si: int = fn_slot_find(f, from_nm)
+        if si >= 0 or gi < 0:
+            if si < 0:
+                unsup("from-import " + from_nm + "  (binding global missing)")
+            callee = local_read(m, f, si, fty)
+        else:
+            callee = e_load_global(m, f, gi, fty)
+    else:
+        callee = pymod_fn_value(m, f, fn.kids[0], mod, member)
     args: list[Node] = maybe_grp(call, "args:")
     kw_name: list[str] = []
     kw_node: list[Node] = []
@@ -238,12 +253,16 @@ def vt_go(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         mod: str = pymod_node_module(m.imports, func.kids[0])
         if mod != "":
             member: str = func.head[11:len(func.head) - 1]
-            return vt_go_pymod(m, f, env, call, mod, member)
+            return vt_go_pymod(m, f, env, call, mod, member, "")
     if func.head[0:5] != "Name(":
         unsup("go requires a known function")
     name: str = head_args(func.head)
     fi: int = fn_find(m, name)
     if fi <= 0 or fn_name_count(m, name) != 1 or m.fn_async[fi - 1] != 0:
+        # A from-imported ordinary function is spawned through its module member row.
+        fr: PySymbolBinding = pymod_from_row(m.imports, name)
+        if fr.kind == 1:
+            return vt_go_pymod(m, f, env, call, fr.mod, fr.member, name)
         unsup("go requires an unambiguous ordinary function: " + name)
     if f.self_name != name and expr_type(m, env, func) != fn_fty(m, fi):
         unsup("go function signature mismatch: " + name)

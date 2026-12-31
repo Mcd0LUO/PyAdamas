@@ -387,6 +387,11 @@ def gen_identity_compare(m: IrMod, f: IrFn, env: Env, n: Node, op: str) -> int:
     if (lt == IR_BOOL and rt == IR_INT) or (lt == IR_INT and rt == IR_BOOL):
         # bool and int share a machine word statically but have distinct object identity.
         return e_const_bool(m, f, is_not)
+    if lt.startswith("type[") or rt.startswith("type["):
+        # Class objects may be separate wrappers for the same class across modules;
+        # identity compares the canonical class qualname instead of raw pointers.
+        ceq: int = e_call_rt(m, f, "pa_class_eq_any", IR_BOOL, [a0, b0])
+        return e_cmp(m, f, "eq", ceq, e_const_bool(m, f, 1 - is_not))
     a: int = cmp_as_bits(m, f, a0, lt)
     b: int = cmp_as_bits(m, f, b0, rt)
     if is_not == 1:

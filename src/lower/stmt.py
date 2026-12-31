@@ -142,6 +142,10 @@ def infer_stmt(m: IrMod, env: Env, st: Node) -> None:
                 is_rng2 = True
         if not is_rng2:
             ity2: str = expr_type(m, env, it2)
+            if ty_opt_inner(ity2) != "":
+                # gen_if narrows Optional containers for iteration; inference only
+                # needs the container element type and must keep the wide slot type.
+                ity2 = ty_opt_inner(ity2)
             if ty_is_cls(m.imports, ity2) or pymodcls_is_ty(m.imports, ity2):
                 # Class-instance iteration yields T when __iter__ annotates list[T], else unknown.
                 fty2 = "unknown"

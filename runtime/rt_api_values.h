@@ -209,6 +209,7 @@ typedef struct {
 } PyAdamasClass;
 
 void* pa_class_new(int64_t cid, int64_t ctor, int64_t* vtable, PyAdamasStr* name);
+int64_t pa_class_eq_any(void* a, void* b);
 int64_t pa_class_cid(void* cls);
 int64_t pa_class_ctor(void* cls);
 void* pa_class_method(void* cls, int64_t slot);

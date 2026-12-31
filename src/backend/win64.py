@@ -367,7 +367,7 @@ def abi_ext_place_win64(abi: TargetABI, sig: str) -> list[list[int]]:
     ret_size: int = 0
     if toks[0][0:1] == "A":
         rv: list[int] = ext_struct_tok(toks[0])
-        if len(rv) != 2:
+        if len(rv) != 2 or rv[0] <= 0:
             return []
         ret_struct = 1
         ret_size = rv[0]
@@ -382,20 +382,24 @@ def abi_ext_place_win64(abi: TargetABI, sig: str) -> list[list[int]]:
         tok: str = toks[ai]
         if tok.startswith("A"):
             sv: list[int] = ext_struct_tok(tok)
-            if len(sv) != 2:
+            if len(sv) != 2 or sv[0] <= 0:
                 return []
             size: int = sv[0]
             if abi_win64_byval_size(size):
+                # MS x64: 1/2/4/8-byte structs pass as an integer of that width.
                 if pos < abi.n_arg_int:
                     plan.append([1, size, 0, -1, 1, 0, pos])
                 else:
                     plan.append([1, size, 0, abi.shadow_space + sp_slots * 8, 1, 0, -1])
                     sp_slots += 1
             else:
+                # Other sizes pass a pointer to a caller-allocated copy (rec[0]==2;
+                # rec[4] is patched to the tail copy offset after stack slots are counted).
+                chunks: int = (size + 7) // 8
                 if pos < abi.n_arg_int:
-                    plan.append([0, 0, pos, -1])
+                    plan.append([2, size, pos, -1, 0, chunks])
                 else:
-                    plan.append([0, 0, -1, abi.shadow_space + sp_slots * 8])
+                    plan.append([2, size, -1, abi.shadow_space + sp_slots * 8, 0, chunks])
                     sp_slots += 1
         else:
             fp: int = 1 if (tok in ("f", "F")) else 0
@@ -410,10 +414,16 @@ def abi_ext_place_win64(abi: TargetABI, sig: str) -> list[list[int]]:
         ai += 1
     head[4] = (abi.shadow_space // 8) + sp_slots
     head[6] = fp_used
-    if hidden == 1:
-        head[5] = 8
-    elif ret_struct == 1:
-        head[5] = 32
+    ret_tail: int = 8 if hidden == 1 else (32 if ret_struct == 1 else 0)
+    copy_off: int = head[4] * 8 + ret_tail
+    i: int = 1
+    while i < len(plan):
+        rec: list[int] = plan[i]
+        if rec[0] == 2:
+            rec[4] = copy_off
+            copy_off += ((rec[1] + 7) // 8) * 8
+        i += 1
+    head[5] = copy_off - head[4] * 8
     return plan
 
 

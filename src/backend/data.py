@@ -748,12 +748,31 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         emit2(st, "movq", "$" + str(ret_size), st.abi.arg_int[0])
         emit_machine_call(st, "pa_struct_new")
         emit2(st, "movq", "%rax", str(tmp_off) + "(%rsp)")
+    # Win64 non-byval struct args pass a pointer to a caller stack copy.
+    i = 0
+    while i < nargs:
+        rec = plan[i + 1]
+        if rec[0] == 2:
+            emit2(st, "movq", src_mop(f, st, ins.uses[i]), "%r11")
+            c = 0
+            while c < rec[5]:
+                off = c * 8
+                nb = rec[1] - off
+                if nb > 8:
+                    nb = 8
+                ext_load_chunk(st, "%r11", off, nb)
+                emit2(st, "movq", "%r10", str(rec[4] + off) + "(%rsp)")
+                c += 1
+        i += 1
     # Load stack args first (using %r10/%xmm15 as scratch), then register args.
-    i: int = 0
+    i = 0
     while i < nargs:
         rec: list[int] = plan[i + 1]
         if rec[3] >= 0:
-            if rec[0] == 1:
+            if rec[0] == 2:
+                emit2(st, "leaq", str(rec[4]) + "(%rsp)", "%r10")
+                emit2(st, "movq", "%r10", str(rec[3]) + "(%rsp)")
+            elif rec[0] == 1:
                 emit2(st, "movq", src_mop(f, st, ins.uses[i]), "%r11")
                 c: int = 0
                 while c < rec[4]:
@@ -779,7 +798,9 @@ def gen_call_extern(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     while i < nargs:
         rec = plan[i + 1]
         if rec[3] < 0:
-            if rec[0] == 1:
+            if rec[0] == 2:
+                emit2(st, "leaq", str(rec[4]) + "(%rsp)", st.abi.arg_int[rec[2]])
+            elif rec[0] == 1:
                 emit2(st, "movq", src_mop(f, st, ins.uses[i]), "%r11")
                 c = 0
                 while c < rec[4]:

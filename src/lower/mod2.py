@@ -191,6 +191,10 @@ def infer_module_globals(m: IrMod, stmts: list[Node], env: Env) -> None:
                     is_rngf = True
             if not is_rngf:
                 ityf: str = expr_type(m, env, itf)
+                if ty_opt_inner(ityf) != "":
+                    # Module-level inference mirrors infer_stmt: narrowed Optional
+                    # containers iterate as their inner type.
+                    ityf = ty_opt_inner(ityf)
                 if ty_is_cls(m.imports, ityf) or pymodcls_is_ty(m.imports, ityf):
                     # Extract T only from raw __iter__ -> list[T] annotation, else unknown.
                     ftyf = "unknown"

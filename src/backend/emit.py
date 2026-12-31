@@ -8,6 +8,16 @@ def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
         else:
             gen_cmp_branch_strorder(st, f, ins, br)
         return
+    # Narrowed Optional[str]/Optional[bytes] operands keep the slot type in vtypes
+    # even though lowering proved them non-None; still dispatch on the string path.
+    if aty in ("str | None", "bytes | None"):
+        bty: str = f.vtypes[ins.uses[1]] if len(ins.uses) > 1 and ins.uses[1] < len(f.vtypes) else ""
+        if bty in ("str", "bytes", "str | None", "bytes | None"):
+            if ins.ival == 4 or ins.ival == 5:
+                gen_cmp_branch_str(st, f, ins, br)
+            else:
+                gen_cmp_branch_strorder(st, f, ins, br)
+            return
     if is_fp_ty(aty) == 1:
         gen_cmp_branch_fp(st, f, ins, br)
         return
@@ -224,6 +234,7 @@ def module_has_unknown_vreg(m: Module) -> int:
                        "pa_json_parse", "pa_json_op",
                        # Class/type-introspection runtime calls requiring the live heap index (plain exceptions excluded).
                        "pa_class_new", "pa_class_name", "pa_class_name_any",
+                       "pa_class_eq_any",
                        "pa_class_repr", "pa_is_named_class",
                        "pa_exc_type_name", "pa_is_exc",
                        # Optional/unknown truthiness probes also require the live heap index.

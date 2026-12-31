@@ -1187,7 +1187,7 @@ def gen_cmp_branch_strorder(st: EmitState, f: Func, ins: Inst, br: Inst) -> None
 
 def gen_cmp(st: EmitState, f: Func, ins: Inst) -> None:
     aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
-    if aty in ("str", "bytes"):
+    if aty in ("str", "bytes") or (aty in ("str | None", "bytes | None") and len(ins.uses) > 1 and ins.uses[1] < len(f.vtypes) and f.vtypes[ins.uses[1]] in ("str", "bytes", "str | None", "bytes | None")):
         gen_cmp_str(st, f, ins)
         return
     if is_fp_ty(aty) == 1:

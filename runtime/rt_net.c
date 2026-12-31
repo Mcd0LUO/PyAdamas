@@ -1190,6 +1190,7 @@ static PyAdamasStr* net_blockrecv_fold(NetRbuf* rb, int fdi, int64_t n) {
             pa_vt_block_recv_timeout();
             return NULL;
         }
+        net_rbuf_release(rb);
         if (net_fd_nonblocking_io(fdi)) net_raise("recv", e);
         net_raise("recv", e);
     }
@@ -1232,9 +1233,12 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
                 if (empty) {
                     atomic_store_explicit(&net_wf_probe[fdi], (unsigned char)(pr + 1),
                                           memory_order_relaxed);
+                    /* Drop the table ref across the wait so close can free it; reacquire after wake. */
+                    net_rbuf_release(rb);
                     net_pf_enter(fdi);
                     net_block_until(fd, POLLIN);
                     net_pf_leave(fdi);
+                    rb = net_rbuf_acquire(fdi);
                     wf_waited = 1;
                 }
             } else {
@@ -1277,9 +1281,11 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
                 atomic_store_explicit(&net_wf_probe[fdi], (unsigned char)(pr + 1),
                                       memory_order_relaxed);
                 NET_RB_UNLOCK(rb);
+                net_rbuf_release(rb);
                 net_pf_enter(fdi);
                 net_block_until(fd, POLLIN);
                 net_pf_leave(fdi);
+                rb = net_rbuf_acquire(fdi);
                 wf_waited = 1;
                 wf_first = 0;
                 continue;
@@ -1327,14 +1333,22 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
         }
         int e = errno;
         NET_RB_UNLOCK(rb);
-        if (e != EAGAIN && e != EWOULDBLOCK) net_raise("recv", e);
-        if (net_fd_nonblocking_io(fdi)) net_raise("recv", e);
+        if (e != EAGAIN && e != EWOULDBLOCK) {
+            net_rbuf_release(rb);
+            net_raise("recv", e);
+        }
+        if (net_fd_nonblocking_io(fdi)) {
+            net_rbuf_release(rb);
+            net_raise("recv", e);
+        }
         if (fold_on) {
             /* Record empty-entry hint after EAGAIN so the next call waits first. */
             atomic_store_explicit(&net_wf_hint[fdi], 1, memory_order_relaxed);
         }
         wf_waited = 1;   /* Already yielding below; skip wait-first at loop top. */
+        net_rbuf_release(rb);
         net_block_until(fd, POLLIN);
+        rb = net_rbuf_acquire(fdi);
     }
 }
 
