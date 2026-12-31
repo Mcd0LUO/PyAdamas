@@ -71,8 +71,7 @@ def method_ret_ty(m: IrMod, env: Env, attr: str, rty: str) -> str:
         if attr == "as_integer_ratio":
             return "tuple[" + IR_INT + ", " + IR_INT + "]"
         if attr == "to_bytes":
-            # to_bytes result is typed unknown in typecheck (IR call still returns str).
-            return "unknown"
+            return "bytes"
         if attr == "is_integer":
             return IR_BOOL
         if attr == "conjugate":
@@ -277,19 +276,6 @@ def seq_sort_desc(scope_ctx: PyImportContext, et: str) -> str:
     return d
 
 
-def to_bytes_order(n: Node) -> str:
-    # byteorder must be a string literal or bare name ('big'/'little').
-    if n.kind != "LEAF":
-        unsup("to_bytes() byteorder must be a literal 'big' or 'little'")
-    h: str = n.head
-    if h.startswith("Constant("):
-        return str_const_value(n)
-    if h.startswith("Name("):
-        return head_args(h)
-    unsup("to_bytes() byteorder must be a literal 'big' or 'little'")
-    return ""
-
-
 def emit_str_method(m: IrMod, f: IrFn, recv: int, op: int, ret: str,
                     a0: int, a1: int, a2: int) -> int:
     opv: int = e_const_int(m, f, op)
@@ -322,6 +308,8 @@ def gen_method_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str) 
                 pass
             elif ty_union_domain(rty) == 1:
                 # Dynamic method calls bind kwargs at runtime via pa_dyn_call_kw.
+                pass
+            elif attr == "to_bytes" and (rty == IR_INT or rty == IR_BOOL):
                 pass
             elif attr != "update" or not ty_is_dict_ty(rty):
                 unsup("method keyword argument")
@@ -778,24 +766,7 @@ def _gen_method_int_bool(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: 
                 ia += 1
             return e_const_bool(m, f, 1)
         if attr == "to_bytes":
-            # byteorder must be literal/Name 'big' or 'little'; emit default 0 first.
-            if len(args) < 1 or len(args) > 2:
-                unsup("to_bytes() argument count")
-            recv13: int = gen_expr(m, f, env, fn0.kids[0])
-            nty: str = expr_type(m, env, args[0])
-            nv: int = gen_expr(m, f, env, args[0])
-            nv = coerce(m, f, nv, nty, IR_INT)
-            # Always emit default const.int 0 before overwriting on 2-arg calls.
-            lv: int = e_const_int(m, f, 0)
-            if len(args) == 2:
-                od: str = to_bytes_order(args[1])
-                if od not in ("big", "little"):
-                    unsup("to_bytes() byteorder must be a literal 'big' or 'little'")
-                lvs: int = 0
-                if od == "little":
-                    lvs = 1
-                lv = e_const_int(m, f, lvs)
-            return e_call_rt(m, f, "pa_int_to_bytes", IR_STR, [recv13, nv, lv])
+            return gen_int_to_bytes(m, f, env, n, fn0, args)
     return -2
 
 def _gen_method_float(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, attr: str, args: list[Node], rty: str) -> int:

@@ -526,13 +526,24 @@ def pa_math_dist(a: ptr[PaList], b: ptr[PaList]) -> float:
     da: ptr[float] = a.data
     db: ptr[float] = b.data
     n = a.len
-    s = 0.0
+    scale = 0.0
+    ssq = 0.0
     i = 0
     while i < n:
         d = da[i] - db[i]
-        s = s + d * d
+        ad = rt.fabs(d)
+        if ad != 0.0:
+            if scale < ad:
+                r = scale / ad
+                ssq = ssq * r * r + 1.0
+                scale = ad
+            else:
+                r2 = ad / scale
+                ssq = ssq + r2 * r2
         i += 1
-    return rt.sqrt(s)
+    if scale == 0.0:
+        return 0.0
+    return scale * rt.sqrt(ssq)
 
 
 def pa_bytes_at(s: ptr[PaStr], i: int) -> int:

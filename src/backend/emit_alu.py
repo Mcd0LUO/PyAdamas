@@ -155,8 +155,8 @@ def gen_convert_bool(st: EmitState, f: Func, ins: Inst) -> None:
         emit1(st, "xorpd", "%xmm1, %xmm1")
         emit2(st, "ucomisd", "%xmm1", "%xmm0")
         emit1(st, "setne", "%al")
-        emit1(st, "setp", "%cl")
-        emit2(st, "orb", "%cl", "%al")
+        emit1(st, "setp", "%r10b" if f.plan.opt2 == 1 else "%cl")
+        emit2(st, "orb", "%r10b" if f.plan.opt2 == 1 else "%cl", "%al")
         emit2(st, "movzbq", "%al", "%rax")
         emit2(st, "movq", "%rax", d)
         return
@@ -192,8 +192,8 @@ def gen_un_fp(st: EmitState, f: Func, ins: Inst, sa: str, d: str) -> None:
         emit1(st, "xorpd", "%xmm1, %xmm1")
         emit2(st, "ucomisd", "%xmm1", "%xmm0")
         emit1(st, "setne", "%al")
-        emit1(st, "setp", "%cl")
-        emit2(st, "orb", "%cl", "%al")
+        emit1(st, "setp", "%r10b" if f.plan.opt2 == 1 else "%cl")
+        emit2(st, "orb", "%r10b" if f.plan.opt2 == 1 else "%cl", "%al")
         emit2(st, "xorb", "$1", "%al")
         emit2(st, "movzbq", "%al", "%rax")
         emit2(st, "movq", "%rax", d)
@@ -210,24 +210,24 @@ def gen_cmp_fp(st: EmitState, f: Func, ins: Inst) -> None:
     kind: int = ins.ival
     if kind == 0:
         emit1(st, "setb", "%al")
-        emit1(st, "setnp", "%cl")
-        emit2(st, "andb", "%cl", "%al")
+        emit1(st, "setnp", "%r10b" if f.plan.opt2 == 1 else "%cl")
+        emit2(st, "andb", "%r10b" if f.plan.opt2 == 1 else "%cl", "%al")
     elif kind == 1:
         emit1(st, "setbe", "%al")
-        emit1(st, "setnp", "%cl")
-        emit2(st, "andb", "%cl", "%al")
+        emit1(st, "setnp", "%r10b" if f.plan.opt2 == 1 else "%cl")
+        emit2(st, "andb", "%r10b" if f.plan.opt2 == 1 else "%cl", "%al")
     elif kind == 2:
         emit1(st, "seta", "%al")
     elif kind == 3:
         emit1(st, "setae", "%al")
     elif kind == 4:
         emit1(st, "sete", "%al")
-        emit1(st, "setnp", "%cl")
-        emit2(st, "andb", "%cl", "%al")
+        emit1(st, "setnp", "%r10b" if f.plan.opt2 == 1 else "%cl")
+        emit2(st, "andb", "%r10b" if f.plan.opt2 == 1 else "%cl", "%al")
     else:
         emit1(st, "setne", "%al")
-        emit1(st, "setp", "%cl")
-        emit2(st, "orb", "%cl", "%al")
+        emit1(st, "setp", "%r10b" if f.plan.opt2 == 1 else "%cl")
+        emit2(st, "orb", "%r10b" if f.plan.opt2 == 1 else "%cl", "%al")
     emit2(st, "movzbq", "%al", "%rax")
     emit2(st, "movq", "%rax", d)
 

@@ -997,50 +997,57 @@ def emit_callback_trampolines(st: EmitState) -> None:
         emit(st, "\tmovq .Lcbslot" + str(i) + "(%rip), %r10")
         emit(st, "\tsubq $" + str(call_sub) + ", %rsp")
         emit(st, "\t.cfi_def_cfa_offset " + str(8 + call_sub))
-        # Widen 32-bit/bool args in place on their unique C int source register before reordering.
-        gi: int = 0
-        j: int = 0
-        while j < n:
-            c: str = ch[4 + j]
-            if c == "d":
-                emit(st, "\tmovslq " + CB_ARG32[gi] + ", " + CB_ARG64[gi])
-            elif c == "u":
-                emit(st, "\tmovl " + CB_ARG32[gi] + ", " + CB_ARG32[gi])
-            elif c in ("B", "X"):
-                emit(st, "\tmovzbl " + CB_ARG8[gi] + ", " + CB_ARG32[gi])
-            elif c == "x":
-                emit(st, "\tmovsbq " + CB_ARG8[gi] + ", " + CB_ARG64[gi])
-            elif c == "h":
-                emit(st, "\tmovswq " + CB_ARG16[gi] + ", " + CB_ARG64[gi])
-            elif c == "H":
-                emit(st, "\tmovzwq " + CB_ARG16[gi] + ", " + CB_ARG64[gi])
-            if c != "f":
-                gi += 1
-            j += 1
-        # Reorder in reverse: same-class source index of arg p equals prior count of that class.
+        # Marshal C-class args into PyAdamas registered/stack slots in reverse order.
         p: int = n - 1
         while p >= 0:
             c2: str = ch[4 + p]
-            s: int = 0
+            ci: int = 0
+            cf: int = 0
+            spilled: int = 0
             q: int = 0
             while q < p:
                 cq: str = ch[4 + q]
-                if cq == "f" and c2 == "f":
-                    s += 1
-                elif cq != "f" and c2 != "f":
-                    s += 1
-                q += 1
-            if p >= len(ARG_REGS):
-                off: int = 8 * (p - len(ARG_REGS))
-                if c2 == "f":
-                    emit(st, "\tmovq %xmm" + str(s) + ", " + str(off) + "(%rsp)")
+                if cq == "f":
+                    if cf < SYSV_FP_ARGS:
+                        cf += 1
+                    else:
+                        spilled += 1
                 else:
-                    emit(st, "\tmovq " + CB_ARG64[s] + ", " + str(off) + "(%rsp)")
-            elif c2 == "f":
-                emit(st, "\tmovq %xmm" + str(s) + ", " + ARG_REGS[p])
+                    if ci < len(ARG_REGS):
+                        ci += 1
+                    else:
+                        spilled += 1
+                q += 1
+            if p < len(ARG_REGS):
+                dst: str = ARG_REGS[p]
             else:
-                if CB_ARG64[s] != ARG_REGS[p]:
-                    emit(st, "\tmovq " + CB_ARG64[s] + ", " + ARG_REGS[p])
+                dst = str(8 * (p - len(ARG_REGS))) + "(%rsp)"
+            if c2 == "f":
+                if cf < SYSV_FP_ARGS:
+                    emit(st, "\tmovq %xmm" + str(cf) + ", " + dst)
+                else:
+                    in_off: int = call_sub + 8 + 8 * spilled
+                    emit(st, "\tmovq " + str(in_off) + "(%rsp), %rax")
+                    emit(st, "\tmovq %rax, " + dst)
+            else:
+                if ci < len(ARG_REGS):
+                    emit(st, "\tmovq " + CB_ARG64[ci] + ", %rax")
+                else:
+                    in_off2: int = call_sub + 8 + 8 * spilled
+                    emit(st, "\tmovq " + str(in_off2) + "(%rsp), %rax")
+                if c2 == "d":
+                    emit(st, "\tmovslq %eax, %rax")
+                elif c2 == "u":
+                    emit(st, "\tmovl %eax, %eax")
+                elif c2 in ("B", "X"):
+                    emit(st, "\tmovzbl %al, %eax")
+                elif c2 == "x":
+                    emit(st, "\tmovsbq %al, %rax")
+                elif c2 == "h":
+                    emit(st, "\tmovswq %ax, %rax")
+                elif c2 == "H":
+                    emit(st, "\tmovzwq %ax, %rax")
+                emit(st, "\tmovq %rax, " + dst)
             p -= 1
         emit(st, "\txorl %eax, %eax")
         emit_machine_call(st, "*(%r10)")

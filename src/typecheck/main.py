@@ -72,7 +72,9 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], kw_
             return t_tuple([t_scalar('int'), t_scalar('int')])
         if name == 'is_integer':
             return Ty('bool')
-        if name == 'to_bytes' or name == 'hex' or name == 'fromhex' or name == 'from_bytes':
+        if name == 'to_bytes':
+            return t_scalar('bytes')
+        if name == 'hex' or name == 'fromhex' or name == 'from_bytes':
             return t_unknown()
         if name == 'conjugate' or name == 'real' or name == 'imag' or name == 'numerator' or name == 'denominator':
             return bty

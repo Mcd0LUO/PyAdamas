@@ -363,6 +363,10 @@ REQUIRED = (
     "subprocess_pipe_deadlock.py",
     "method_keyword_args.py",
     "pathlib_write_text_encoding.py",
+    "path_parent_relative_edges.py",
+    "int_bytes_signed.py",
+    "math_dist_overflow.py",
+    "float_cmp_arg_reg.py",
 )
 
 

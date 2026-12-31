@@ -546,9 +546,12 @@ def pa_path_parent(p: int) -> int:
     n = _rd64(s + 8) if s != 0 else 0
     sd = _rd64(s + 24) if s != 0 else 0
     cut = _pp_parent_cut(sd, n) if n > 0 else 0
+    if cut == 0:
+        if n > 0 and _rd8(sd) == 47:
+            return _pp_adopt(rt.str_new_c("/", 1))
+        return _pp_adopt(rt.str_new_c(".", 1))
     out: int = rt.str_alloc_raw(cut)
-    if cut > 0:
-        rt.memcpy(_rd64(out + 24), sd, cut)
+    rt.memcpy(_rd64(out + 24), sd, cut)
     return _pp_adopt(rt.str_seal(out))
 
 
@@ -674,7 +677,8 @@ def pa_path_relative_to(p: int, base: int) -> int:
     if n > bn and _rd8(sd + bn) != 47:
         rt.pa_raise_c("ValueError", "is not in the subpath of")
     off = bn + 1 if bn < n else n
+    if off >= n:
+        return _pp_adopt(rt.str_new_c(".", 1))
     out: int = rt.str_alloc_raw(n - off)
-    if n > off:
-        rt.memcpy(_rd64(out + 24), sd + off, n - off)
+    rt.memcpy(_rd64(out + 24), sd + off, n - off)
     return _pp_adopt(rt.str_seal(out))

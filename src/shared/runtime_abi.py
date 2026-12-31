@@ -51,7 +51,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_hash_value pa_round_i64 "
     "pa_template_new pa_weakref_new",
     "iiii pa_any_setindex",
-    "piiii pa_codec_arg_str",
+    "piiii pa_codec_arg_str pa_int_to_bytes",
     "iiiii pa_dyn_optional_container_guard pa_interp_new",
     "iiiiii pa_any_cmp",
     "iipii pa_json_dump_any",
@@ -73,7 +73,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_is_instance_of pa_list_contains_i64 pa_list_sum_i64 pa_range_contains pa_range_get pa_range_sum_i64 "
     "pa_re_compile pa_re_end pa_re_group pa_re_span pa_re_start pa_str_to_i64 pa_strmap_contains "
     "pa_strmap_get pa_timedelta_field",
-    "ipii pa_file_seek pa_gen_send pa_list_contains pa_list_count pa_strmap_get_or",
+    "ipii pa_file_seek pa_gen_send pa_int_from_bytes_signed pa_list_contains pa_list_count pa_strmap_get_or",
     "ipiii pa_dict_get_scalar pa_dict_get_scalar_numeric pa_dict_pop_dynamic pa_next_default pa_path_mkdir",
     "ipiiii pa_bytes_method pa_list_index pa_str_method pa_strvec_split pa_strvec_split_read",
     "ipip pa_gen_send_opt pa_gen_throw_opt pa_tuple_dynamic_get",
@@ -100,7 +100,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_vt_spawn",
     "pii pa_any_dict_items pa_asyncio_wait_fd pa_buffer_new pa_chan_new pa_closure_new pa_int_to_base "
     "pa_uint_to_base",
-    "piii pa_date_new pa_int_to_bytes pa_json_dumps_any_flags pa_range_new pa_slice_new pa_timedelta_new",
+    "piii pa_date_new pa_json_dumps_any_flags pa_range_new pa_slice_new pa_timedelta_new",
     "piiiii pa_dict_new",
     "piiiiii pa_datetime_new",
     "piipp pa_class_new",

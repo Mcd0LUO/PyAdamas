@@ -292,7 +292,7 @@ RUNTIME_MODULES = (
         "source": SELFHOST_DIR / "bytes_mod.py",
         "exports": (
             "pa_bytes_concat", "pa_bytes_slice", "pa_bytes_hex",
-            "pa_bytes_fromhex", "pa_int_from_bytes", "pa_int_to_bytes",
+            "pa_bytes_fromhex", "pa_int_from_bytes", "pa_int_from_bytes_signed", "pa_int_to_bytes",
             "pa_str_repeat", "pa_bytes_repeat", "pa_b64encode", "pa_b64decode",
             "pa_bytes_method",
         ),

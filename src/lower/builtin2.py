@@ -676,26 +676,7 @@ def gen_type_attr_call(m: IrMod, f: IrFn, env: Env, n: Node, tname: str,
     # from_bytes/fromhex on type names (unbound method whitelist).
     args: list[Node] = maybe_grp(n, "args:")
     if tname == "int" and attr == "from_bytes":
-        if len(args) < 1 or len(args) > 2:
-            unsup("int.from_bytes argument count")
-        bv: int = gen_expr(m, f, env, args[0])
-        little: int = e_const_int(m, f, 0)
-        if len(args) == 2:
-            on: Node = args[1]
-            order: str = ""
-            if on.kind == "LEAF" and on.head[0:9] == "Constant(":
-                inner: str = const_inner(on.head)
-                if len(inner) > 1 and (inner[0] == chr(34) or inner[0] == chr(39)):
-                    order = decode_str_inner(inner[1:len(inner) - 1])
-            elif is_name_expr(on):
-                order = head_args(on.head)
-            if order != "big" and order != "little":
-                unsup("int.from_bytes byteorder")
-            if order == "little":
-                little = e_const_int(m, f, 1)
-            else:
-                little = e_const_int(m, f, 0)
-        return e_call_rt(m, f, "pa_int_from_bytes", IR_INT, [bv, little])
+        return gen_int_from_bytes(m, f, env, n, args)
     if tname == "float" and attr == "fromhex":
         if len(args) != 1:
             unsup("float.fromhex argument count")

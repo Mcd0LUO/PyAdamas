@@ -35,3 +35,22 @@ double cbm_int_float_float_int(double (*fn)(long, double, double, long)) {
 long cbm_int_ret(long (*fn)(long, double, long)) {
     return fn(4, 0.25, 6);
 }
+
+/* Seventh integer argument is passed on the stack. */
+long cbm_ints7(long (*fn)(long, long, long, long, long, long, long)) {
+    return fn(1, 2, 3, 4, 5, 6, 7);
+}
+
+/* Ninth floating argument is passed on the stack. */
+double cbm_floats9(double (*fn)(double, double, double, double, double,
+                                double, double, double, double)) {
+    return fn(0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5);
+}
+
+/* Mixed stack args: the spilled float precedes the spilled integer. */
+double cbm_spill_order(double (*fn)(double, double, double, double, double,
+                                    double, double, double, double,
+                                    long, long, long, long, long, long, long)) {
+    return fn(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0,
+              11, 12, 13, 14, 15, 16, 17);
+}

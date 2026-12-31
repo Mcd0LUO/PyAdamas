@@ -123,24 +123,16 @@ def cabi_cb_kind(table: CDeclarations, n: Node) -> str:
     if plist.kind != "SEQ" or plist.head != "List":
         unsup("cimport Callable parameter list must be a list")
     params: list[str] = []
-    ni: int = 0
-    nf: int = 0
     i: int = 0
     while i < len(plist.kids):
         k: str = cabi_kind(table, plist.kids[i])
         if not cabi_cb_scalar_ok(k) or k == "v":
             unsup("cimport callback parameter type not supported")
-        if k == "f":
-            nf += 1
-        else:
-            ni += 1
         params.append(k)
         i += 1
     ret: str = cabi_kind(table, arg.kids[1])
     if ret != "v" and not cabi_cb_scalar_ok(ret):
         unsup("cimport callback return type not supported")
-    if ni > 6 or nf > 8:
-        unsup("cimport callback has too many parameters (no stack-passed callback args)")
     if len(params) > 99:
         unsup("cimport callback has too many parameters")
     ntxt: str = str(len(params))

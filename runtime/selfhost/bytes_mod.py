@@ -549,30 +549,52 @@ def pa_bytes_fromhex(s_addr: int) -> int:
     return res
 
 
-def pa_int_from_bytes(s_addr: int, little: int) -> int:
+def pa_int_from_bytes_signed(s_addr: int, little: int, signed: int) -> int:
     if s_addr == 0:
         return 0
     n = _rd64(s_addr + 8)
     if n <= 0:
         return 0
-    if n > 8:
-        n = 8
     sd = _rd64(s_addr + 24)
+    take = n if n < 8 else 8
     u = 0
     i = 0
-    while i < n:
-        b = _rd8(sd + i)
-        shift = (8 * i) if little != 0 else (8 * (n - 1 - i))
-        u = u | (b << shift)
+    while i < take:
+        if little != 0:
+            b = _rd8(sd + i)
+        else:
+            b = _rd8(sd + n - 1 - i)
+        u = u | (b << (8 * i))
         i += 1
+    if signed != 0 and take < 8:
+        if little != 0:
+            sb = _rd8(sd + n - 1)
+        else:
+            sb = _rd8(sd)
+        if (sb & 128) != 0:
+            u = u - (1 << (8 * take))
     return u
 
 
-def pa_int_to_bytes(v: int, n: int, little: int) -> int:
+def pa_int_from_bytes(s_addr: int, little: int) -> int:
+    return pa_int_from_bytes_signed(s_addr, little, 0)
+
+
+def pa_int_to_bytes(v: int, n: int, little: int, signed: int) -> int:
     if n < 0:
         rt.pa_raise_c("ValueError", "length argument must be non-negative")
     if n > 4096:
         rt.pa_raise_c("OverflowError", "int.to_bytes: length too large")
+    if signed == 0:
+        if v < 0:
+            rt.pa_raise_c("OverflowError", "can't convert negative int to unsigned")
+        if n < 8 and (v >> (8 * n)) != 0:
+            rt.pa_raise_c("OverflowError", "int too big to convert")
+    elif n < 8:
+        lim = 1 << (8 * n - 1)
+        if v < -lim or v >= lim:
+            rt.pa_raise_c("OverflowError", "int too big to convert")
+    hi = 255 if (signed != 0 and v < 0) else 0
     out = _output(n)
     od = _rd64(out + 24)
     i = 0
@@ -581,7 +603,7 @@ def pa_int_to_bytes(v: int, n: int, little: int) -> int:
         if i < 8:
             byte = (v >> (8 * i)) & 255
         else:
-            byte = 0
+            byte = hi
         _wr8(od + pos, byte)
         i += 1
     return _publish(out, n)

@@ -43,6 +43,37 @@ print(c.cbm_int_float_float_int(int_float_float_int_cb))
 # int return value + mixed args.
 print(c.cbm_int_ret(int_ret_cb))
 
+
+def ints7_cb(a: int, b: int, x: int, y: int, z: int, w: int, last: int) -> int:
+    ok = (a == 1 and b == 2 and x == 3 and y == 4 and z == 5 and w == 6 and last == 7)
+    print(ok)
+    return a + b + x + y + z + w + last
+
+
+def floats9_cb(a: float, b: float, x: float, y: float, z: float,
+               w: float, u: float, v: float, last: float) -> float:
+    ok = (a == 0.5 and b == 1.5 and x == 2.5 and y == 3.5 and z == 4.5 and
+          w == 5.5 and u == 6.5 and v == 7.5 and last == 8.5)
+    print(ok)
+    return a + b + x + y + z + w + u + v + last
+
+
+def spill_order_cb(f0: float, f1: float, f2: float, f3: float, f4: float,
+                   f5: float, f6: float, f7: float, f8: float,
+                   a0: int, a1: int, a2: int, a3: int, a4: int, a5: int,
+                   a6: int) -> float:
+    ok = (f0 == 1.0 and f1 == 2.0 and f2 == 3.0 and f3 == 4.0 and
+          f4 == 5.0 and f5 == 6.0 and f6 == 7.0 and f7 == 8.0 and f8 == 9.0 and
+          a0 == 11 and a1 == 12 and a2 == 13 and a3 == 14 and a4 == 15 and
+          a5 == 16 and a6 == 17)
+    print(ok)
+    return f8 + a6
+
+
+print(c.cbm_ints7(ints7_cb))
+print(c.cbm_floats9(floats9_cb))
+print(c.cbm_spill_order(spill_order_cb))
+
 # --- expect ---
 # 11.0
 # True True True True
@@ -55,3 +86,9 @@ print(c.cbm_int_ret(int_ret_cb))
 # 34.0
 # True True True
 # 406
+# True
+# 28
+# True
+# 40.5
+# True
+# 26.0

@@ -673,7 +673,7 @@ static void net_sbuf_del(int fd) {
     net_sbuf_tab[fd] = NULL;
     net_sbuf_unpend(sb);
     sb->dead = 1;
-    net_sbuf_flush_ex(sb, 1, 0);
+    net_sbuf_flush_ex(sb, 1, 1);
     net_sbuf_unref(sb);
 }
 
@@ -1523,7 +1523,7 @@ PyAdamasList* pa_net_recvfrom(int64_t fd, int64_t n) {
 
 void pa_net_close(int64_t fd) {
     net_sbuf_touch(fd);
-    if (net_sv_on()) net_sv_flush_fd((int)fd, 1, 0);   /* Flush buffered sends before closing. */
+    if (net_sv_on()) net_sv_flush_fd((int)fd, 1, 1);   /* Best-effort flush before closing. */
     net_kind_set((int)fd, NET_KIND_UNKNOWN);
     net_bt_del((int)fd);
     net_rbuf_del((int)fd);

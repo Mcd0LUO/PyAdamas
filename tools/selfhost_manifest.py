@@ -159,7 +159,7 @@ GROUPS = collections.OrderedDict([
               # Nested function/closure subset (additive; ordering contract in the file header).
               "lower_closure.py",
               # isinstance/type/zip/min/max/divmod + type-name methods.
-              "lower_builtin2.py", "lower_builtin2_a.py", "lower_builtin3.py",
+              "lower_intbytes.py", "lower_builtin2.py", "lower_builtin2_a.py", "lower_builtin3.py",
               # set/frozenset container surface + dict method remainder (additive tail; called by
               # lower_expr/lower_op/lower_builtin2/lower_op_method/lower_print/lower_stmt, must come after them).
               "lower_set.py",
