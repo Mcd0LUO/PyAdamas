@@ -81,7 +81,7 @@ RT_PROTOTYPES: list[str] = [
     "ipp pa_attr_has pa_big_cmp pa_complex_eq pa_complex_eq_unknown pa_datetime_cmp pa_dyn_get_attr "
     "pa_dyn_get_attr_need pa_dyn_has_attr pa_exc_class_is_a pa_exc_enter pa_exc_subclass pa_file_write "
     "pa_gen_next_opt pa_gen_throw pa_is_exc pa_is_named_class pa_list_contains_str pa_method_call0 "
-    "pa_path_cmp pa_path_write_bytes pa_path_write_text pa_range_eq pa_re_expand pa_re_findall pa_re_finditer "
+    "pa_path_cmp pa_path_write_bytes pa_range_eq pa_re_expand pa_re_findall pa_re_finditer "
     "pa_re_group_str pa_set_eq pa_str_contains pa_str_eq_unknown pa_timedelta_cmp pa_timedelta_floordiv_td",
     "ippi pa_attr_get pa_dyn_attr_get pa_dyn_get_attr_or "
     "pa_re_findall_groups_str pa_re_findall_str pa_re_finditer_str pa_re_search pa_re_split pa_set_cmp",
@@ -89,6 +89,7 @@ RT_PROTOTYPES: list[str] = [
     "ippiipp pa_dyn_call_kw",
     "ippipi pa_minmax_by_keys",
     "ippp pa_dict_eq pa_list_eq",
+    "ipppp pa_path_write_text",
     "ipppi pa_re_sub pa_re_subn",
     "ipppii pa_re_sub_str",
     "p pa_asyncio_future_new pa_event_new pa_exc_accept pa_exc_accept_instance pa_exc_accept_value "

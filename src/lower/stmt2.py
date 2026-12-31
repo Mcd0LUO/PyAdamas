@@ -97,7 +97,7 @@ def gen_raise(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
             (module_ci >= 0 and m.imports.layouts[module_ci].is_exc == 1 and m.imports.layouts[module_ci].rich == 1)):
         inst: int = gen_expr(m, f, env, exc)
         if has_cause == 1:
-            raise_cause_v(m, f, env, cause)
+            unsup("raise rich exception from cause")
         key: str = exc_local_key(m, ty)
         if cix < 0:
             key = m.imports.layouts[module_ci].key

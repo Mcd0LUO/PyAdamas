@@ -911,9 +911,10 @@ static int64_t dyn_path_call_kw(PyAdamasPath* p, const char* method, int64_t npo
         const int64_t filled =
             dyn_kw_bind(method, kWriteParams, 3, npos, vals, nkw, kwnames, a);
         PyAdamasStr* data = dyn_kw_str((filled & 1) ? a[0] : 0, method, "data", 0);
-        dyn_check_text_kw(method, (filled & 2) ? dyn_kw_str(a[1], method, "encoding", 1) : NULL,
-                          (filled & 4) ? dyn_kw_str(a[2], method, "errors", 1) : NULL);
-        return pa_path_write_text(p, data);
+        PyAdamasStr* enc = (filled & 2) ? dyn_kw_str(a[1], method, "encoding", 1) : NULL;
+        PyAdamasStr* errs = (filled & 4) ? dyn_kw_str(a[2], method, "errors", 1) : NULL;
+        dyn_check_text_kw(method, enc, errs);
+        return pa_path_write_text(p, data, enc, errs);
     }
     if (strcmp(method, "read_text") == 0) {
         int64_t a[DYN_KW_MAX] = {0, 0, 0, 0};
@@ -1055,7 +1056,7 @@ static int64_t dyn_path_m_with_name(int64_t self, int64_t a0) {
 }
 static int64_t dyn_path_m_write_text(int64_t self, int64_t a0) {
     return pa_path_write_text((PyAdamasPath*)(uintptr_t)self,
-                              dyn_kw_str(a0, "write_text", "data", 0));
+                              dyn_kw_str(a0, "write_text", "data", 0), NULL, NULL);
 }
 static int64_t dyn_path_m_relative_to(int64_t self, int64_t a0) {
     PyAdamasStr* s = pa_any_path_str(a0);

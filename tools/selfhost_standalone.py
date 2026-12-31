@@ -361,6 +361,8 @@ REQUIRED = (
     "random_full_range.py",
     "str_conv_underscores.py",
     "subprocess_pipe_deadlock.py",
+    "method_keyword_args.py",
+    "pathlib_write_text_encoding.py",
 )
 
 

@@ -1064,59 +1064,6 @@ def natcls_meth_dt_replace(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> i
     rc_temp_push_borrowed(m, f, v)
     return v
 
-def natcls_path_read_text(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    args: list[Node] = maybe_grp(n, "args:")
-    if args:
-        unsup("Path.read_text() takes keyword arguments only")
-    recv: int = gen_expr(m, f, env, fn0.kids[0])
-    enc: int = e_const_int(m, f, 0)
-    errs: int = e_const_int(m, f, 0)
-    ig: int = 0
-    while ig < len(n.groups):
-        gl: str = n.groups[ig].label
-        if gl.startswith("keyword ") and gl != "args:":
-            kn: str = gl[8:len(gl) - 1]
-            if kn not in ("encoding", "errors"):
-                unsup("Path.read_text() keyword " + kn)
-            kvn: list[Node] = n.groups[ig].kids
-            if len(kvn) != 1:
-                unsup("Path.read_text() keyword form")
-            kvt: str = expr_type(m, env, kvn[0])
-            if kvt == IR_NONE:
-                gen_expr(m, f, env, kvn[0])
-            else:
-                kvv: int = gen_expr(m, f, env, kvn[0])
-                kvv = coerce(m, f, kvv, kvt, IR_STR)
-                if kn == "encoding":
-                    enc = kvv
-                else:
-                    errs = kvv
-        ig += 1
-    v: int = e_call_rt(m, f, "pa_path_read_text", IR_STR, [recv, enc, errs])
-    rc_temp_push_borrowed(m, f, v)
-    return v
-
-
-def natcls_path_write_text(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
-    args: list[Node] = maybe_grp(n, "args:")
-    if len(args) != 1:
-        unsup("Path.write_text() needs 1 positional argument")
-    recv: int = gen_expr(m, f, env, fn0.kids[0])
-    aty: str = expr_type(m, env, args[0])
-    av: int = gen_expr(m, f, env, args[0])
-    av = coerce(m, f, av, aty, IR_STR)
-    ig: int = 0
-    while ig < len(n.groups):
-        gl: str = n.groups[ig].label
-        if gl.startswith("keyword ") and gl != "args:":
-            kvn: list[Node] = n.groups[ig].kids
-            if len(kvn) != 1:
-                unsup("Path.write_text() keyword form")
-            gen_expr(m, f, env, kvn[0])
-        ig += 1
-    return e_call_rt(m, f, "pa_path_write_text", IR_INT, [recv, av])
-
-
 def natcls_path_mkdir(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
     # Emit mode/parents/exist_ok defaults (0777, 0, 0) in param order before kwargs.
     args: list[Node] = maybe_grp(n, "args:")

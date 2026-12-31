@@ -964,7 +964,7 @@ def _Checker_call_ty(self: Checker, n: Node) -> Ty:
             for an2 in arg_nodes:
                 if an2.kind == 'LAMBDA':
                     self.fail(self.cur_line, "lambda cannot be used as a C callback")
-        return self.method_ty(bty, mname, arg_tys, len(kw_names), self.cur_line)
+        return self.method_ty(bty, mname, arg_tys, kw_names, kw_tys, kw_star, self.cur_line)
     self.expr_ty(fnode)
     return t_unknown()
 

@@ -127,9 +127,11 @@ int64_t pa_path_mkdir(PyAdamasPath* p, int64_t mode, int64_t parents, int64_t ex
     (void)exist_ok;
     return 0;
 }
-int64_t pa_path_write_text(PyAdamasPath* p, PyAdamasStr* text) {
+int64_t pa_path_write_text(PyAdamasPath* p, PyAdamasStr* text, PyAdamasStr* enc, PyAdamasStr* errs) {
     (void)p;
     (void)text;
+    (void)enc;
+    (void)errs;
     return 0;
 }
 PyAdamasStr* pa_any_path_str(int64_t v) { (void)v; return NULL; }

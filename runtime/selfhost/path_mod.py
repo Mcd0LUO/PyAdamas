@@ -292,7 +292,37 @@ def pa_path_read_text(p: int, encoding: int, errors: int) -> int:
     return out
 
 
-def pa_path_write_text(p: int, text: int) -> int:
+def pa_path_write_text(p: int, text: int, encoding: int, errors: int) -> int:
+    c = _path_cstr(p)
+    path_s: int = rt.str_new_bytes(c, rt.strlen(c))
+    rt.free(c)
+    _gc_pin(path_s)
+    mode_s: int = rt.str_new_c("w", 1)
+    _gc_pin(mode_s)
+    f: int = rt.pa_file_open(path_s, -1, mode_s, -1, -1, 1)
+    _gc_pin(f)
+    h: int = rt.pa_handler_push()
+    if rt._setjmp(h) != 0:
+        rt.pa_handler_leave(h)
+        rt.pa_file_close(f)
+        _gc_unpin(f)
+        _gc_unpin(mode_s)
+        _gc_unpin(path_s)
+        rt.pa_exc_reraise()
+        return 0
+    rt.pa_file_config(f, encoding, errors)
+    n: int = rt.pa_file_write(f, text)
+    rt.pa_handler_leave(h)
+    rt.pa_file_close(f)
+    _gc_unpin(f)
+    _gc_unpin(mode_s)
+    _gc_unpin(path_s)
+    rt.pa_rc_dec(path_s)
+    rt.pa_rc_dec(mode_s)
+    return n
+
+
+def pa_path_write_bytes(p: int, data: int) -> int:
     c = _path_cstr(p)
     mb: int = rt.malloc(4)
     _wr8(mb, 119)
@@ -304,14 +334,10 @@ def pa_path_write_text(p: int, text: int) -> int:
     if f == 0:
         rt.pa_raise_c("OSError", "cannot open file for writing")
         return 0
-    if text != 0 and _rd64(text + 8) > 0:
-        rt.fwrite(_rd64(text + 24), 1, _rd64(text + 8), f)
+    if data != 0 and _rd64(data + 8) > 0:
+        rt.fwrite(_rd64(data + 24), 1, _rd64(data + 8), f)
     rt.fclose(f)
     return 0
-
-
-def pa_path_write_bytes(p: int, data: int) -> int:
-    return pa_path_write_text(p, data)
 
 
 def pa_path_resolve(p: int) -> int:

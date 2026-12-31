@@ -104,7 +104,7 @@ GROUPS = collections.OrderedDict([
               # for constructors/methods/attributes/module functions (matching reference lower/module + lower/method semantics);
               # depends on lower_native (mod_* tables) and lower_ir/lower_base emission primitives, called by
               # lower_expr/lower_call/lower_op -- placed after the module-class layer and before lower_expr.
-              "lower_natcls.py", "lower_itertools.py",
+              "lower_natcls.py", "lower_pathtext.py", "lower_itertools.py",
               # Class method/constructor ABI argument binding (defaults/keyword-only/*args/**kwargs;
               # matching reference bind_args), called by the lower_expr class prescan and lower_call
               # constructor/method call sites -- placed before lower_expr.

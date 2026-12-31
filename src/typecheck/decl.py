@@ -327,8 +327,8 @@ class Checker:
     def check_call_sig(self, sig: FuncSig, fname: str, arg_tys: list[Ty], arg_nodes: list[Node], kw_names: list[str], kw_tys: list[Ty], line: int, kw_star: int = 0) -> None:
         _Checker_check_call_sig(self, sig, fname, arg_tys, arg_nodes, kw_names, kw_tys, line, kw_star)
 
-    def method_ty(self, bty: Ty, name: str, arg_tys: list[Ty], nkw: int, line: int) -> Ty:
-        return _Checker_method_ty(self, bty, name, arg_tys, nkw, line)
+    def method_ty(self, bty: Ty, name: str, arg_tys: list[Ty], kw_names: list[str], kw_tys: list[Ty], kw_star: int, line: int) -> Ty:
+        return _Checker_method_ty(self, bty, name, arg_tys, kw_names, kw_tys, kw_star, line)
 
     def builtin_ty(self, fname: str, arg_tys: list[Ty], arg_nodes: list[Node], kw_names: list[str], kw_tys: list[Ty], line: int) -> Ty:
         return _Checker_builtin_ty(self, fname, arg_tys, arg_nodes, kw_names, kw_tys, line)

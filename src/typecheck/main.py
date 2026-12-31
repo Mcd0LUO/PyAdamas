@@ -1,5 +1,6 @@
 # Compiler shard (concatenation order defined in tools/selfhost_manifest.py).
-def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], nkw: int, line: int) -> Ty:
+def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], kw_names: list[str], kw_tys: list[Ty], kw_star: int, line: int) -> Ty:
+    nkw: int = len(kw_names)
     if bty.k == 'unknown' or bty.k == 'union' or is_ext_kind(bty.k):
         return t_unknown()
     if bty.k == 'module':
@@ -25,8 +26,15 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], nkw
         m: MethodInfo = self.class_method(ci, name)
         if m.name == '':
             return t_unknown()
-        if m.kind == 'inst' and nkw == 0:
-            self.check_call_sig(m.sig, name, arg_tys, [], [], [], line)
+        if m.kind == 'dyn':
+            return t_unknown()
+        self.check_method_default_use(m, m.sig, arg_tys, nkw, line)
+        if m.kind == 'inst':
+            self.check_call_sig(m.sig, name, arg_tys, [], kw_names, kw_tys, line, kw_star)
+        elif m.kind == 'class':
+            self.check_call_sig(self.strip_self_sig(m.sig), name, arg_tys, [], kw_names, kw_tys, line, kw_star)
+        elif m.kind == 'static':
+            self.check_call_sig(m.sig, name, arg_tys, [], kw_names, kw_tys, line, kw_star)
         return m.sig.ret
     if bty.k == 'class':
         ci2: ClassInfo = self.find_class(bty.clsname)
@@ -46,11 +54,10 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], nkw
             return t_unknown()
         msig: FuncSig = m2.sig
         self.check_method_default_use(m2, msig, arg_tys, nkw, line)
-        if nkw == 0:
-            if m2.kind == 'inst' or m2.kind == 'class':
-                self.check_call_sig(self.strip_self_sig(msig), m2.name, arg_tys, [], [], [], line)
-            elif m2.kind == 'static':
-                self.check_call_sig(msig, m2.name, arg_tys, [], [], [], line)
+        if m2.kind == 'inst' or m2.kind == 'class':
+            self.check_call_sig(self.strip_self_sig(msig), m2.name, arg_tys, [], kw_names, kw_tys, line, kw_star)
+        elif m2.kind == 'static':
+            self.check_call_sig(msig, m2.name, arg_tys, [], kw_names, kw_tys, line, kw_star)
         return msig.ret
     if bty.k == 'struct':
         return t_unknown()

@@ -188,7 +188,7 @@ class Desugarer:
         return 1
 
     def class_body_lambda(self, s: Node) -> Node:
-        if node_class(s) != 'Assign':
+        if node_class(s) != 'Assign' and node_class(s) != 'AnnAssign':
             return s
         targets: list[Node] = group_kids(s, 'target:')
         vals: list[Node] = group_kids(s, 'value:')
