@@ -648,6 +648,7 @@ pa_heap_drain_all
 pa_heap_per_m_fast
 pa_heap_per_m_mode
 pa_heap_route_free
+pa_host_urandom
 pa_i64_to_buf
 pa_import_module
 pa_in_user_del
@@ -1173,6 +1174,9 @@ pa_slice_bound_opt
 pa_slice_field
 pa_slice_new
 pa_small_int_str
+pa_snprintf_f64
+pa_snprintf_if
+pa_snprintf_pif
 pa_sorted_list
 pa_stack_floor
 pa_stat_any_from_f64

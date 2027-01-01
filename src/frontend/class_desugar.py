@@ -355,6 +355,8 @@ class Desugarer:
 
     def desugar_assign(self, s: Node, pre: list[Node], class_body: bool) -> None:
         if class_body:
+            for cv in role_group_kids(s, 'Assign', 'expr'):
+                check_class_comp_walrus(cv)
             return
         targets: list[Node] = role_group_kids(s, 'Assign', 'target')
         for t in targets:
@@ -385,6 +387,8 @@ class Desugarer:
 
     def desugar_ann_assign(self, s: Node, pre: list[Node], class_body: bool) -> None:
         if class_body:
+            for cv2 in role_group_kids(s, 'AnnAssign', 'expr'):
+                check_class_comp_walrus(cv2)
             return
         targets: list[Node] = role_group_kids(s, 'AnnAssign', 'target')
         for t in targets:
@@ -949,6 +953,20 @@ def mk_unknown_ann(nm: str) -> Node:
     s.groups.append(mk_group('target:', [mk_name(nm)]))
     s.groups.append(mk_group('annotation:', [mk_name('object')]))
     return s
+
+def check_class_comp_walrus(n: Node) -> None:
+    c: str = node_class(n)
+    if c == 'ListComp' or c == 'SetComp' or c == 'DictComp' or c == 'GeneratorExp':
+        wt: list[str] = []
+        gen_namedexpr_targets(n, wt)
+        if len(wt) > 0:
+            raise ValueError('assignment expression within a comprehension cannot be used in a class body')
+    for k in n.kids:
+        check_class_comp_walrus(k)
+    for g in n.groups:
+        for gk in g.kids:
+            check_class_comp_walrus(gk)
+
 
 def gen_namedexpr_targets(n: Node, out: list[str]) -> None:
     if n.kind == 'LEAF':

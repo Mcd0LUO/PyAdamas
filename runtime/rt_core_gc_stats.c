@@ -132,3 +132,29 @@ int pa_host_is_windows(void) {
     return 0;
 #endif
 }
+
+/* Fill buf with OS CSPRNG bytes on Win64 (returns -2 on POSIX to keep /dev/urandom path). */
+int pa_host_urandom(void* buf, size_t n) {
+#if defined(_WIN32)
+    extern int pa_win_urandom(void* buf, size_t n);
+    return pa_win_urandom(buf, n);
+#else
+    (void)buf;
+    (void)n;
+    return -2;
+#endif
+}
+
+/* Non-variadic snprintf wrappers for double args: Win64 varargs require mirroring
+   XMM float args into integer registers, which cimport non-variadic calls skip. */
+int32_t pa_snprintf_f64(char* buf, size_t n, const char* fmt, double v) {
+    return (int32_t)snprintf(buf, n, fmt, v);
+}
+
+int32_t pa_snprintf_if(char* buf, size_t n, const char* fmt, int32_t n0, double v) {
+    return (int32_t)snprintf(buf, n, fmt, n0, v);
+}
+
+int32_t pa_snprintf_pif(char* buf, size_t n, const char* fmt, int32_t n0, double v) {
+    return (int32_t)snprintf(buf, n, fmt, n0, v);
+}

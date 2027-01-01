@@ -128,6 +128,26 @@ if(NOT WIN32)
     VERBATIM)
   add_custom_target(pyadamas_rt ALL DEPENDS "${PYADAMAS_RT_OBJ}")
   install(FILES "${PYADAMAS_RT_OBJ}" DESTINATION bin)
+
+  set(PYADAMAS_RT_ASAN_OBJ "${CMAKE_BINARY_DIR}/rt_asan.o")
+  pa_runtime_parts(PYADAMAS_RT_ASAN_OBJS "asan_" -O1 -g -fsanitize=address
+                   -fno-omit-frame-pointer -mstackrealign
+                   $<$<STREQUAL:${CMAKE_C_COMPILER_ID},GNU>:-Wno-clobbered>)
+  add_custom_command(
+    OUTPUT "${PYADAMAS_RT_ASAN_OBJ}"
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost_build.py"
+            --build-dir "${CMAKE_BINARY_DIR}" --output "${PYADAMAS_RT_ASAN_OBJ}"
+            --prefix "asan_" --asan
+    DEPENDS ${PYADAMAS_RT_ASAN_OBJS}
+            ${_pa_selfhost_bridges} ${_pa_selfhost_kernels}
+            "${CMAKE_SOURCE_DIR}/runtime/selfhost/rt_abi.cpya"
+            "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost.py"
+            "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost_modules.py"
+            "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost_build.py"
+            "${CMAKE_SOURCE_DIR}/bootstrap/seed.lock"
+    COMMENT "Building self-hosted ASan runtime rt_asan.o"
+    VERBATIM)
+  add_custom_target(pyadamas_rt_asan DEPENDS "${PYADAMAS_RT_ASAN_OBJ}")
 endif()
 
 # Optional Linux AArch64 scalar profile. Never substitute host rt.o.

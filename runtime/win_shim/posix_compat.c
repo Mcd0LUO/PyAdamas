@@ -39,16 +39,25 @@
 
 // Clocks without libwinpthread: realtime (0) from FILETIME, monotonic (1) from QPC,
 // process/thread CPU time (2/3) from GetProcessTimes/GetThreadTimes.
+// Self-hosted kernels use Linux x86_64 struct timespec (16B: int64_t sec,
+// int64_t nsec); writing int64_t tv_nsec also clears the upper 32-bit pad of
+// Win64's 32-bit long tv_nsec for C callers.
+typedef struct PaLinuxTimespec {
+    int64_t tv_sec;
+    int64_t tv_nsec;
+} PaLinuxTimespec;
+
 int pa_shim_clock_gettime(clockid_t clock_id, struct timespec* tp) __asm__("clock_gettime");
 int pa_shim_clock_gettime(clockid_t clock_id, struct timespec* tp) {
     if (!tp) { errno = EINVAL; return -1; }
+    PaLinuxTimespec* out = (PaLinuxTimespec*)tp;
     if (clock_id == 1) {  // CLOCK_MONOTONIC
         static LARGE_INTEGER freq;
         LARGE_INTEGER now;
         if (freq.QuadPart == 0) QueryPerformanceFrequency(&freq);
         QueryPerformanceCounter(&now);
-        tp->tv_sec = (time_t)(now.QuadPart / freq.QuadPart);
-        tp->tv_nsec = (long)((now.QuadPart % freq.QuadPart) * 1000000000LL / freq.QuadPart);
+        out->tv_sec = (int64_t)(now.QuadPart / freq.QuadPart);
+        out->tv_nsec = (int64_t)((now.QuadPart % freq.QuadPart) * 1000000000LL / freq.QuadPart);
         return 0;
     }
     if (clock_id == 2 || clock_id == 3) {
@@ -60,8 +69,8 @@ int pa_shim_clock_gettime(clockid_t clock_id, struct timespec* tp) {
             kk.LowPart = k.dwLowDateTime; kk.HighPart = k.dwHighDateTime;
             uu.LowPart = u.dwLowDateTime; uu.HighPart = u.dwHighDateTime;
             uint64_t total = kk.QuadPart + uu.QuadPart;  /* 100ns units */
-            tp->tv_sec = (time_t)(total / 10000000ULL);
-            tp->tv_nsec = (long)((total % 10000000ULL) * 100ULL);
+            out->tv_sec = (int64_t)(total / 10000000ULL);
+            out->tv_nsec = (int64_t)((total % 10000000ULL) * 100ULL);
             return 0;
         }
     }
@@ -72,8 +81,8 @@ int pa_shim_clock_gettime(clockid_t clock_id, struct timespec* tp) {
         u.LowPart = ft.dwLowDateTime;
         u.HighPart = ft.dwHighDateTime;
         u.QuadPart -= 116444736000000000ULL;
-        tp->tv_sec = (time_t)(u.QuadPart / 10000000ULL);
-        tp->tv_nsec = (long)((u.QuadPart % 10000000ULL) * 100ULL);
+        out->tv_sec = (int64_t)(u.QuadPart / 10000000ULL);
+        out->tv_nsec = (int64_t)((u.QuadPart % 10000000ULL) * 100ULL);
         return 0;
     }
 }
@@ -618,7 +627,10 @@ char* getcwd(char* buf, int size) {
 intptr_t iconv_open(const char* to, const char* from) { return (intptr_t)pa_codec_iconv_open(to, from); }
 
 size_t iconv(intptr_t cd, char** in, size_t* left, char** out, size_t* space) {
-    return pa_codec_iconv((int)cd, in, left, out, space);
+    size_t rc = pa_codec_iconv((int)cd, in, left, out, space);
+    // Kernels check Linux EILSEQ (84); Windows CRT defines EILSEQ as 42.
+    if (rc == (size_t)-1 && errno == EILSEQ) errno = 84;
+    return rc;
 }
 
 int iconv_close(intptr_t cd) {

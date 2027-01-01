@@ -14,6 +14,8 @@ def main():
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--work", type=Path, default=None)
+    parser.add_argument("--prefix", default="")
+    parser.add_argument("--asan", action="store_true")
     args = parser.parse_args()
     pin = bootstrap_build.seed_info()
     source = bootstrap_build.ensure_source_seed(bootstrap_build.CURRENT)
@@ -21,9 +23,10 @@ def main():
         source, args.build_dir / "bootstrap/seed-cache", bootstrap_build.host_seed(pin)[1])
     pilot.NATIVE = args.build_dir
     pilot.COMPILER = seed
-    work = args.work or (args.build_dir / "runtime-selfhost-default")
+    work_name = "runtime-selfhost-asan" if args.asan else "runtime-selfhost-default"
+    work = args.work or (args.build_dir / work_name)
     work.mkdir(parents=True, exist_ok=True)
-    candidate, _ = pilot.build(work, use_reference=False)
+    candidate, _ = pilot.build(work, use_reference=False, prefix=args.prefix, asan=args.asan)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     candidate.replace(args.output)
     print(f"self-hosted runtime: {args.output}")

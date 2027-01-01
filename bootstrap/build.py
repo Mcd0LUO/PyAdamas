@@ -334,6 +334,12 @@ def main():
     stats["seed_revision"] = args.seed_revision
     stats["seed_commit"] = pin.get("win64_seed_commit", pin["seed_commit"]) if os.name == "nt" else pin["seed_commit"]
     stats["binary_sha256"] = parallel.sha(build / out_name)
+    if args.phase != "objects":
+        rt_used = req_rt
+        if target == "x86_64-win64":
+            import parallel as _p_rt
+            rt_used = _p_rt.win64_runtime(build, stats.get("seed_sha256", ""))
+        stats["rt_sha256"] = parallel.sha(rt_used)
     parallel.write_atomic(work / "build.json", json.dumps(stats, indent=2) + "\n")
     print(json.dumps(stats))
 

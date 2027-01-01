@@ -773,6 +773,19 @@ def _Checker_collect_class(self: Checker, st: Node) -> None:
 def _Checker_scan_self_writes(self: Checker, ci: ClassInfo, n: Node) -> None:
     if n.kind == 'CLASSDEF':
         return
+    if n.kind == 'FUNCDEF':
+        for pe_sw in n.params.split(' '):
+            pn_sw: str = pe_sw
+            if pn_sw.startswith('**'):
+                pn_sw = pn_sw[2:]
+            elif pn_sw.startswith('*'):
+                pn_sw = pn_sw[1:]
+            if ':' in pn_sw:
+                pn_sw = pn_sw[:pn_sw.find(':')]
+            if pn_sw.endswith('/'):
+                pn_sw = pn_sw[:len(pn_sw) - 1]
+            if pn_sw == 'self':
+                return
     if n.kind == 'LABELED' and (n.head == 'Assign' or n.head == 'AnnAssign'):
         for g in n.groups:
             if g.label == 'target:':

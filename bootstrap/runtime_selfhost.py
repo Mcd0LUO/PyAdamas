@@ -920,18 +920,21 @@ def retire_renames(defined, closed):
     return sorted(name for name in defined if name in closed)
 
 
-def retired_base(work, closed_publics, bridge):
+def retired_base(work, closed_publics, bridges, prefix=""):
     # Retire old C public implementations: rename them to private original_*
     # fallbacks in each unit object, and drop units whose bridges own every
     # global symbol. Candidate public symbols come only from bridges and open units.
     # COFF adds linker-generated `.refptr.<sym>` import pointers and section
     # symbols (`.text`, `.pdata`, ...) to nm output; only real globals count.
-    bridge_defined = {row[0] for row in symbols(bridge, "-g", "--defined-only")
-                      if len(row) >= 2 and row[1] in "TDBRVW" and not row[0].startswith(".")}
+    bridge_defined = set()
+    for obj in bridges:
+        bridge_defined.update(
+            row[0] for row in symbols(obj, "-g", "--defined-only")
+            if len(row) >= 2 and row[1] in "TDBRVW" and not row[0].startswith("."))
     objects = []
     renamed = set()
     for part in runtime_parts():
-        obj = NATIVE / f"rt_{part}.o"
+        obj = NATIVE / f"rt_{prefix}{part}.o"
         if not obj.exists():
             raise ValueError(f"missing runtime object: {obj}")
         rows = symbols(obj, "-g", "--defined-only")
@@ -961,7 +964,7 @@ def retired_base(work, closed_publics, bridge):
     return objects, renamed
 
 
-def build(work, *, use_reference=True):
+def build(work, *, use_reference=True, prefix="", asan=False):
     exports = symbols(REFERENCE, "-g", "--defined-only") if use_reference else None
     leaves = []
     aliases = {}
@@ -990,11 +993,25 @@ def build(work, *, use_reference=True):
             run(tool("cc"), "-std=gnu11", "-Iruntime", "-Iruntime/win_shim", "-O2",
                 "-fno-optimize-sibling-calls", "-mstackrealign", "-c", source, "-o", obj)
         else:
-            run("cc", "-std=gnu11", "-Iruntime", "-O2", "-fno-optimize-sibling-calls",
-                "-c", source, "-o", obj)
+            cflags = ["-std=gnu11", "-Iruntime", "-fno-optimize-sibling-calls"]
+            if asan:
+                cflags.extend(["-O1", "-g", "-fsanitize=address", "-fno-omit-frame-pointer",
+                               "-mstackrealign", "-Wno-clobbered"])
+            else:
+                cflags.append("-O2")
+            run("cc", *cflags, "-c", source, "-o", obj)
         adapters.append(obj)
-    run(tool("ld"), "-r", "-o", bridge, *adapters)
-    imports = {row[0] for row in symbols(bridge, "-u")}
+    if TARGET == "win64":
+        # GNU ld -r corrupts PE/COFF .pdata/.xdata entries across multiple inputs,
+        # breaking SEH stack unwinding; keep adapter objects separate in the archive.
+        bridge_objs = adapters
+        imports = set()
+        for obj in bridge_objs:
+            imports.update(row[0] for row in symbols(obj, "-u"))
+    else:
+        run(tool("ld"), "-r", "-o", bridge, *adapters)
+        bridge_objs = [bridge]
+        imports = {row[0] for row in symbols(bridge, "-u")}
     required = {"pa_rc_inc"} | {"kernel_" + name for name in WRAPPED}
     required.update({"pa_rc_atomic_enabled", "pa_rc_dec_slow", "pa_rc_inc_slow",
                      "pa_rc_dec",
@@ -1049,12 +1066,16 @@ def build(work, *, use_reference=True):
         "original_" + p for p in FALLBACKS}
     # The SysV import whitelist is glibc-specific; Win64 validates the whole
     # archive's import/export closure in check_win64_archive() instead.
-    if TARGET != "win64" and (required - imports or imports - allowed):
-        raise ValueError(f"unexpected bridge dependencies: missing={sorted(required - imports)} "
-                         f"extra={sorted(imports - allowed)}")
-    base_objects, renamed = retired_base(work, set(aliases), bridge)
+    if TARGET != "win64":
+        extra = {s for s in (imports - allowed)
+                 if not (asan and (s.startswith("__asan_") or s.startswith("__sanitizer_")))}
+        if required - imports or extra:
+            raise ValueError(f"unexpected bridge dependencies: missing={sorted(required - imports)} "
+                             f"extra={sorted(extra)}")
+    base_objects, renamed = retired_base(work, set(aliases), bridge_objs, prefix=prefix)
     orig_refs = {row[0].removeprefix("original_")
-                 for row in symbols(bridge, "-u") if row[0].startswith("original_")}
+                 for obj in bridge_objs
+                 for row in symbols(obj, "-u") if row[0].startswith("original_")}
     if orig_refs - renamed:
         raise ValueError(f"unresolved fallback implementations: {sorted(orig_refs - renamed)}")
     modules = sh_modules.build_modules(work, COMPILER, run, symbols, win64=(TARGET == "win64"))
@@ -1064,7 +1085,7 @@ def build(work, *, use_reference=True):
         # from an earlier build cannot linger.
         candidate.unlink(missing_ok=True)
         run(tool("ar"), "rcs", candidate, *base_objects, *win64_extra_objects(),
-            bridge, *leaves, *modules)
+            *bridge_objs, *leaves, *modules)
     else:
         candidate = work / "rt.o"
         run("ld", "-r", "-o", candidate, *base_objects, bridge, *leaves, *modules)
@@ -1081,7 +1102,8 @@ def build(work, *, use_reference=True):
     private.extend("pilot_" + public for public in dict.fromkeys((*P2_PUBLICS, *P2_FALLBACKS))
                    if aliases.get(public) == "pilot_" + public)
     private.extend("original_" + p for p in sorted(renamed))
-    private.extend(row[0] for row in symbols(bridge, "-g", "--defined-only")
+    private.extend(row[0] for obj in bridge_objs
+                   for row in symbols(obj, "-g", "--defined-only")
                    if row[0].startswith("original_"))
     if TARGET != "win64":
         # The SysV build merges every member into one rt.o first, so internal

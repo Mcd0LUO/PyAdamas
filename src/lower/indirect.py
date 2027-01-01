@@ -207,6 +207,8 @@ def gen_indirect_value_call(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node,
     vk: int = 0
     vlist: int = -1
     if dfi > 0 and hv == 1:
+        if nkw > 0:
+            unsup("indirect call with '*args' and keyword-only parameters")
         lty = wf[npos + nkw]
         vty = m.semantic.types.list_element(lty)
         if vty == "":

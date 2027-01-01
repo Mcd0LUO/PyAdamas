@@ -422,8 +422,8 @@ def rnd_choice_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
 
 
 def rnd_sample_call(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
-    # sample(seq, k) / choices(seq, k=1): evaluate k first, then the sequence, then emit
-    # leading rng param 0.
+    # sample(seq, k) / choices(seq, k=1): evaluate the sequence first, then k
+    # (source order for keywords), then emit leading rng param 0.
     ar: list[Node] = maybe_grp(n, "args:")
     want: int = 2
     if member == "choices":

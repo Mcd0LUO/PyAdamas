@@ -103,6 +103,12 @@ def pa_any_iter_list(v: int) -> int:
         return rt.pa_str_to_list(v)
     if k == 4:
         return rt.pa_dict_keys(v)
+    if k == 10:
+        rt.pa_raise_c("TypeError", "'NoneType' object is not iterable")
+        return 0
+    if k == 11:
+        rt.pa_raise_c("TypeError", "'bool' object is not iterable")
+        return 0
     if k == 6 or k == 13 or k == 17:
         return rt.pa_builtin_iter_list(v)
     rt.pa_raise_c("TypeError", "object is not iterable")
@@ -179,7 +185,8 @@ def pa_any_contains(hay: int, needle: int) -> int:
     if k == 1:
         return rt.pa_list_contains(hay, needle, 3)
     if k == 4:
-        if _rd64(hay + 64) == 1:
+        kk_p: ptr[i32] = hay + 64
+        if kk_p[0] == 1:
             if _is_heap_val(needle) != 0 and _heap_kind(needle) == 0:
                 return rt.pa_dict_contains_str(hay, needle)
             return 0
@@ -325,6 +332,12 @@ def pa_any_iter_list_t(v: int, tag: int) -> int:
             return rt.pa_dict_keys(v)
         if k == 0:
             return rt.pa_str_to_list(v)
+        if k == 10:
+            rt.pa_raise_c("TypeError", "'NoneType' object is not iterable")
+            return 0
+        if k == 11:
+            rt.pa_raise_c("TypeError", "'bool' object is not iterable")
+            return 0
         if k == 40:
             rt.pa_raise_c("TypeError", "'int' object is not iterable")
             return 0

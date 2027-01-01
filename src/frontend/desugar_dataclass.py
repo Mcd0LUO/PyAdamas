@@ -396,6 +396,17 @@ def desugar_module(m: Node, dc: int = 1, srcpath: str = "") -> None:
     d.run(m)
     if dc == 1:
         dc0_collect_imports(m)
+        # Drop any from-imported field alias shadowed by a local definition/assignment.
+        keep_field: list[str] = []
+        fi_d: int = 0
+        while fi_d < len(DC0_FROM_FIELD):
+            fnm_d: str = DC0_FROM_FIELD[fi_d]
+            if dc0_shadowed(m, fnm_d) == 0:
+                keep_field.append(fnm_d)
+            fi_d += 1
+        DC0_FROM_FIELD.clear()
+        for fnm_d2 in keep_field:
+            DC0_FROM_FIELD.append(fnm_d2)
         expand_dc_list(m.kids, '')
         return
     # dc=0 adds only the dataclass subset not modeled directly by lowering (factory/asdict/const defaults).

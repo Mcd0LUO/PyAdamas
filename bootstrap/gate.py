@@ -799,9 +799,13 @@ def verify_win64(args, directory, lanes):
     runtime = sha(runtime_path)
     build_manifest = directory / "bootstrap/build.json"
     if build_manifest.is_file():
-        want = json.loads(build_manifest.read_text(encoding="utf-8"))["binary_sha256"]
+        bm = json.loads(build_manifest.read_text(encoding="utf-8"))
+        want = bm["binary_sha256"]
         if want != candidate:
             raise ValueError("compiler hash does not match build manifest")
+        want_rt = bm.get("rt_sha256")
+        if want_rt and want_rt != runtime:
+            raise ValueError("runtime archive hash does not match build manifest")
     full_files = [p.name for p in standalone.select_cases(True)]
     fast_cc = win_fastcc.prepare_fast_cc()
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYADAMAS_NO_FALLBACK="1")

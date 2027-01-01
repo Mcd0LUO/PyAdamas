@@ -397,7 +397,8 @@ def pa_tuple_new_filled(n: int, elem_kind: int, a: int, b: int, c: int, d: int) 
 
 
 def pa_list_append(l: int, v: int, heap: int) -> None:
-    _gc_insert_barrier(v)
+    if heap != 0 and heap != 4:
+        _gc_insert_barrier(v)
     if _rd64(l + 24) == 4 and heap != 4:
         v = _float_store_bits(v, heap)
         heap = 4
@@ -577,7 +578,8 @@ def pa_list_reversed(src: int) -> int:
 
 
 def pa_list_insert(l: int, i: int, v: int, heap: int) -> None:
-    _gc_insert_barrier(v)
+    if heap != 0 and heap != 4:
+        _gc_insert_barrier(v)
     if _rd64(l + 24) == 4 and heap != 4:
         v = _float_store_bits(v, heap)
         heap = 4

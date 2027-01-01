@@ -128,7 +128,6 @@ _localtime64_s
 _lseeki64
 _mkgmtime64
 _mktime64
-_setjmp
 _time64
 _tls_index
 abort

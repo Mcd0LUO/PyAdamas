@@ -744,6 +744,41 @@ def gen_str_cross_eq_v(m: IrMod, f: IrFn, lt: str, rt: str, va: int, vb: int,
         maybe_r = True
     if (l_like and not maybe_r) or (r_like and not maybe_l):
         return e_const_bool(m, f, ne)
+    if l_opt == 1 and r_opt == 1:
+        res_slot: int = fn_slot_new(f, IR_BOOL)
+        z0: int = e_const_int(m, f, 0)
+        a_none_b: int = fn_new_block(f, "optstr.anone")
+        a_some_b: int = fn_new_block(f, "optstr.asome")
+        eq_b: int = fn_new_block(f, "optstr.eq")
+        true_b: int = fn_new_block(f, "optstr.true")
+        false_b: int = fn_new_block(f, "optstr.false")
+        done_b: int = fn_new_block(f, "optstr.done")
+        # Compare against int 0 so backend emits integer cmp instead of gen_cmp_str.
+        za: int = e_cmp(m, f, "eq", va, z0)
+        e_branch(m, f, za, a_none_b, a_some_b)
+        fn_switch(f, a_none_b)
+        zb0: int = e_cmp(m, f, "eq", vb, z0)
+        e_branch(m, f, zb0, true_b, false_b)
+        fn_switch(f, a_some_b)
+        zb1: int = e_cmp(m, f, "eq", vb, z0)
+        e_branch(m, f, zb1, false_b, eq_b)
+        fn_switch(f, true_b)
+        e_store_slot(m, f, res_slot, e_const_bool(m, f, 1 - ne))
+        e_jump(m, f, done_b)
+        fn_switch(f, false_b)
+        e_store_slot(m, f, res_slot, e_const_bool(m, f, ne))
+        e_jump(m, f, done_b)
+        fn_switch(f, eq_b)
+        if lt == rt:
+            rv3: int = e_call_rt(m, f, "pa_str_eq_unknown", IR_BOOL, [va, vb])
+            if ne == 1:
+                rv3 = e_un_not(m, f, rv3)
+            e_store_slot(m, f, res_slot, rv3)
+        else:
+            e_store_slot(m, f, res_slot, e_const_bool(m, f, ne))
+        e_jump(m, f, done_b)
+        fn_switch(f, done_b)
+        return e_load_slot(m, f, res_slot, IR_BOOL)
     if l_like and r_like:
         # Same string domain falls through to backend pa_str_eq/pa_bytes_eq.
         return e_cmp(m, f, kind, va, vb)

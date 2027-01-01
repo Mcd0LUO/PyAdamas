@@ -344,11 +344,24 @@ def urlretrieve(url: object, filename: object = None,
     if isinstance(filename, str):
         target = filename
         outf = open(target, "wb")
+        try:
+            outf.write(cast(str, body))
+        finally:
+            outf.close()
     else:
         fd, target = tempfile.mkstemp(prefix="urllib-")
         outf = os.fdopen(fd, "wb")
-    outf.write(cast(str, body))
-    outf.close()
+        wrote: bool = False
+        try:
+            outf.write(cast(str, body))
+            wrote = True
+        finally:
+            outf.close()
+            if not wrote:
+                try:
+                    os.remove(target)
+                except OSError:
+                    pass
     if not (reporthook is None):
         reporthook(0, 1, len(body))
     return (target, resp.headers)

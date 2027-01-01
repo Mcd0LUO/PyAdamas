@@ -25,7 +25,7 @@ PyAdamas 的强项不在“优化 pass 多”，而在**自举完整性 + 正确
 2. **数值负载差距**：对 Go/C++（11-16 快照），binary_trees/fasta/fib/mandelbrot 与 Go 打平，但 matmul（15.6 ms vs Go 2.6 / C++ 2.0）、nbody、spectral_norm 慢 3–6 倍——瓶颈不在后端指令选择，而在缺少数组层优化。
 3. **优化器不可搜索**：pass 顺序和触发条件写死，新 pass 的边际收益递减。
 4. **语言层没有“别人没有的东西”**：Python 风格语法 + 静态类型是卖点，但不是前沿特性；`async/await`、generator、`with`、异常各自为政，没有统一的效果模型。
-5. **迁移中途的交付面**：runtime 自举迁移进行中（65 个 `rt_*.c` 退役、47 个自托管模块），Win64 完整运行时目标退役、`--win64` 门禁仍是 OPEN-DECISION。
+5. **迁移中途的交付面**：runtime 自举迁移进行中（提交 `d3853168` 退役 65 个 `rt_*.c` 为 47 个自托管模块，当前 `runtime/selfhost/*_mod.py` / `RUNTIME_MODULES` 为 51 个），Win64 完整运行时产线（`pyadamas_rt_win64`）已恢复，但仍需补齐跨平台完整 gate 证据。
 
 ## 建议下注（按投入产出比）
 

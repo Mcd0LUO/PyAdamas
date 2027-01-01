@@ -2,15 +2,9 @@
 
 def gen_cmp_branch(st: EmitState, f: Func, ins: Inst, br: Inst) -> None:
     aty: str = f.vtypes[ins.uses[0]] if ins.uses[0] < len(f.vtypes) else ""
-    if aty in ("str", "bytes"):
-        if ins.ival == 4 or ins.ival == 5:
-            gen_cmp_branch_str(st, f, ins, br)
-        else:
-            gen_cmp_branch_strorder(st, f, ins, br)
-        return
-    # Narrowed Optional[str]/Optional[bytes] operands keep the slot type in vtypes
-    # even though lowering proved them non-None; still dispatch on the string path.
-    if aty in ("str | None", "bytes | None"):
+    # Require both operands to be string/bytes(-or-None) so comparisons against
+    # integer 0 (e.g. null checks after inlining Optional[str]) use integer cmp.
+    if aty in ("str", "bytes", "str | None", "bytes | None"):
         bty: str = f.vtypes[ins.uses[1]] if len(ins.uses) > 1 and ins.uses[1] < len(f.vtypes) else ""
         if bty in ("str", "bytes", "str | None", "bytes | None"):
             if ins.ival == 4 or ins.ival == 5:

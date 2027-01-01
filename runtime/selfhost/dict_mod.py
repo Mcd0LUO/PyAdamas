@@ -322,9 +322,9 @@ def _key_is_kind(v: int, want: int) -> int:
 
 
 def _key_int_value(v: int, out_a: int) -> int:
-    if rt.pa_any_intlike_box_value(v, out_a) != 0:
+    if rt.rc_index_off == 0 and rt.pa_any_intlike_box_value(v, out_a) != 0:
         return 1
-    if _is_heap_val(v) == 0:
+    if rt.rc_index_off != 0 or _is_heap_val(v) == 0:
         _wr64(out_a, v)
         return 1
     return 0
@@ -454,7 +454,9 @@ def _hash_key(d: int, key: int) -> int:
         return h if h != 0 else 1
     k = _rd32(d + 64)
     if k == 0:
-        if key < 0 or key >= 65536:
+        # In exact-RC mode (rc_index_off != 0) no boxed PaAnyInt can exist, and
+        # probing arbitrary 16-byte-aligned ints via pa_unknown_is_heap_slow dereferences them.
+        if rt.rc_index_off == 0 and (key < 0 or key >= 65536):
             ivp: int = rt.malloc(8)
             if rt.pa_any_int_box_value(key, ivp) != 0:
                 iv = _rd64(ivp)
@@ -477,6 +479,8 @@ def _key_matches(d: int, a: int, b: int) -> int:
     if es >= 0:
         return 1 if _dunder_call2(a, b, es) != 0 else 0
     kk = _rd32(d + 64)
+    if kk == 0 and rt.rc_index_off != 0:
+        return 1 if a == b else 0
     if kk == 1 and a == b:
         return 1
     return dict_key_eq(kk, a, b)
@@ -1025,7 +1029,7 @@ def pa_dict_new(key_kind: int, key_own: int, val_own: int, hash_slot: int, eq_sl
 
 def pa_dict_set(d: int, key: int, val: int) -> None:
     kk = _rd32(d + 64)
-    if _rd64(d + 80) < 0 and _rd64(d + 88) < 0:
+    if rt.rc_index_off == 0 and _rd64(d + 80) < 0 and _rd64(d + 88) < 0:
         if kk == 0 or kk == 3 or kk == 9:
             ivp: int = rt.malloc(8)
             if rt.pa_any_int_box_value(key, ivp) != 0:
@@ -1033,8 +1037,10 @@ def pa_dict_set(d: int, key: int, val: int) -> None:
                 key = _rd64(ivp)
                 _own_dec(_rd32(d + 68), old_k)
             rt.free(ivp)
-    _gc_insert_barrier(key)
-    _gc_insert_barrier(val)
+    if _rd32(d + 68) != 0 or rt.rc_index_off == 0:
+        _gc_insert_barrier(key)
+    if _rd32(d + 72) != 0 or rt.rc_index_off == 0:
+        _gc_insert_barrier(val)
     _note_heap(d, key, val)
     h = _hash_key(d, key)
     place_a: int = rt.malloc(8)

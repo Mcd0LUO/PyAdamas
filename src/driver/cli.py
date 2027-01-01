@@ -45,7 +45,12 @@ def cli_rmdir(d: str) -> None:
         os.rmdir(d)
 
 def cli_tool_q(name: str) -> str:
-    # Quote explicit tool paths with separators; leave "gcc -c" style commands intact.
+    # Quote explicit tool paths with separators; keep trailing " -c" outside quotes.
+    if name.endswith(" -c"):
+        exe: str = name[0:len(name) - 3]
+        if exe.find("\\") >= 0 or exe.find("/") >= 0:
+            return cli_shq(exe) + " -c"
+        return name
     if name.find("\\") >= 0 or name.find("/") >= 0:
         return cli_shq(name)
     return name

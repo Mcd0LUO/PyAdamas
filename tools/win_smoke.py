@@ -161,7 +161,12 @@ def main() -> int:
         for idx, (rel, oracle) in enumerate(CASES):
             for opt in ("-O0", "-O2"):
                 exe = tmp_dir / f"{idx}_{opt}.exe"
-                got = subprocess.run([str(exe)], cwd=ROOT, capture_output=True, check=True).stdout.replace(b"\r\n", b"\n")
+                try:
+                    proc = subprocess.run([str(exe)], cwd=ROOT, capture_output=True, check=True, timeout=60)
+                except subprocess.TimeoutExpired:
+                    print(f"FAIL {rel} {opt}: timeout after 60s", file=sys.stderr)
+                    return 1
+                got = proc.stdout.replace(b"\r\n", b"\n")
                 if got != expected[rel]:
                     exp_s = expected[rel][:400].decode("utf-8", errors="replace")
                     got_s = got[:400].decode("utf-8", errors="replace")

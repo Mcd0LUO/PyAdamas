@@ -132,14 +132,23 @@ def cm_ctor_gen(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, ci: Cls) -> int
     return res
 
 
+def builtin_is_empty_dict_lit(n: Node) -> bool:
+    return n.head == "Dict" and len(n.groups) == 0 and len(n.kids) == 0
+
+
 def builtin_single_keyword(n: Node, fname: str, kw: str) -> Node:
-    # Return the value node of the one supported keyword; reject ** and other keywords.
+    # Return the value node of the one supported keyword; ignore empty **{}
+    # and reject non-empty ** unpacking and other keywords.
     out: Node = empty_node()
     ig: int = 0
     while ig < len(n.groups):
         lab: str = n.groups[ig].label
         if lab.startswith("keyword "):
             if lab == "keyword **:":
+                kv_star: list[Node] = n.groups[ig].kids
+                if len(kv_star) == 1 and builtin_is_empty_dict_lit(kv_star[0]):
+                    ig += 1
+                    continue
                 unsup(fname + "() does not support ** unpacking")
             if lab != "keyword " + kw + ":":
                 unsup(fname + "() got an unexpected keyword argument '" + lab[8:len(lab) - 1] + "'")
@@ -170,15 +179,18 @@ def enumerate_effective_args(n: Node) -> list[Node]:
 
 
 def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
-    # Evaluate start before materializing source for pa_enumerate_list[_start].
+    # Evaluate iterable before start (CPython order); keep frozen seed order only
+    # under --mode=canonical (single_evaluation=False) for oracle replay.
     args: list[Node] = enumerate_effective_args(n)
-    estart: int = e_const_int(m, f, 0)
-    if len(args) == 2:
-        st: str = expr_type(m, env, args[1])
-        if st != IR_INT and st != IR_BOOL:
-            unsup("enumerate() start must be an int")
-        sv: int = gen_expr(m, f, env, args[1])
-        estart = coerce(m, f, sv, st, IR_INT)
+    estart: int = -1
+    if not m.policy.single_evaluation:
+        estart = e_const_int(m, f, 0)
+        if len(args) == 2:
+            st0: str = expr_type(m, env, args[1])
+            if st0 != IR_INT and st0 != IR_BOOL:
+                unsup("enumerate() start must be an int")
+            sv0: int = gen_expr(m, f, env, args[1])
+            estart = coerce(m, f, sv0, st0, IR_INT)
     se: list[str] = [""]
     # Keep empty list literal arg as list[unknown] so outer expect cannot specialize it.
     x: int = 0
@@ -189,6 +201,19 @@ def gen_enumerate_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         m.expect = ex0
     else:
         x = seq_as_list_lower(m, f, env, args[0], se)
+    if m.policy.single_evaluation:
+        estart = e_const_int(m, f, 0)
+        if len(args) == 2:
+            # Pin materialized list in a temp slot across start evaluation.
+            x_ty: str = "list[" + se[0] + "]"
+            x_slot: int = fn_slot_new(f, x_ty)
+            store_tmp_slot(m, f, x_slot, x, x_ty)
+            st: str = expr_type(m, env, args[1])
+            if st != IR_INT and st != IR_BOOL:
+                unsup("enumerate() start must be an int")
+            sv: int = gen_expr(m, f, env, args[1])
+            estart = coerce(m, f, sv, st, IR_INT)
+            x = e_load_slot(m, f, x_slot, x_ty)
     ty: str = "list[tuple[int, " + se[0] + "]]"
     v: int = -1
     if len(args) == 2:
@@ -357,12 +382,56 @@ def sum_effective_args(n: Node) -> list[Node]:
 def sum_builtin_ret_ty(m: IrMod, env: Env, n: Node) -> str:
     args: list[Node] = sum_effective_args(n)
     st: str = expr_type(m, env, args[0])
-    et: str = seq_elem_ty_l(m.imports, st)
-    res: str = sum_num_domain(et)
+    res: str = sum_num_domain(seq_elem_ty_l(m.imports, st))
+    if ty_is_tuple_ty(st) == 1:
+        ets: list[str] = m.semantic.types.tuple_elements(st)
+        if len(ets) > 0 and not (len(ets) == 2 and ets[1] == "..."):
+            res = sum_num_domain(ets[0])
+            ti: int = 1
+            while ti < len(ets):
+                res = sum_promote_ty(res, sum_num_domain(ets[ti]))
+                ti += 1
     if len(args) == 2:
         at: str = expr_type(m, env, args[1])
         res = sum_promote_ty(res, at)
     return res
+
+
+def sum_hetero_tuple(m: IrMod, f: IrFn, env: Env, args: list[Node],
+                     seq_ty: str, ets: list[str], acc_ty: str) -> int:
+    # Unroll heterogeneous fixed-tuple sum so each slot is read with its own type.
+    seqv: int = gen_agg_seq(m, f, env, args[0])
+    seq_slot: int = fn_slot_new(f, seq_ty)
+    store_tmp_slot(m, f, seq_slot, seqv, seq_ty)
+    startv: int = 0
+    if acc_ty == IR_FLOAT:
+        startv = e_const_float(m, f, 0.0)
+    elif acc_ty == "big":
+        startv = e_const_big(m, f, "0")
+    else:
+        startv = e_const_int(m, f, 0)
+    if len(args) == 2:
+        stb: str = expr_type(m, env, args[1])
+        svb: int = gen_expr(m, f, env, args[1])
+        startv = coerce(m, f, svb, stb, acc_ty)
+    acc_slot: int = fn_slot_new(f, acc_ty)
+    store_tmp_slot(m, f, acc_slot, startv, acc_ty)
+    sv: int = e_load_slot(m, f, seq_slot, seq_ty)
+    ti: int = 0
+    while ti < len(ets):
+        ev: int = e_index_get(m, f, sv, e_const_int(m, f, ti), ets[ti])
+        evc: int = coerce(m, f, ev, ets[ti], acc_ty)
+        if acc_ty == "big":
+            bcur: int = e_load_slot(m, f, acc_slot, acc_ty)
+            badd: int = e_call_rt(m, f, "pa_big_add", "big", [bcur, evc])
+            e_store_slot(m, f, acc_slot, badd)
+            rc_dec(m, f, bcur)
+        else:
+            cur: int = e_load_slot(m, f, acc_slot, acc_ty)
+            addv: int = e_bin_ty(m, f, "add", acc_ty, cur, evc)
+            store_tmp_slot(m, f, acc_slot, addv, acc_ty)
+        ti += 1
+    return e_load_slot(m, f, acc_slot, acc_ty)
 
 
 def sum_generator(m: IrMod, f: IrFn, env: Env, args: list[Node], gt: str, acc: str) -> int:

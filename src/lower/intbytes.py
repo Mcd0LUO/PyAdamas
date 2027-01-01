@@ -7,8 +7,6 @@ def from_bytes_order_text(on: Node) -> str:
         inner: str = const_inner(on.head)
         if len(inner) > 1 and (inner[0] == chr(34) or inner[0] == chr(39)):
             order = decode_str_inner(inner[1:len(inner) - 1])
-    elif is_name_expr(on):
-        order = head_args(on.head)
     return order
 
 
@@ -63,8 +61,6 @@ def to_bytes_order(n: Node) -> str:
     h: str = n.head
     if h.startswith("Constant("):
         return str_const_value(n)
-    if h.startswith("Name("):
-        return head_args(h)
     unsup("to_bytes() byteorder must be a literal 'big' or 'little'")
     return ""
 

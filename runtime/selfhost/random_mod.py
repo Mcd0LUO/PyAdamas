@@ -333,17 +333,27 @@ def pa_random_gshuffle(seq: ptr[PaList]) -> None:
 
 def pa_random_randrange(r: int, a: int, b: int, step: int) -> int:
     g = _rng_of(r)
-    n = 0
+    if step == 0:
+        rt.pa_raise_c("ValueError", "zero step for randrange()")
+    au: u64 = a
+    bu: u64 = b
     if step > 0:
         if b <= a:
             rt.pa_raise_c("ValueError", "empty range for randrange()")
-        n = (b - a + step - 1) // step
-    else:
-        if b >= a:
-            rt.pa_raise_c("ValueError", "empty range for randrange()")
-        n = (a - b + (-step) - 1) // (-step)
-    k = _rng_randbelow(g, n)
-    return a + step * k
+        su: u64 = step
+        width: u64 = bu - au
+        n: u64 = (width - 1) // su + 1
+        k: u64 = _rng_randbelow(g, n)
+        return au + su * k
+    if b >= a:
+        rt.pa_raise_c("ValueError", "empty range for randrange()")
+    # Compute |step| in u64 to avoid signed overflow when step == INT64_MIN.
+    su2: u64 = 0
+    su2 = su2 - step
+    width2: u64 = au - bu
+    n2: u64 = (width2 - 1) // su2 + 1
+    k2: u64 = _rng_randbelow(g, n2)
+    return au - su2 * k2
 
 
 def pa_random_randbytes(n: int) -> ptr[PaStr]:

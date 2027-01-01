@@ -158,7 +158,7 @@ def _Parser_parse_atom(self: Parser) -> Node:
     # so lowering updates cur_line accurately across multiline constructs.
     ln: int = self.cur().line
     self.nest_depth += 1
-    if self.nest_depth > 200:
+    if self.nest_depth > 150:
         raise ValueError('maximum nesting depth exceeded')
     n: Node = self.parse_atom_impl()
     self.nest_depth -= 1

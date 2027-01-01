@@ -1181,11 +1181,33 @@ static int64_t dyn_boundm_dispatch(int64_t impl, int64_t self, int64_t argc,
     }
 }
 
+#if defined(_WIN32)
+/* Win64 passes arg 5 (a4) at 40(%rsp) and arg 6 (env) at 48(%rsp) on entry
+   to pa_dyn_boundm_body; forward %r10 (closure env) through a tiny SEH frame
+   so the caller does not need stack space for arg 6. */
+int64_t pa_dyn_boundm_tramp(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
+__asm__(
+    ".text\n"
+    ".globl pa_dyn_boundm_tramp\n"
+    "pa_dyn_boundm_tramp:\n"
+    "\t.seh_proc pa_dyn_boundm_tramp\n"
+    "\tsubq $56, %rsp\n"
+    "\t.seh_stackalloc 56\n"
+    "\t.seh_endprologue\n"
+    "\tmovq 96(%rsp), %rax\n"
+    "\tmovq %rax, 32(%rsp)\n"
+    "\tmovq %r10, 40(%rsp)\n"
+    "\tcall pa_dyn_boundm_body\n"
+    "\taddq $56, %rsp\n"
+    "\tret\n"
+    "\t.seh_endproc\n");
+#else
 __attribute__((naked)) int64_t pa_dyn_boundm_tramp(int64_t, int64_t, int64_t, int64_t,
                                                    int64_t, int64_t) {
     __asm__ __volatile__("movq %r10, %r9");
     __asm__ __volatile__("jmp pa_dyn_boundm_body");
 }
+#endif
 
 __attribute__((used)) static int64_t pa_dyn_boundm_body(int64_t a0, int64_t a1, int64_t a2, int64_t a3,
                                   int64_t a4, uintptr_t env) {

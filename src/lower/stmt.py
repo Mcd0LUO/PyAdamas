@@ -448,6 +448,8 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         # and hand one reference to the container.
         base_u: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
         ktu: str = expr_type(m, env, tg.kids[1])
+        if ktu == "big":
+            unsup("big integer key on unknown subscript assignment")
         idx_u: int = gen_expr(m, f, env, tg.kids[1])
         # pa_dict_set takes one owned key reference; retain fresh heap keys.
         if take_owned_fresh(m, f, idx_u, ktu, dict_vty(f, idx_u)) == 0:

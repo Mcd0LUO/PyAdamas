@@ -90,7 +90,7 @@ def _Parser_parse(self: Parser) -> Node:
 def _Parser_parse_statement(self: Parser) -> Node:
     line0: int = self.cur().line
     self.nest_depth += 1
-    if self.nest_depth > 200:
+    if self.nest_depth > 150:
         raise ValueError('maximum nesting depth exceeded')
     n: Node = self.parse_statement_body()
     self.nest_depth -= 1

@@ -69,7 +69,7 @@ python3 tools/check_docs_links.py            # relative Markdown link check (man
 - CTest currently has 8 items on Linux and 3 on native Windows (3 runtime tests
   on Linux + compiler smoke + `pyadamas_value_and_handoff` +
   `pyadamas_register_liveness` + 2 Linux-only path tests).
-- The main behavior corpus is `tests/run/*.py` (1012 files) plus 10 fixed named
+- The main behavior corpus is `tests/run/*.py` (1022 files) plus 10 fixed named
   cases, run by the gate at both O0 and O2. `tests/compiler/` fixtures
   (`asm_cases`, `e2e_cases`, `e2e_neg_cases`, `io_cases`, `io_neg_cases`, etc.)
   are checked by `bootstrap/check_cases.py` (oracle lane) against the seed and

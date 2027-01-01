@@ -9,6 +9,18 @@ def gen_sum_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     seq_ty: str = agg_seq_ty(m, env, args[0])
     if generator_elem_ty(seq_ty) != "":
         return sum_generator(m, f, env, args, seq_ty, acc_ty)
+    if ty_is_tuple_ty(seq_ty) == 1:
+        tets: list[str] = m.semantic.types.tuple_elements(seq_ty)
+        if len(tets) > 1 and tets[1] != "...":
+            ht_i: int = 1
+            ht_diff: int = 0
+            while ht_i < len(tets):
+                if tets[ht_i] != tets[0]:
+                    ht_diff = 1
+                    break
+                ht_i += 1
+            if ht_diff == 1:
+                return sum_hetero_tuple(m, f, env, args, seq_ty, tets, acc_ty)
     et: str = seq_elem_ty_l(m.imports, seq_ty)
     ints: bool = False
     floats: bool = False

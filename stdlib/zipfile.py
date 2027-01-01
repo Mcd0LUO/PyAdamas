@@ -64,8 +64,9 @@ def _safe_name(name: str) -> str:
     while i < len(raw):
         p: str = raw[i]
         if len(p) > 0 and p != "." and p != "..":
-            # Strip a drive prefix from the first kept component ("C:evil" -> "evil").
-            if len(parts) == 0 and len(p) >= 2 and p[1] == ":":
+            # Strip a Windows drive prefix from the first kept component ("C:evil" -> "evil");
+            # on POSIX "C:" is a valid filename prefix.
+            if os.name == "nt" and len(parts) == 0 and len(p) >= 2 and p[1] == ":":
                 o: int = ord(p[0])
                 if (o >= 65 and o <= 90) or (o >= 97 and o <= 122):
                     p = p[2:]

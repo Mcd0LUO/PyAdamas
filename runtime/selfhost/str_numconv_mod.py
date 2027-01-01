@@ -590,6 +590,13 @@ def pa_str_to_f64(s_addr: int) -> float:
         rt.free(buf)
         _raise_str_conv_err("could not convert string to float: ", s_addr)
     ln = ln2
+    # Reject C11 nan(payload) forms uniformly across glibc and msvcrt (CPython rejects them).
+    pi = 0
+    while pi < ln:
+        if buf[pi] == 40 or buf[pi] == 41:
+            rt.free(buf)
+            _raise_str_conv_err("could not convert string to float: ", s_addr)
+        pi += 1
     buf[ln] = 0
     end_p: ptr[int] = rt.malloc(8)
     end_p[0] = 0

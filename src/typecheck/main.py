@@ -28,7 +28,7 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], kw_
             return t_unknown()
         if m.kind == 'dyn':
             return t_unknown()
-        self.check_method_default_use(m, m.sig, arg_tys, nkw, line)
+        self.check_method_default_use(m, m.sig, arg_tys, nkw, line, kw_star)
         if m.kind == 'inst':
             self.check_call_sig(m.sig, name, arg_tys, [], kw_names, kw_tys, line, kw_star)
         elif m.kind == 'class':
@@ -53,7 +53,7 @@ def _Checker_method_ty(self: Checker, bty: Ty, name: str, arg_tys: list[Ty], kw_
         if m2.kind == 'dyn':
             return t_unknown()
         msig: FuncSig = m2.sig
-        self.check_method_default_use(m2, msig, arg_tys, nkw, line)
+        self.check_method_default_use(m2, msig, arg_tys, nkw, line, kw_star)
         if m2.kind == 'inst' or m2.kind == 'class':
             self.check_call_sig(self.strip_self_sig(msig), m2.name, arg_tys, [], kw_names, kw_tys, line, kw_star)
         elif m2.kind == 'static':
@@ -348,8 +348,11 @@ def _Checker_builtin_ty(self: Checker, fname: str, arg_tys: list[Ty], arg_nodes:
         if len(arg_tys) > 0:
             t0s: Ty = arg_tys[0]
             if t0s.k == 'list' or t0s.k == 'tuple' or t0s.k == 'set':
-                if len(t0s.elems) > 0 and t0s.elems[0].k == 'float':
-                    return Ty('float')
+                ei_s: int = 0
+                while ei_s < len(t0s.elems):
+                    if t0s.elems[ei_s].k == 'float':
+                        return Ty('float')
+                    ei_s += 1
         if len(arg_tys) > 1 and arg_tys[1].k == 'float':
             return Ty('float')
         kws: int = 0
@@ -684,14 +687,25 @@ def _Checker_check_funcdef(self: Checker, st: Node) -> None:
     nl_names: list[str] = []
     tc_collect_nonlocals(body, nl_names)
     if len(nl_names) > 0:
+        # Keep nonlocal names in cur_scope synced with the outer Var so assignments
+        # still check the outer declared type and int/float representation.
         cur_scope: list[Var] = self.scopes[len(self.scopes) - 1]
-        keep_scope: list[Var] = []
         ki: int = 0
         while ki < len(cur_scope):
-            if str_list_has(nl_names, cur_scope[ki].name) == 0:
-                keep_scope.append(cur_scope[ki])
+            lv_nl: Var = cur_scope[ki]
+            if str_list_has(nl_names, lv_nl.name) != 0:
+                osi: int = len(self.scopes) - 2
+                while osi >= 0:
+                    ov_nl: Var = self.find_in(self.scopes[osi], lv_nl.name)
+                    if ov_nl.name != '':
+                        lv_nl.ty = ov_nl.ty
+                        lv_nl.declared = ov_nl.declared
+                        lv_nl.decl_ty = ov_nl.decl_ty
+                        lv_nl.decl_line = ov_nl.decl_line
+                        lv_nl.dynamic = ov_nl.dynamic
+                        break
+                    osi -= 1
             ki += 1
-        self.scopes[len(self.scopes) - 1] = keep_scope
     self.check_block(body)
     if sig.has_ret == 1 and sig.ret.k != 'unknown' and sig.ret.k != 'none':
         if not self.has_yield_in(body) and tc_assignable(self.classes, sig.ret, Ty('none')) == 0:

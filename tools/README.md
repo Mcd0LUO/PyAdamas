@@ -119,7 +119,7 @@ Reports and caveats:
   current binary.
 - The gate does not include ASan, `--perf`, or netbench. Windows flows are in
   [bootstrap/README.md](../bootstrap/README.md) and CI.
-- `--win64` runs the layout check, `test_win_corpus.py`, native CTest (7
+- `--win64` runs the layout check, `test_win_corpus.py`, native CTest (3
   items), `win_smoke.py` (60 items), Win64 O0/O2 full corpus, and a Win64
   native three-generation fixed point. It does not include the Linux `.s`
   golden comparison, SysV-specific backend tests, or POSIX-only corpus cases.

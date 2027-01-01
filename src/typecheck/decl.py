@@ -173,8 +173,8 @@ class Checker:
     def check_class_pat(self, p: Pat, line: int) -> None:
         _Checker_check_class_pat(self, p, line)
 
-    def check_method_default_use(self, m: MethodInfo, msig: FuncSig, arg_tys: list[Ty], nkw: int, line: int) -> None:
-        _Checker_check_method_default_use(self, m, msig, arg_tys, nkw, line)
+    def check_method_default_use(self, m: MethodInfo, msig: FuncSig, arg_tys: list[Ty], nkw: int, line: int, kw_star: int) -> None:
+        _Checker_check_method_default_use(self, m, msig, arg_tys, nkw, line, kw_star)
 
     def check_method_float_defaults(self, m: MethodInfo, line: int) -> None:
         _Checker_check_method_float_defaults(self, m, line)

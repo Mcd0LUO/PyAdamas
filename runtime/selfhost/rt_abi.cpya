@@ -429,11 +429,11 @@ def snprintf_ciis(buf: ptr, n: int, fmt: str, a: str, b: int, c: int, d: str) ->
 def snprintf_cpij(buf: ptr, n: int, fmt: str, a: str, b: ptr, c: int, d: int) -> int32: pass
 @extern("snprintf")
 def snprintf_ciij(buf: ptr, n: int, fmt: str, a: str, b: int, c: int, d: int) -> int32: pass
-@extern("snprintf")
+@extern("pa_snprintf_f64")
 def snprintf_f64(buf: ptr, n: int, fmt: str, v: float) -> int32: pass
-@extern("snprintf")
+@extern("pa_snprintf_if")
 def snprintf_if(buf: ptr, n: int, fmt: str, n0: int32, v: float) -> int32: pass
-@extern("snprintf")
+@extern("pa_snprintf_pif")
 def snprintf_pif(buf: ptr, n: int, fmt: ptr, n0: int32, v: float) -> int32: pass
 @extern("snprintf")
 def snprintf_s(buf: ptr, n: int, fmt: str, a: ptr) -> int32: pass
@@ -537,6 +537,7 @@ def pa_os_path_abspath(s: ptr) -> ptr: pass
 def pa_os_path_basename(s: ptr) -> ptr: pass
 def pa_os_path_dirname(s: ptr) -> ptr: pass
 def pa_host_is_windows() -> int32: pass
+def pa_host_urandom(buf: ptr, n: int) -> int32: pass
 def fwrite(ptr: ptr, size: int, nmemb: int, stream: ptr) -> int: pass
 def fread(ptr: ptr, size: int, nmemb: int, stream: ptr) -> int: pass
 def fputc(c: int32, stream: ptr) -> int32: pass

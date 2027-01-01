@@ -95,10 +95,10 @@ PYEOF
 
 "$PA" check --imports -I "$work" "$work/cyc_a.py" >"$work/cyc.log" 2>&1
 cyc_rc=$?
-if [ $cyc_rc -le 2 ]; then
-    echo "  check --imports cyclic import: terminated (rc=$cyc_rc, ok)"
+if [ $cyc_rc -ge 1 ] && [ $cyc_rc -le 2 ] && grep -Eiq 'cycl|circular|import' "$work/cyc.log"; then
+    echo "  check --imports cyclic import: rejected cleanly (rc=$cyc_rc, ok)"
 else
-    echo "  check --imports cyclic import: CRASHED (rc=$cyc_rc)"
+    echo "  check --imports cyclic import: FAILED (rc=$cyc_rc)"
     sed -n '1,6p' "$work/cyc.log"
     fail=1
 fi

@@ -705,6 +705,7 @@ RUNTIME_MODULES = (
 MODULE_ALLOWED_IMPORTS = {
     "_GLOBAL_OFFSET_TABLE_",
     "pa_stack_floor", "pa_recursion_guard", "pa_frame_top", "pa_host_is_windows",
+    "pa_host_urandom", "pa_snprintf_f64", "pa_snprintf_if", "pa_snprintf_pif",
     "pa_os_path_abspath", "pa_os_path_basename", "pa_os_path_dirname", "pa_os_path_join",
     "pa_raise", "pa_raise_c", "pa_raise_own", "panic_c", "pa_panic_div0", "pa_panic_overflow",
     "pa_int_from_f64_check",
@@ -833,7 +834,7 @@ FORBIDDEN_REFS = (
 )
 
 # COFF undefined symbols the shared modules may import on Win64.
-WIN64_MODULE_IMPORTS = {"_tls_index", "__chkstk"}
+WIN64_MODULE_IMPORTS = {"_tls_index", "__chkstk", "pa_win_setjmp"}
 
 ALL_MODULE_EXPORTS = tuple(sym for mod in RUNTIME_MODULES for sym in mod["exports"])
 
@@ -1072,8 +1073,17 @@ def compile_module(work, spec, run_fn, symbols_fn, win64=False):
         objcopy_args.extend(["--redefine-sym", f"{mangled}={public}", "--globalize-symbol", public])
     for pub_bss in spec.get("exported_bss", ()):
         objcopy_args.extend(["--globalize-symbol", pub_bss])
-    for weak_bss in spec.get("weak_bss", ()):
-        objcopy_args.extend(["--weaken-symbol", weak_bss])
+    # On Win64 COFF, codegen never emits a strong pa_has_del_classes override
+    # (it sets the flag at runtime init), and rust-lld rejects weak-only BSS refs.
+    if not win64:
+        for weak_bss in spec.get("weak_bss", ()):
+            objcopy_args.extend(["--weaken-symbol", weak_bss])
+    else:
+        # Pair path_mod's 1-arg _setjmp(h) with pa_win_setjmp/pa_win_longjmp;
+        # MinGW CRT _setjmp takes 2 arguments and uses an incompatible _JUMP_BUFFER.
+        pre_undef = {row[0] for row in symbols_fn(mod_obj, "-u")}
+        if "_setjmp" in pre_undef:
+            objcopy_args.extend(["--redefine-sym", "_setjmp=pa_win_setjmp"])
     if objcopy_args:
         run_fn("objcopy", *objcopy_args, mod_obj)
 

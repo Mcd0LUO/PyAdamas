@@ -105,12 +105,9 @@ static char* sp_resolve_path(const char* prog, char** envp, const char* cwd, int
     }
     if (!path) path = "/bin:/usr/bin";
     size_t plen = strlen(prog);
-    char* base = sp_resolve_base(cwd);
-    if (!base) {
-        *found_err = ENOENT;
-        return NULL;
-    }
-    size_t blen = strlen(base);
+    char* base = NULL;
+    size_t blen = 0;
+    int base_tried = 0;
     int saw_eacces = 0;
     const char* p = path;
     for (;;) {
@@ -119,19 +116,32 @@ static char* sp_resolve_path(const char* prog, char** envp, const char* cwd, int
         char* cand;
         if (dlen > 0 && p[0] == '/') {
             cand = sp_path_join(p, dlen, prog, plen);
-        } else if (dlen > 0) {
-            /* Relative PATH entry: resolve against the absolute base first. */
-            char* dir = (char*)malloc(blen + 1 + dlen + 1);
-            if (!dir) panic_c("out of memory");
-            memcpy(dir, base, blen);
-            dir[blen] = '/';
-            memcpy(dir + blen + 1, p, dlen);
-            dir[blen + 1 + dlen] = '\0';
-            cand = sp_path_join(dir, blen + 1 + dlen, prog, plen);
-            free(dir);
         } else {
-            /* Empty PATH entry means the current directory. */
-            cand = sp_path_join(base, blen, prog, plen);
+            /* Lazily resolve base so absolute PATH entries work even if getcwd() fails. */
+            if (!base_tried) {
+                base = sp_resolve_base(cwd);
+                blen = base ? strlen(base) : 0;
+                base_tried = 1;
+            }
+            if (!base) {
+                if (!q) break;
+                p = q + 1;
+                continue;
+            }
+            if (dlen > 0) {
+                /* Relative PATH entry: resolve against the absolute base first. */
+                char* dir = (char*)malloc(blen + 1 + dlen + 1);
+                if (!dir) panic_c("out of memory");
+                memcpy(dir, base, blen);
+                dir[blen] = '/';
+                memcpy(dir + blen + 1, p, dlen);
+                dir[blen + 1 + dlen] = '\0';
+                cand = sp_path_join(dir, blen + 1 + dlen, prog, plen);
+                free(dir);
+            } else {
+                /* Empty PATH entry means the current directory. */
+                cand = sp_path_join(base, blen, prog, plen);
+            }
         }
         struct stat sb;
         if (stat(cand, &sb) == 0 && !S_ISDIR(sb.st_mode)) {

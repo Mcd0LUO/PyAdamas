@@ -569,8 +569,9 @@ static void net_sbuf_grow(NetSbuf* sb) {
     sb->cap = nc;
 }
 
-/* Flush sb to kernel; complete=0 tries once non-blocking, noraise=1 drops hard errors. */
-static void net_sbuf_flush_ex(NetSbuf* sb, int complete, int noraise) {
+/* Flush sb to kernel; complete=0 tries once non-blocking, noraise=1 drops hard errors.
+   Returns 0 on success or the fatal errno so callers can unref before raising. */
+static int net_sbuf_flush_ex(NetSbuf* sb, int complete, int noraise) {
     int fd = sb->fd;
     while (sb->len > 0) {
         ssize_t n;
@@ -585,32 +586,33 @@ static void net_sbuf_flush_ex(NetSbuf* sb, int complete, int noraise) {
         }
         if (n == 0) break;
         if (errno != EAGAIN && errno != EWOULDBLOCK) {
+            int err = errno;
             sb->len = 0;
             sb->off = 0;
             net_sbuf_unpend(sb);
-            if (!noraise) net_raise("send_all", errno);
-            return;
+            return noraise ? 0 : err;
         }
-        if (!complete || net_sbuf_flush_depth) return;
+        if (!complete || net_sbuf_flush_depth) return 0;
         if (net_fd_nonblocking_io(fd)) {
             /* Defensive: treat unexpected non-blocking switch as EAGAIN. */
+            int err = errno;
             sb->len = 0;
             sb->off = 0;
             net_sbuf_unpend(sb);
-            if (!noraise) net_raise("send_all", errno);
-            return;
+            return noraise ? 0 : err;
         }
         net_sbuf_flush_depth++;
         net_eagain_wait(fd, POLLOUT, "send_all");
         net_sbuf_flush_depth--;
     }
-    if (sb->len > 0) return;   /* Keep pending bytes if send unexpectedly returns 0. */
+    if (sb->len > 0) return 0;   /* Keep pending bytes if send unexpectedly returns 0. */
     sb->off = 0;
     net_sbuf_unpend(sb);
     if (sb->grow && sb->cap < NET_SBUF_CAP) {
         net_sbuf_grow(sb);
         sb->grow = 0;
     }
+    return 0;
 }
 
 static void net_sbuf_flush_all(int complete, int noraise) {
@@ -620,8 +622,12 @@ static void net_sbuf_flush_all(int complete, int noraise) {
     while (sb) {
         NetSbuf* nx = sb->next;
         net_sbuf_ref(nx);
-        net_sbuf_flush_ex(sb, complete, noraise);
+        int err = net_sbuf_flush_ex(sb, complete, noraise);
         net_sbuf_unref(sb);
+        if (err != 0 && !noraise) {
+            net_sbuf_unref(nx);
+            net_raise("send_all", err);
+        }
         sb = nx;
     }
 }
@@ -629,8 +635,10 @@ static void net_sbuf_flush_all(int complete, int noraise) {
 static void net_sbuf_flush_fd(int fd, int complete, int noraise) {
     if (fd < 0 || fd >= NET_NB_FDS) return;
     NetSbuf* sb = net_sbuf_lookup(fd);
-    if (sb && sb->len > 0) net_sbuf_flush_ex(sb, complete, noraise);
+    int err = 0;
+    if (sb && sb->len > 0) err = net_sbuf_flush_ex(sb, complete, noraise);
     net_sbuf_unref(sb);
+    if (err != 0 && !noraise) net_raise("send_all", err);
 }
 
 /* Return 1 if buffered, 0 if caller should send directly (pending already flushed). */
@@ -647,7 +655,11 @@ static int net_sbuf_append(int fd, PyAdamasStr* data) {
             memmove(sb->data, sb->data + sb->off, (size_t)sb->len);
             sb->off = 0;
         } else {
-            net_sbuf_flush_ex(sb, 1, 0);
+            int err = net_sbuf_flush_ex(sb, 1, 0);
+            if (err != 0) {
+                net_sbuf_unref(sb);
+                net_raise("send_all", err);
+            }
             if (sb->dead != 0 || sb->len > 0 || data->len > sb->cap) {
                 net_sbuf_unref(sb);
                 return 0;
@@ -658,7 +670,11 @@ static int net_sbuf_append(int fd, PyAdamasStr* data) {
     sb->len += (int)data->len;
     net_sbuf_pend(sb);
     if (sb->off + sb->len >= sb->cap) {   /* Flush immediately once buffer reaches capacity. */
-        net_sbuf_flush_ex(sb, 1, 0);
+        int err = net_sbuf_flush_ex(sb, 1, 0);
+        if (err != 0) {
+            net_sbuf_unref(sb);
+            net_raise("send_all", err);
+        }
         if (sb->dead == 0) sb->grow = 1;
     }
     int buffered = sb->dead == 0 ? 1 : 0;

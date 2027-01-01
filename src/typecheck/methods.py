@@ -705,7 +705,15 @@ def _Checker_binop_ty(self: Checker, op: str, l: Ty, r: Ty, line: int) -> Ty:
 
 
 def _Checker_orderable(self: Checker, a: Ty, b: Ty) -> bool:
-    if a.k == 'unknown' or b.k == 'unknown' or a.k == 'union' or b.k == 'union':
+    if a.k == 'unknown' or b.k == 'unknown':
+        return True
+    if a.k == 'union' and len(a.elems) == 2:
+        if (a.elems[0].k == 'none' and a.elems[1].k in ('str', 'bytes')) or (a.elems[1].k == 'none' and a.elems[0].k in ('str', 'bytes')):
+            return False
+    if b.k == 'union' and len(b.elems) == 2:
+        if (b.elems[0].k == 'none' and b.elems[1].k in ('str', 'bytes')) or (b.elems[1].k == 'none' and b.elems[0].k in ('str', 'bytes')):
+            return False
+    if a.k == 'union' or b.k == 'union':
         return True
     if is_duck(a.k) or is_duck(b.k):
         return True

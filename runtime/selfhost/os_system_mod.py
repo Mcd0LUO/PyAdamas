@@ -82,6 +82,12 @@ def pa_os_urandom(n: int) -> int:
     s: int = rt.str_alloc_raw(n)
     p = _rd64(s + 24)
     if n > 0:
+        if rt.pa_host_is_windows() != 0:
+            if rt.pa_host_urandom(p, n) != 0:
+                rt.pa_rc_dec(s)
+                _os_raise("urandom", 5)
+                return 0
+            return rt.str_seal_n(s, n)
         fd: int = rt.open_cstr("/dev/urandom", 0, 0)
         if fd < 0:
             _os_raise("urandom", _errno())

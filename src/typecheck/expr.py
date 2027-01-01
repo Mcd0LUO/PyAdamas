@@ -176,8 +176,8 @@ def _Checker_check_class_pat(self: Checker, p: Pat, line: int) -> None:
 
 
 
-def _Checker_check_method_default_use(self: Checker, m: MethodInfo, msig: FuncSig, arg_tys: list[Ty], nkw: int, line: int) -> None:
-    if nkw > 0:
+def _Checker_check_method_default_use(self: Checker, m: MethodInfo, msig: FuncSig, arg_tys: list[Ty], nkw: int, line: int, kw_star: int) -> None:
+    if nkw > 0 or kw_star > 0:
         return
     ssig: FuncSig = msig
     if m.kind == 'inst' or m.kind == 'class':
