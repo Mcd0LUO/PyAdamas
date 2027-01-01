@@ -901,6 +901,8 @@ def emit_call_direct_abi(st: EmitState, m: Module, f: Func, ins: Inst,
     elif ptw > 0:
         emit2(st, "leaq", str(base) + "(%rsp)", "%r11")
         emit_machine_call(st, ".Lf" + str(ins.func) + "$pt")
+    elif ins.func == f.idx and f.self_chk_body != "":
+        emit_machine_call(st, f.self_chk_body)
     elif ins.func == f.idx and f.self_body != "" and len(ins.uses) == 1:
         done: str = fresh_label(st, "self_leaf")
         emit2(st, "movq", st.abi.arg_int[0], "%rax")

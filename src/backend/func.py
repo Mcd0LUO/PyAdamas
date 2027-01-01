@@ -859,6 +859,9 @@ def emit_block_rows(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> Non
     while i < len(b.insts):
         selected: MachineInst = f.machine.blocks[bi][i]
         ins: Inst = selected.source
+        if ins.op == "chk.skip":
+            i += 1
+            continue
         st.dst_loc = ""
         st.cur_pos = i
         if st.trace_steps:

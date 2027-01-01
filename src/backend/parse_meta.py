@@ -207,6 +207,7 @@ class Func:
         self.self_body: str = ""
         self.self_limit: str = ""
         self.self_jcc: str = ""
+        self.self_chk_body: str = ""
         self.n_vreg_slots: int = 0
         # One selected program per function, including its final physical homes.
         self.machine: MachineFunction = MachineFunction()

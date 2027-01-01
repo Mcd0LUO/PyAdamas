@@ -83,12 +83,265 @@ def emit_win64_stack_probe(st: EmitState, size: int) -> None:
     emit1(st, "jae", loop)
     emit2(st, "movq", "%xmm4", "%r11")
 
+# Prove that leading parameter container checks hold across self-recursion.
+# Splits a checked wrapper entry from an unchecked body called only by self-calls.
+def o2_chk_rt_ok(rt: str, cargs: list[int]) -> bool:
+    if rt == "pa_dyn_list_arg_check":
+        return len(cargs) == 1 and (cargs[0] == 0 or cargs[0] == 3)
+    if rt == "pa_dyn_check":
+        return len(cargs) == 2 and cargs[0] == 5 and (cargs[1] == 2 or cargs[1] == 3)
+    if rt == "pa_dyn_check_dict":
+        return len(cargs) == 4 and cargs[0] == 5 and cargs[1] == 2 and cargs[2] == 5 and cargs[3] == 2
+    return False
+
+
+def o2_chk_val_ok(rt: str, cargs: list[int], vty: str) -> bool:
+    if rt == "pa_dyn_list_arg_check":
+        if cargs[0] == 0:
+            return vty == "int" or vty == "bool"
+        return vty == "int" or vty == "bool" or vty == "float"
+    if rt == "pa_dyn_check":
+        if cargs[1] == 2:
+            return vty == "int"
+        return vty == "float"
+    return False
+
+
+def o2_chk_plan(st: EmitState, m: Module, f: Func, peel0: int) -> list[object]:
+    empty: list[object] = [0]
+    if (m.plan.opt2 != 1 or m.types.tagged == 1 or f.self_rec != 1 or f.has_env == 1 or
+            f.is_gen == 1 or f.is_gen_wrapper == 1 or f.n_tag_words != 0 or
+            fn_ptag_words(m, f) != 0 or peel0 != 0 or f.idx < 1 or
+            len(f.blocks) == 0 or len(f.params) == 0):
+        return empty
+    if st.abi.arch != "x86_64":
+        return empty
+    ptypes: list[str] = []
+    slot_to_pi: dict[int, int] = {}
+    for pi in range(len(f.params)):
+        pty: str = f.params[pi].ty
+        if is_fp_ty(pty) == 1:
+            return empty
+        ptypes.append(pty)
+        slot_to_pi[f.params[pi].slot] = pi
+    locs: list[list[int]] = classify_args_abi(st.abi, ptypes)
+    if len(locs) != len(f.params):
+        return empty
+    for loc in locs:
+        if loc[0] == 1:
+            return empty
+    for ob in f.blocks:
+        if len(ob.insts) == 0:
+            continue
+        t: Inst = ob.insts[len(ob.insts) - 1]
+        if t.op == "jump" and t.tgt == 0:
+            return empty
+        if t.op == "branch" and (t.tgt == 0 or t.tgt2 == 0):
+            return empty
+    bb0: list[Inst] = f.blocks[0].insts
+    c_map: dict[int, int] = {}
+    pv_map: dict[int, int] = {}
+    checks: list[list[object]] = []
+    chk_drop: dict[int, int] = {}
+    chk_end: int = 0
+    while chk_end < len(bb0):
+        ins: Inst = bb0[chk_end]
+        if ins.op == "const.int" and ins.dst >= 0:
+            c_map[ins.dst] = ins.ival
+            chk_end += 1
+            continue
+        if ins.op == "load.slot" and ins.dst >= 0 and ins.sidx in slot_to_pi:
+            pv_map[ins.dst] = slot_to_pi[ins.sidx]
+            chk_end += 1
+            continue
+        if ins.op == "call.rt" and ins.dst < 0 and len(ins.uses) >= 2 and ins.uses[0] in pv_map:
+            cargs: list[int] = []
+            ok_args: bool = True
+            for ui in range(1, len(ins.uses)):
+                uv: int = ins.uses[ui]
+                if uv not in c_map:
+                    ok_args = False
+                    break
+                cargs.append(c_map[uv])
+            if ok_args and o2_chk_rt_ok(ins.rt, cargs):
+                pi0: int = pv_map[ins.uses[0]]
+                checks.append([pi0, ins.rt, cargs])
+                chk_drop[chk_end] = 1
+                chk_end += 1
+                continue
+        break
+    if len(checks) == 0:
+        return empty
+    # Map checked param index -> list of [rt, cargs] (e.g. list[int] emits both
+    # pa_dyn_list_arg_check and pa_dyn_check on the same param).
+    chk_by_pi: dict[int, list[list[object]]] = {}
+    chk_slot_pi: dict[int, int] = {}
+    for ch in checks:
+        cpi: int = ch[0]
+        if cpi not in chk_by_pi:
+            chk_by_pi[cpi] = []
+        chk_by_pi[cpi].append([ch[1], ch[2]])
+        chk_slot_pi[f.params[cpi].slot] = cpi
+    # Build transitive alias sets for each checked param vreg across mov/load.slot.
+    alias_pi: dict[int, int] = {}
+    for bi in range(len(f.blocks)):
+        for ii in range(len(f.blocks[bi].insts)):
+            ins = f.blocks[bi].insts[ii]
+            if ins.op == "store.slot" and ins.sidx in chk_slot_pi:
+                return empty
+            if ins.op == "slot.addr" and ins.sidx in chk_slot_pi:
+                return empty
+            if ins.op == "call.rt" and runtime_entry(ins.rt).protocol == "writeback":
+                if dict_tryget_slot(f, bi, ii) in chk_slot_pi:
+                    return empty
+            if ins.op == "load.slot" and ins.dst >= 0 and ins.sidx in chk_slot_pi:
+                alias_pi[ins.dst] = chk_slot_pi[ins.sidx]
+    chg: bool = True
+    while chg:
+        chg = False
+        for bi in range(len(f.blocks)):
+            for ins in f.blocks[bi].insts:
+                if ins.op == "mov" and ins.dst >= 0 and len(ins.uses) == 1 and ins.uses[0] in alias_pi:
+                    ap: int = alias_pi[ins.uses[0]]
+                    if ins.dst in alias_pi and alias_pi[ins.dst] != ap:
+                        return empty
+                    if ins.dst not in alias_pi:
+                        alias_pi[ins.dst] = ap
+                        chg = True
+    self_calls: int = 0
+    for bi in range(len(f.blocks)):
+        for ii in range(len(f.blocks[bi].insts)):
+            ins = f.blocks[bi].insts[ii]
+            if bi == 0 and ii in chk_drop:
+                continue
+            has_alias: bool = False
+            for uv in ins.uses:
+                if uv in alias_pi:
+                    has_alias = True
+                    break
+            if ins.op == "call.direct":
+                if ins.func != f.idx or len(ins.uses) != len(f.params):
+                    return empty
+                self_calls += 1
+                for cpi in chk_by_pi:
+                    av: int = ins.uses[cpi]
+                    if av not in alias_pi or alias_pi[av] != cpi:
+                        return empty
+                for ai in range(len(ins.uses)):
+                    if ai not in chk_by_pi and ins.uses[ai] in alias_pi:
+                        return empty
+                continue
+            if ins.op in ("call", "vcall", "vcall.static", "super.vcall", "call.extern"):
+                return empty
+            if ins.op == "call.rt":
+                rt: str = ins.rt
+                if rt in ("pa_rc_inc", "pa_rc_dec", "pa_rc_inc_unknown", "pa_rc_dec_unknown",
+                          "pa_rc_temp", "pa_rc_temp_unknown", "pa_rc_temp_take",
+                          "pa_rc_mark", "pa_rc_cleanup", "pa_recursion_guard",
+                          "pa_list_get", "pa_dict_try_get", "pa_dict_get", "pa_dict_contains"):
+                    continue
+                if rt == "pa_dict_set" and len(ins.uses) == 3:
+                    for ui in range(1, 3):
+                        if ins.uses[ui] in alias_pi:
+                            return empty
+                    if ins.uses[0] in alias_pi:
+                        for info in chk_by_pi[alias_pi[ins.uses[0]]]:
+                            if str(info[0]) != "pa_dyn_check_dict":
+                                return empty
+                        if f.vtypes[ins.uses[1]] != "int" or f.vtypes[ins.uses[2]] != "int":
+                            return empty
+                    continue
+                if rt == "pa_list_set" and len(ins.uses) >= 3:
+                    for ui in range(1, len(ins.uses)):
+                        if ins.uses[ui] in alias_pi:
+                            return empty
+                    if ins.uses[0] in alias_pi:
+                        for info in chk_by_pi[alias_pi[ins.uses[0]]]:
+                            if not o2_chk_val_ok(str(info[0]), info[1], f.vtypes[ins.uses[2]]):
+                                return empty
+                    continue
+                return empty
+            if not has_alias:
+                continue
+            if ins.op in ("index.get", "index.get.unchecked", "len", "mov"):
+                continue
+            if ins.op in ("index.set", "index.set.unchecked") and len(ins.uses) == 3:
+                if ins.uses[1] in alias_pi or ins.uses[2] in alias_pi:
+                    return empty
+                if ins.uses[0] in alias_pi:
+                    for info in chk_by_pi[alias_pi[ins.uses[0]]]:
+                        if not o2_chk_val_ok(str(info[0]), info[1], f.vtypes[ins.uses[2]]):
+                            return empty
+                continue
+            return empty
+    if self_calls == 0:
+        return empty
+    # Drop dead setup instructions inside [0, chk_end) only if unused elsewhere.
+    used_outside: dict[int, int] = {}
+    for bi in range(len(f.blocks)):
+        for ii in range(len(f.blocks[bi].insts)):
+            if bi == 0 and ii in chk_drop:
+                continue
+            for uv in f.blocks[bi].insts[ii].uses:
+                used_outside[uv] = 1
+    for ii in range(chk_end):
+        if ii not in chk_drop and bb0[ii].dst >= 0 and bb0[ii].dst not in used_outside:
+            chk_drop[ii] = 1
+    uchk_sym: str = ".Lf" + str(f.idx) + "_uchk"
+    return [1, uchk_sym, checks, locs, chk_drop]
+
+
+def o2_chk_emit_wrapper(st: EmitState, sym: str, chk: list[object]) -> None:
+    uchk_sym: str = str(chk[1])
+    checks: list[list[object]] = chk[2]
+    locs: list[list[int]] = chk[3]
+    is_w: int = st.abi.win64
+    n_reg: int = st.abi.n_arg_int
+    # Win64: 0..31 shadow, 32..39 arg5 slot, 40..71 saved reg args, 72..87 align (88+8=96).
+    # SysV: 0..47 saved reg args, 48..55 align (56+8=64).
+    frame: int = 88 if is_w == 1 else 56
+    save_base: int = 40 if is_w == 1 else 0
+    abi_emit_type_func(st, sym)
+    emit(st, sym + ":")
+    abi_func_start(st, sym)
+    emit2(st, "subq", "$" + str(frame), "%rsp")
+    abi_func_alloc(st, frame, 8 + frame)
+    abi_seh_endprolog(st)
+    for ri in range(n_reg):
+        emit2(st, "movq", st.abi.arg_int[ri], str(save_base + ri * 8) + "(%rsp)")
+    for ch in checks:
+        pi: int = ch[0]
+        rt: str = str(ch[1])
+        cargs: list[int] = ch[2]
+        loc: list[int] = locs[pi]
+        if loc[2] >= 0:
+            src_op: str = str(frame + loc[2] + st.abi.stack_slot) + "(%rsp)"
+        else:
+            src_op = str(save_base + loc[1] * 8) + "(%rsp)"
+        emit2(st, "movq", src_op, st.abi.arg_int[0])
+        for ai in range(len(cargs)):
+            dst_idx: int = ai + 1
+            if dst_idx < n_reg:
+                emit2(st, "movq", "$" + str(cargs[ai]), st.abi.arg_int[dst_idx])
+            else:
+                # Win64 5th argument goes to 32(%rsp) (outside saved reg args at 40..71).
+                emit2(st, "movq", "$" + str(cargs[ai]), str(32 + (dst_idx - n_reg) * 8) + "(%rsp)")
+        emit_machine_call(st, rt)
+    for ri in range(n_reg):
+        emit2(st, "movq", str(save_base + ri * 8) + "(%rsp)", st.abi.arg_int[ri])
+    emit2(st, "addq", "$" + str(frame), "%rsp")
+    emit1(st, "jmp", uchk_sym)
+    abi_func_end(st)
+    abi_emit_size_func(st, sym)
+
+
 def emit_func(st: EmitState, m: Module, f: Func) -> None:
     # Finish target allocation, including compact frames, before emitting labels.
     o2_analyze(m, f)
     machine_verify(m, f)
     # Entry peeling plan (-O2).
     peel: list[object] = o2_peel_plan(st, m, f)
+    chk: list[object] = o2_chk_plan(st, m, f, peel[0])
     # Block emission layout plan (-O2); keep IR order when bb0 is peeled.
     if peel[0] == 0:
         o2_layout_plan(m, f)
@@ -106,9 +359,24 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         # -O2 entry alias label (.LfNe).
         emit(st, ".Lf" + str(f.idx) + "e:")
     sym: str = f_sym(f)
-    abi_emit_type_func(st, sym)
-    emit(st, sym + ":")
-    abi_func_start(st, sym)
+    body_sym: str = sym
+    orig_bb0_ops: dict[int, str] = {}
+    if chk[0] == 1:
+        o2_chk_emit_wrapper(st, sym, chk)
+        body_sym = str(chk[1])
+        f.self_chk_body = body_sym
+        emit(st, "\t.p2align 5")
+        emit(st, body_sym + ":")
+        abi_func_start(st, body_sym)
+        chk_drop: dict[int, int] = chk[4]
+        for ii in chk_drop:
+            src_ins: Inst = f.machine.blocks[0][ii].source
+            orig_bb0_ops[ii] = src_ins.op
+            src_ins.op = "chk.skip"
+    else:
+        abi_emit_type_func(st, sym)
+        emit(st, sym + ":")
+        abi_func_start(st, sym)
     st.cur_loc = 0
     st.cur_fi = -1
     if eh_idx >= 0:
@@ -265,7 +533,10 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         o2_peel_tail(st, f, peel)
     emit(st, ".LdbgEnd" + str(f.idx) + ":")
     abi_func_end(st)
-    abi_emit_size_func(st, sym)
+    abi_emit_size_func(st, body_sym)
+    if chk[0] == 1:
+        for ii in orig_bb0_ops:
+            f.machine.blocks[0][ii].source.op = orig_bb0_ops[ii]
     if len(f.scan_mask) > 0:
         # Conservative scan bitmap for the temp area (static read-only data).
         abi_ro_section_begin(st)
