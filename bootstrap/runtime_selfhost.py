@@ -1042,7 +1042,8 @@ def _build_bridge_one(work, source, asan, cache_prefix):
                   "-fno-optimize-sibling-calls", "-mstackrealign"]
     else:
         cc = "cc"
-        cflags = ["-std=gnu11", "-Iruntime", "-fno-optimize-sibling-calls"]
+        # Keep bridge imports independent of distro default -D_FORTIFY_SOURCE (e.g. Ubuntu __*_chk).
+        cflags = ["-std=gnu11", "-Iruntime", "-fno-optimize-sibling-calls", "-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=0"]
         if asan:
             cflags.extend(["-O1", "-g", "-fsanitize=address", "-fno-omit-frame-pointer",
                            "-mstackrealign", "-Wno-clobbered"])

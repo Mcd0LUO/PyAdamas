@@ -139,6 +139,31 @@ def options(argv):
     return args
 
 
+def _find_git_bash():
+    # System32/bash.exe is the WSL launcher, not a native POSIX shell, and
+    # CreateProcess searches System32 before PATH when given bare "bash".
+    candidates = [
+        Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe",
+        Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)")) / "Git/bin/bash.exe",
+    ]
+    git = shutil.which("git")
+    if git:
+        git_root = Path(git).resolve().parent.parent
+        candidates.append(git_root / "bin/bash.exe")
+        candidates.append(git_root / "usr/bin/bash.exe")
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        cand = Path(entry) / "bash.exe"
+        low = str(cand).lower()
+        if "system32" not in low and "windowsapps" not in low:
+            candidates.append(cand)
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return "bash"
+
+
 def win64_tasks(directory, jobs):
     py = sys.executable
     compiler = str(directory / "pyadamas.exe")
@@ -157,9 +182,7 @@ def win64_tasks(directory, jobs):
         fp_jobs = max(1, min(4, jobs // 4))
         corpus_jobs = max(1, (jobs - fp_jobs) // 2)
         aux_jobs = max(1, min(4, max(1, jobs // 3)))
-    # System32/bash.exe is the WSL launcher, not a native POSIX shell.
-    git_bash = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
-    shell = str(git_bash) if git_bash.is_file() else "bash"
+    shell = _find_git_bash()
     yield Lane("layout", 1, (shell, "tests/check_size.sh"))
     yield Lane("test_win_corpus", 1, (py, "tools/test_win_corpus.py"))
     yield Lane("ctest", aux_jobs, ("ctest", "--test-dir", str(directory), "--no-tests=error", "--output-on-failure"))
