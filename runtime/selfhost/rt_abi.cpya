@@ -532,6 +532,11 @@ pa_sh_in_user_del_ptr: int
 def fseek(stream: ptr, offset: int, whence: int32) -> int32: pass
 def ftell(stream: ptr) -> int: pass
 def pa_os_path_normpath(s: ptr) -> ptr: pass
+def pa_os_path_join(parts: ptr) -> ptr: pass
+def pa_os_path_abspath(s: ptr) -> ptr: pass
+def pa_os_path_basename(s: ptr) -> ptr: pass
+def pa_os_path_dirname(s: ptr) -> ptr: pass
+def pa_host_is_windows() -> int32: pass
 def fwrite(ptr: ptr, size: int, nmemb: int, stream: ptr) -> int: pass
 def fread(ptr: ptr, size: int, nmemb: int, stream: ptr) -> int: pass
 def fputc(c: int32, stream: ptr) -> int32: pass

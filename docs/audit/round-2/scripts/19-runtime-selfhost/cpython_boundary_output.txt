@@ -1,0 +1,82 @@
+python=3.13.16 (main, Oct 14 2026, 01:05:56) [MSC v.1944 64 bit (AMD64)]
+## int repeated/trailing underscore
+ValueError: invalid literal for int() with base 10: '1__2'
+
+## int trailing underscore
+ValueError: invalid literal for int() with base 10: '1_'
+
+## int prefix underscore after base
+1
+
+## int whitespace after sign
+ValueError: invalid literal for int() with base 10: '+ 1'
+
+## int whitespace between digits
+ValueError: invalid literal for int() with base 10: '1 2'
+
+## int overflow 9223372036854775808
+9223372036854775808
+
+## int negative overflow
+-9223372036854775809
+
+## float underscore between digits
+12.3
+
+## float fraction underscore
+1.23
+
+## float repeated underscore
+ValueError: could not convert string to float: '1__2'
+
+## float leading underscore
+ValueError: could not convert string to float: '_1.0'
+
+## float dot underscore
+ValueError: could not convert string to float: '1._0'
+
+## float exponent underscore
+ValueError: could not convert string to float: '1e_2'
+
+## float nan parenthesized payload
+ValueError: could not convert string to float: 'nan(abc)'
+
+## float inf capitalization
+inf
+
+## utf-8 incomplete trailing sequence
+('�', 0, 2, "'utf-8' codec can't decode bytes in position 0-1: unexpected end of data")
+
+## utf-8 invalid continuation range
+(0, 2, "'utf-8' codec can't decode bytes in position 0-1: invalid continuation byte")
+
+## getrandbits(64) is legal and may be high-bit
+63
+
+## randint full signed range width bit_length
+65
+
+## randrange full signed range width
+18446744073709551615
+
+## randrange stepped counts (CPython, i64-wrap model)
+[(1, 18446744073709551615, -1), (2, 9223372036854775808, 0), (9223372036854775807, 3, 0)]
+
+## json bool object keys
+'{"true": 1, "false": 0}'
+
+## json int object keys
+'{"1": "a", "2": "b"}'
+
+## json float object keys
+'{"1.5": "a"}'
+
+## math inf formatting
+'inf'
+
+## libc strtod nan payload consumed length
+(0.0, 0)
+
+## libc strtod nan suffix consumed length
+(0.0, 0)
+

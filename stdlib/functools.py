@@ -23,15 +23,15 @@ Semantic boundaries (PyAdamas does not model runtime function metadata or caches
 
   CPython returns a comparable K instance whose __lt__ calls cmp(a,b). PyAdamas
   sorted dispatches class instance keys through the __lt__ slot (by runtime key
-  family), so this returns _Key instances too: each cmp_to_key call appends cmp
-  to the module-level _cmp_fns table and takes an id, and a _Key stores (val, fid)
-  and looks cmp up when compared. Therefore:
-  1. several cmp_to_key keys can coexist and interleave (each with its own fid);
+  family), so this returns _Key instances too: each _Key stores (val, cmp) and
+  calls cmp when compared, with no global function table. Therefore:
+  1. several cmp_to_key keys can coexist and interleave (each holds its own cmp);
   2. each sorted costs O(N log N) cmp calls, with an O(N) key phase;
   3. _Key is a plain class instance, so comparing `key(a) < key(b)` directly also
      follows cmp (supporting < <= > >= == !=).
   Boundary: key values are _Key instances rather than CPython's K, and comparing
-  keys with different fids uses the left operand's cmp (CPython's K does the same).
+  keys from different cmp_to_key calls uses the left operand's cmp (CPython's K
+  does the same).
 """
 
 from typing import Callable
@@ -51,19 +51,16 @@ def cache(func: Any) -> Any:
     return func
 
 
-_cmp_fns: list = []
-
-
 class _Key:
     val: object
-    fid: int
+    cmp: Any
 
-    def __init__(self, val: object, fid: int) -> None:
+    def __init__(self, val: object, cmp: Any) -> None:
         self.val = val
-        self.fid = fid
+        self.cmp = cmp
 
     def _cmp(self, other: "_Key") -> int:
-        fn = _cmp_fns[self.fid]
+        fn = self.cmp
         return fn(self.val, other.val)
 
     def __lt__(self, other: "_Key") -> bool:
@@ -96,10 +93,7 @@ def cmp_to_key(cmp: Any) -> Callable[[Any], _Key]:
     key=cmp_to_key(cmp))` orders xs by cmp. See the module docstring for the
     implementation boundaries.
     """
-    _cmp_fns.append(cmp)
-    fid = len(_cmp_fns) - 1
-
     def key(v: object) -> _Key:
-        return _Key(v, fid)
+        return _Key(v, cmp)
 
     return key

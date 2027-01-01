@@ -72,7 +72,7 @@ important one: **comments explain why, not what**.
 ## License
 
 Unless you explicitly state otherwise, contributions intentionally submitted
-for inclusion in this project are licensed under section 5 of the
-[Apache 2.0-NC License](LICENSE). Existing separate license agreements remain in
-effect. Confirm you have the right to license your contribution under these
-terms and preserve third-party copyright and license notices.
+for inclusion in this project are licensed under the Apache License, Version
+2.0 (see [LICENSE](LICENSE)). Confirm you have the right to license your
+contribution under these terms and preserve third-party copyright and license
+notices.

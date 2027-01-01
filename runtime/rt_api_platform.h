@@ -214,6 +214,8 @@ static inline long pa_cpu_count(void) {
 extern int pa_win_setjmp(void* env);
 _Noreturn extern void pa_win_longjmp(void* env, int val);
 #define PA_SETJMP(env) pa_win_setjmp((void*)(env))
+/* Host platform for shared self-hosted kernels: path rules differ on Win64. */
+int pa_host_is_windows(void);
 /* Win64 POSIX shims live in runtime/win_shim/win_shim.c. */
 unsigned getuid(void);
 unsigned geteuid(void);

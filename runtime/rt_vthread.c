@@ -95,7 +95,12 @@ static int64_t vt_now_ns(void) {
     return (li.QuadPart / f) * 1000000000LL + ((li.QuadPart % f) * 1000000000LL) / f;
 }
 static void vt_nanosleep_ms(int64_t ms) {
-    if (ms > 0) Sleep((DWORD)ms);
+    /* Sleep takes a 32-bit DWORD; clamp each chunk so huge waits do not truncate. */
+    while (ms > 0) {
+        DWORD chunk = ms > 2147483647LL ? 2147483647UL : (DWORD)ms;
+        Sleep(chunk);
+        ms -= (int64_t)chunk;
+    }
 }
 #else /* POSIX / SysV x86-64 */
 #include <sched.h>
@@ -1182,7 +1187,7 @@ static void vt_sched_loop(void) {
                         if (t->wake_ms < earliest) earliest = t->wake_ms;
                     wait_ms = earliest > now ? earliest - now : 0;
                 }
-                if (VTM->poll_n > 0 && wait_ms != 0) vt_poll_ready(wait_ms < 0 ? -1 : (int)wait_ms);
+                if (VTM->poll_n > 0 && wait_ms != 0) vt_poll_ready(wait_ms < 0 ? -1 : (wait_ms > 2147483647 ? 2147483647 : (int)wait_ms));
                 now = vt_now_ms();
                 PaVt** pp = &vt_timers;
                 while (*pp) {

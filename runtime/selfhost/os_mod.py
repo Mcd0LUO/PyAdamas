@@ -220,7 +220,7 @@ def pa_os_makedirs(path: int, exist_ok: int) -> None:
     _wr8(buf + n, 0)
     i = 1
     while i <= n:
-        if i < n and _rd8(buf + i) != 47:
+        if i < n and _rd8(buf + i) != 47 and _rd8(buf + i) != 92:
             i += 1
             continue
         save = _rd8(buf + i)
@@ -302,7 +302,7 @@ def pa_os_walk(top: int) -> int:
         files: int = rt.pa_list_new(0, 1)
         _gc_pin(dirs)
         _gc_pin(files)
-        sep = "" if (dlen > 0 and _rd8(dd + dlen - 1) == 47) else "/"
+        sep = "" if (dlen > 0 and (_rd8(dd + dlen - 1) == 47 or _rd8(dd + dlen - 1) == 92)) else "/"
         while 1 == 1:
             de: int = rt.readdir(dp)
             if de == 0:

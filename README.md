@@ -184,20 +184,8 @@ tools/          test harnesses, benchmarks, and developer utilities
 
 ## License
 
-PyAdamas is licensed under the [Apache 2.0-NC License](LICENSE)
-(`LicenseRef-Apache-2.0-NC`); see [NOTICE](NOTICE). The **NC** means No Claude,
-not non-commercial: users who are not excluded may use, modify, and
-redistribute the work commercially.
-
-Section 10 withholds the license from Anthropic, PBC and the other excluded
-parties defined there, and restricts sublicensing or providing the work to
-them. Independent users' right to choose tools for their own non-Anthropic
-purposes is unaffected, but this grants no rights to Anthropic or its
-affiliates to retain, train on, or evaluate the work.
-
-This is a [source-available license based on Apache 2.0](https://github.com/try-works/apachenc),
-not standard Apache-2.0 and not an OSI-approved open-source license. Versions
-previously licensed under Apache-2.0 remain under those terms; third-party
-content under other licenses follows its own terms.
+PyAdamas is licensed under the [Apache License, Version 2.0](LICENSE); see
+[NOTICE](NOTICE) for the copyright notice. Third-party content under other
+licenses follows its own terms.
 
 Copyright 2026 Mcd0_LUO.

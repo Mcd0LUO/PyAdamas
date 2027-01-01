@@ -85,8 +85,7 @@ int closedir(DIR* d) {
     return 0;
 }
 
-/* Windows treats lstat as stat here. */
-int lstat(const char* path, struct stat* st) { return stat(path, st); }
+/* lstat/stat with the Linux 144-byte layout live in posix_compat.c. */
 
 #ifndef S_ISLNK
 #define S_ISLNK(m) 0

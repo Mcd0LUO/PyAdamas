@@ -36,9 +36,62 @@ static char** sp_shell_argv(char** cargv, int64_t n) {
     return sa;
 }
 
-/* Resolve a bare program name using PATH in the parent; NULL keeps the original name. */
-static char* sp_resolve_path(const char* prog, char** envp) {
-    if (!prog || !prog[0] || strchr(prog, '/')) return NULL;
+/* Join dir + '/' + name into a fresh string. */
+static char* sp_path_join(const char* dir, size_t dlen, const char* name, size_t nlen) {
+    char* out = (char*)malloc(dlen + 1 + nlen + 1);
+    if (!out) panic_c("out of memory");
+    memcpy(out, dir, dlen);
+    out[dlen] = '/';
+    memcpy(out + dlen + 1, name, nlen + 1);
+    return out;
+}
+
+static char* sp_getcwd(void) {
+    size_t cap = 512;
+    for (;;) {
+        char* buf = (char*)malloc(cap);
+        if (!buf) panic_c("out of memory");
+        if (getcwd(buf, cap)) return buf;
+        free(buf);
+        if (errno != ERANGE) return NULL;
+        cap *= 2;
+    }
+}
+
+/* Absolute base directory for relative/empty PATH entries: the child cwd when
+   set, else the parent cwd. NULL when the parent cwd is unavailable. */
+static char* sp_resolve_base(const char* cwd) {
+    if (cwd && cwd[0] == '/') {
+        size_t cl = strlen(cwd);
+        char* d = (char*)malloc(cl + 1);
+        if (!d) panic_c("out of memory");
+        memcpy(d, cwd, cl + 1);
+        return d;
+    }
+    char* pwd = sp_getcwd();
+    if (!pwd) return NULL;
+    if (!cwd || !cwd[0]) return pwd;
+    size_t a = strlen(pwd), b = strlen(cwd);
+    char* out = (char*)malloc(a + 1 + b + 1);
+    if (!out) panic_c("out of memory");
+    memcpy(out, pwd, a);
+    out[a] = '/';
+    memcpy(out + a + 1, cwd, b + 1);
+    free(pwd);
+    return out;
+}
+
+/* Resolve a bare program name using PATH in the parent. Returns an absolute
+   path when found. On a miss returns NULL and sets *found_err to EACCES/ENOENT;
+   returns NULL with *found_err == 0 when prog contains '/' (execve resolves it
+   in the child). */
+static char* sp_resolve_path(const char* prog, char** envp, const char* cwd, int* found_err) {
+    *found_err = 0;
+    if (!prog || strchr(prog, '/')) return NULL;
+    if (!prog[0]) {
+        *found_err = ENOENT;
+        return NULL;
+    }
     const char* path = NULL;
     if (envp) {
         for (char** e = envp; *e; ++e) {
@@ -51,28 +104,60 @@ static char* sp_resolve_path(const char* prog, char** envp) {
         path = getenv("PATH");
     }
     if (!path) path = "/bin:/usr/bin";
-    const char* p = path;
     size_t plen = strlen(prog);
+    char* base = sp_resolve_base(cwd);
+    if (!base) {
+        *found_err = ENOENT;
+        return NULL;
+    }
+    size_t blen = strlen(base);
+    int saw_eacces = 0;
+    const char* p = path;
     for (;;) {
         const char* q = strchr(p, ':');
         size_t dlen = q ? (size_t)(q - p) : strlen(p);
-        char* cand = (char*)malloc(dlen + (dlen ? 1 : 0) + plen + 1);
-        if (!cand) panic_c("out of memory");
-        if (dlen) {
-            memcpy(cand, p, dlen);
-            cand[dlen] = '/';
-            memcpy(cand + dlen + 1, prog, plen + 1);
+        char* cand;
+        if (dlen > 0 && p[0] == '/') {
+            cand = sp_path_join(p, dlen, prog, plen);
+        } else if (dlen > 0) {
+            /* Relative PATH entry: resolve against the absolute base first. */
+            char* dir = (char*)malloc(blen + 1 + dlen + 1);
+            if (!dir) panic_c("out of memory");
+            memcpy(dir, base, blen);
+            dir[blen] = '/';
+            memcpy(dir + blen + 1, p, dlen);
+            dir[blen + 1 + dlen] = '\0';
+            cand = sp_path_join(dir, blen + 1 + dlen, prog, plen);
+            free(dir);
         } else {
-            memcpy(cand, prog, plen + 1);
+            /* Empty PATH entry means the current directory. */
+            cand = sp_path_join(base, blen, prog, plen);
         }
         struct stat sb;
-        if (stat(cand, &sb) == 0 && !S_ISDIR(sb.st_mode) && access(cand, X_OK) == 0)
-            return cand;
+        if (stat(cand, &sb) == 0 && !S_ISDIR(sb.st_mode)) {
+            if (access(cand, X_OK) == 0) {
+                free(base);
+                return cand;
+            }
+            saw_eacces = 1;
+        }
         free(cand);
         if (!q) break;
         p = q + 1;
     }
+    free(base);
+    *found_err = saw_eacces ? EACCES : ENOENT;
     return NULL;
+}
+
+/* Exception class and message for an unresolved bare program name. */
+static const char* sp_missing_exc(int err, char* msg, size_t cap, const char* prog) {
+    if (err == EACCES) {
+        snprintf(msg, cap, "[Errno 13] Permission denied: '%s'", prog);
+        return "PermissionError";
+    }
+    snprintf(msg, cap, "[Errno 2] No such file or directory: '%s'", prog);
+    return "FileNotFoundError";
 }
 
 /* Close all inherited fds > 2 after stdio dup2 so the child does not leak parent handles. */
@@ -238,7 +323,26 @@ PyAdamasProc* pa_subprocess_run(PyAdamasList* argv, int64_t flags, double timeou
 
     char** envp = sp_env_build(env);
     char** shell_argv = shell ? sp_shell_argv(cargv, n) : NULL;
-    char* resolved = (shell || !cargv[0]) ? NULL : sp_resolve_path(cargv[0], envp);
+    char* resolved = NULL;
+    int rerr = 0;
+    if (!shell) resolved = sp_resolve_path(cargv[0], envp, cwd ? cwd->data : NULL, &rerr);
+    if (!shell && !resolved && (!cargv[0] || strchr(cargv[0], '/') == NULL)) {
+        /* Bare name missing from PATH: raise in the parent instead of letting
+           execve() run a cwd-relative file of the same name. */
+        if (op[0] >= 0) close(op[0]);
+        if (op[1] >= 0) close(op[1]);
+        if (ep[0] >= 0) close(ep[0]);
+        if (ep[1] >= 0) close(ep[1]);
+        if (ip[0] >= 0) close(ip[0]);
+        if (ip[1] >= 0) close(ip[1]);
+        if (devnull >= 0) close(devnull);
+        char msg[512];
+        const char* exc = sp_missing_exc(rerr, msg, sizeof msg, cargv[0] ? cargv[0] : "");
+        sp_env_free(envp);
+        free(shell_argv);
+        free(cargv);
+        pa_raise_c(exc, msg);
+    }
     const char* exec_file = shell ? "/bin/sh" : (resolved ? resolved : cargv[0]);
     char** exec_argv = shell ? shell_argv : cargv;
     pid_t pid = fork();
@@ -561,7 +665,26 @@ PyAdamasPopen* pa_popen_new(PyAdamasList* argv, int64_t shell, PyAdamasStr* cwd,
 
     char** envp = sp_env_build(env);
     char** shell_argv = shell ? sp_shell_argv(cargv, n) : NULL;
-    char* resolved = (shell || !cargv[0]) ? NULL : sp_resolve_path(cargv[0], envp);
+    char* resolved = NULL;
+    int rerr = 0;
+    if (!shell) resolved = sp_resolve_path(cargv[0], envp, cwd ? cwd->data : NULL, &rerr);
+    if (!shell && !resolved && (!cargv[0] || strchr(cargv[0], '/') == NULL)) {
+        /* Bare name missing from PATH: raise in the parent instead of letting
+           execve() run a cwd-relative file of the same name. */
+        if (op[0] >= 0) close(op[0]);
+        if (op[1] >= 0) close(op[1]);
+        if (ep[0] >= 0) close(ep[0]);
+        if (ep[1] >= 0) close(ep[1]);
+        if (ip[0] >= 0) close(ip[0]);
+        if (ip[1] >= 0) close(ip[1]);
+        if (devnull >= 0) close(devnull);
+        char msg[512];
+        const char* exc = sp_missing_exc(rerr, msg, sizeof msg, cargv[0] ? cargv[0] : "");
+        sp_env_free(envp);
+        free(shell_argv);
+        free(cargv);
+        pa_raise_c(exc, msg);
+    }
     const char* exec_file = shell ? "/bin/sh" : (resolved ? resolved : cargv[0]);
     char** exec_argv = shell ? shell_argv : cargv;
     pid_t pid = fork();

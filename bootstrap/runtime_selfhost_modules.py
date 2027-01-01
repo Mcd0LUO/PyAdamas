@@ -704,7 +704,8 @@ RUNTIME_MODULES = (
 
 MODULE_ALLOWED_IMPORTS = {
     "_GLOBAL_OFFSET_TABLE_",
-    "pa_stack_floor", "pa_recursion_guard", "pa_frame_top",
+    "pa_stack_floor", "pa_recursion_guard", "pa_frame_top", "pa_host_is_windows",
+    "pa_os_path_abspath", "pa_os_path_basename", "pa_os_path_dirname", "pa_os_path_join",
     "pa_raise", "pa_raise_c", "pa_raise_own", "panic_c", "pa_panic_div0", "pa_panic_overflow",
     "pa_int_from_f64_check",
     "rc_alloc", "pa_rc_inc", "pa_rc_dec", "pa_rc_inc_slow", "pa_rc_dec_slow",
@@ -831,6 +832,9 @@ FORBIDDEN_REFS = (
     ".Lshim",
 )
 
+# COFF undefined symbols the shared modules may import on Win64.
+WIN64_MODULE_IMPORTS = {"_tls_index", "__chkstk"}
+
 ALL_MODULE_EXPORTS = tuple(sym for mod in RUNTIME_MODULES for sym in mod["exports"])
 
 
@@ -949,7 +953,96 @@ def module_assembly(text, bss_globals=(), ptr_aliases=()):
     return asm
 
 
-def compile_module(work, spec, run_fn, symbols_fn):
+def module_assembly_win64(text, bss_globals=(), ptr_aliases=()):
+    """COFF/Win64 variant of module_assembly: strip entrypoint, globals, shims
+    and debug tables; keep `.rdata` literal pools and functions (except the
+    entry), and emit declared private `.bss` globals / `.data` pointer aliases.
+
+    COFF differences: literal pool is `.section .rdata,"dr"`, functions are
+    delimited by `.seh_proc`/`.seh_endproc` (no `.type`/`.size`), and there is
+    no `.note.GNU-stack` section.
+    """
+    lines = text.splitlines()
+    out = []
+
+    # 1. Preserve immortal string literals before `.Lstrtab:`.
+    i = 0
+    while i < len(lines):
+        if lines[i].strip() == ".Lstrtab:":
+            while out and out[-1].strip() in ('.section .rdata,"dr"', ".align 8"):
+                out.pop()
+            break
+        out.append(lines[i])
+        i += 1
+    else:
+        raise ValueError("missing .Lstrtab boundary in module assembly")
+
+    # 2. Emit private `.bss` globals if requested by the module.
+    if bss_globals:
+        out.append("\t.bss")
+        out.append("\t.align 8")
+        for gname, gsize in bss_globals:
+            out.append(f"{gname}:")
+            out.append(f"\t.zero {gsize}")
+    if ptr_aliases:
+        out.append("\t.data")
+        out.append("\t.align 8")
+        for aname, target in ptr_aliases:
+            out.append(f"{aname}:")
+            out.append(f"\t.quad {target}")
+
+    # 3. Extract `.text` from `.text` up to `.Lshim0:` (or `.Ldbgtab:`/main).
+    text_start = None
+    for j in range(i, len(lines)):
+        if lines[j].strip() == ".text":
+            text_start = j
+            break
+    if text_start is None:
+        raise ValueError("missing .text section in module assembly")
+
+    text_end = len(lines)
+    for j in range(text_start + 1, len(lines)):
+        s = lines[j].strip()
+        if s == ".Lshim0:" or s == ".Ldbgtab:" or (s.startswith(".globl ") and s == ".globl main"):
+            while j > text_start and lines[j - 1].strip() in ('.section .rdata,"dr"', ".align 8"):
+                j -= 1
+            text_end = j
+            break
+
+    # Skip the entry function (`.Lf0:` through its `.seh_endproc`).
+    out.append("\t.text")
+    skip_entry = False
+    k = text_start + 1
+    while k < text_end:
+        line = lines[k]
+        s = line.strip()
+        if s == ".Lf0:":
+            skip_entry = True
+            k += 1
+            continue
+        if skip_entry:
+            if s == ".seh_endproc":
+                skip_entry = False
+            k += 1
+            continue
+        if s.startswith(".loc ") or (s.startswith(".Ldbg") and s.endswith(":")):
+            k += 1
+            continue
+        out.append(line)
+        k += 1
+
+    out.append("")
+    asm = "\n".join(out)
+    for line in out:
+        if line.lstrip().startswith("#"):
+            continue
+        for bad in FORBIDDEN_REFS:
+            if bad in line:
+                raise ValueError(f"stripped reference {bad!r} remains in module assembly: {line}")
+    return asm
+
+
+def compile_module(work, spec, run_fn, symbols_fn, win64=False):
     source = spec["source"]
     exports = spec["exports"]
     bss_globals = spec.get("bss_globals", ())
@@ -957,12 +1050,17 @@ def compile_module(work, spec, run_fn, symbols_fn):
     raw_obj = work / (source.stem + ".raw.o")
     mod_obj = work / (source.stem + ".mod.o")
 
-    run_fn(spec["_compiler"], "asm", "-O2", source.relative_to(ROOT), "-o", raw_asm)
+    asm_cmd = [spec["_compiler"], "asm", "-O2"]
+    if win64:
+        asm_cmd.append("--target=win64")
+    asm_cmd += [source.relative_to(ROOT), "-o", raw_asm]
+    run_fn(*asm_cmd)
     run_fn("cc", "-c", raw_asm, "-o", raw_obj)
     defined = symbols_fn(raw_obj, "--defined-only")
     rename_map = {name: _select_module_func(defined, name) for name in exports}
 
-    asm_text = module_assembly(
+    build_asm = module_assembly_win64 if win64 else module_assembly
+    asm_text = build_asm(
         raw_asm.read_text(encoding="utf-8"),
         bss_globals=bss_globals,
         ptr_aliases=spec.get("ptr_aliases", ()),
@@ -979,16 +1077,17 @@ def compile_module(work, spec, run_fn, symbols_fn):
     if objcopy_args:
         run_fn("objcopy", *objcopy_args, mod_obj)
 
+    allowed = MODULE_ALLOWED_IMPORTS | WIN64_MODULE_IMPORTS if win64 else MODULE_ALLOWED_IMPORTS
     undef = {row[0] for row in symbols_fn(mod_obj, "-u")}
-    extra = sorted(undef - MODULE_ALLOWED_IMPORTS)
+    extra = sorted(undef - allowed)
     if extra:
         raise ValueError(f"unexpected imports in {source.name}: {extra}")
     return mod_obj
 
 
-def build_modules(work, compiler, run_fn, symbols_fn):
+def build_modules(work, compiler, run_fn, symbols_fn, win64=False):
     objects = []
     for spec in RUNTIME_MODULES:
         full_spec = {**spec, "_compiler": compiler}
-        objects.append(compile_module(work, full_spec, run_fn, symbols_fn))
+        objects.append(compile_module(work, full_spec, run_fn, symbols_fn, win64=win64))
     return objects

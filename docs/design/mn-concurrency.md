@@ -1,5 +1,8 @@
 # M:N Concurrency Design
 
+> Migration note: historic `runtime/rt_*.c` paths below refer to the pre-migration
+> layout; current kernels live in `runtime/selfhost/*.py` and remaining C units in `runtime/`.
+
 PyAdamas schedules virtual threads (cooperative stackful threads, described in [vthread.md](vthread.md)) across M OS threads. M=1 is the default zero-lock cooperative scheduler; M>1 runs user code concurrently with per-M isolated heaps and no GIL.
 
 Related documents: [vthread.md](vthread.md) (M=1 virtual-thread model, switch asm, GC across stacks), [gc.md](gc.md) (garbage collection), [runtime.md](runtime.md) (runtime object layout and ABI), [../reference/targets.md](../reference/targets.md) (platform support matrix).

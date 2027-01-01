@@ -53,7 +53,7 @@ bash tools/checkall.sh --win64               # native Windows standalone accepta
 | `--micro` / `--case NAME.py` | 0 | Small dual-tier set or named cases; `--case` is repeatable |
 | `--quick` | 0 | Local core regression |
 | `--light` / `--no-fixedpoint` | 0 | Full dual-tier corpus and oracle comparison; no fixed point or cold self-build |
-| `--merge` | 1 | One cold self-build (22 units, no cache) + `REQUIRED+EXTRA` core dual-tier corpus (294 cases) + full oracle comparison |
+| `--merge` | 1 | One cold self-build (22 units, no cache) + `REQUIRED+EXTRA` core dual-tier corpus (322 cases) + full oracle comparison |
 | `--release` / `--full` | 3 + 3 | Full corpus and both cold three-generation fixed points |
 | `--fixedpoint` | fixed-point lane | Monolithic fixed point; add `--units` for the production partition or `--both` for both |
 | `--win64` | Win64 fixed point | Native Windows acceptance; default `build/win`, report `gate-win64.json` |
@@ -311,8 +311,8 @@ Options: `--manifest PATH`, `--compiler PATH` (default
 `--case ID` (repeatable), `--opt 0|2|3` (repeatable), `--jobs N` (default
 `PYADAMAS_TEST_JOBS` or min(8, CPUs)), `--timeout 30`, `--compile-timeout 180`,
 `--work DIR`, `--modcache DIR`, `--fast-cc PATH`, `--json PATH`, `--list`,
-`--no-bundle`, `--bundled-only`, `--include-legacy`, `--with-openblas`, and
-`--with-curl`.
+`--check-manifest`, `--no-bundle`, `--bundled-only`, `--include-legacy`,
+`--with-openblas`, and `--with-curl`.
 
 - On Windows, `PYADAMAS_CC` or `--fast-cc` selects the link accelerator;
   `PYADAMAS_MODCACHE` or `--modcache` selects a shared module cache.

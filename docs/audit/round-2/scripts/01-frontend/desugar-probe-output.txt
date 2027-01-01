@@ -1,0 +1,47 @@
+host=3.13.16
+
+== function gen walrus (dc=0) ==
+NamedExpr=1 Nonlocal=['Nonlocal y'] Global=[]
+AnnAssign=1 ImportHeads=[]
+locations Nonlocal y: 1
+  funcs= ['FunctionDef(f)', 'FunctionDef(__pyadamas$gen_1)']
+locations Global y: 0
+locations AnnAssign: 1
+  funcs= ['FunctionDef(f)']
+
+== class-body gen walrus (dc=0) ==
+NamedExpr=1 Nonlocal=[] Global=[]
+AnnAssign=0 ImportHeads=[]
+locations Nonlocal y: 0
+locations Global y: 0
+locations AnnAssign: 0
+class=ClassDef(C) funcs=[]
+
+== nested generator walrus (dc=0) ==
+NamedExpr=1 Nonlocal=['Nonlocal y'] Global=[]
+AnnAssign=1 ImportHeads=[]
+locations Nonlocal y: 1
+  funcs= ['FunctionDef(__pyadamas$gen_1)', 'FunctionDef(__pyadamas$gen_2)']
+locations Global y: 0
+locations AnnAssign: 1
+  funcs= ['FunctionDef(f)', 'FunctionDef(__pyadamas$gen_1)']
+
+== dataclass field alias dc0 (dc=0) ==
+NamedExpr=0 Nonlocal=[] Global=[]
+AnnAssign=2 ImportHeads=['ImportFrom(dataclasses)']
+import labels= ['dataclass'] imp_names= ['dataclass']
+class=ClassDef(C) funcs=[]
+init body heads: ['Assign', 'If']
+
+== dataclass field alias shadowed dc1 (dc=1) ==
+NamedExpr=0 Nonlocal=[] Global=[]
+AnnAssign=2 ImportHeads=['ImportFrom(dataclasses)']
+import labels= ['dataclass', 'field'] imp_names= ['dataclass', 'f']
+class=ClassDef(C) funcs=[]
+init body heads: ['Assign']
+
+== dataclass post_init literal default dc0 (dc=0) ==
+NamedExpr=0 Nonlocal=[] Global=[]
+AnnAssign=2 ImportHeads=['ImportFrom(dataclasses)']
+import labels= ['dataclass'] imp_names= ['dataclass']
+class=ClassDef(C) funcs=[]

@@ -1,5 +1,7 @@
 # PyAdamas 全项目并发审计 · 汇总报告（2026-12-30）
 
+> 处置状态见 [00-status.md](00-status.md)（2026-12-31）：各未收口项的状态（OPEN-DECISION / ACCEPTED / LOW-CONFIDENCE / 待复核）与复核后的证据以该文件为准；本报告保持 2026-12-30 原文不变。
+
 ## 审计方式
 
 - 20 个只读审计分区并行覆盖：前端、类型检查 + IR、lower（5 区）、优化器（2 区）、后端（3 区）、驱动 + shared、C 运行时（2 区）、stdlib（2 区）、bootstrap 工具链、自举运行时 Python 实现、工具 + 测试设施 + 文档。

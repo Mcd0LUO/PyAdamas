@@ -18,6 +18,29 @@ not recovered; see `git log --oneline 0.559..0.632`. -->
 
 ## Unreleased
 
+- **Win64 self-hosted runtime restored**: the `pyadamas_rt_win64` target now builds
+  `rt_win64_full.a` from the same sources as Linux `rt.o` (13 shared C parts,
+  18 C bridges, 19 leaf kernels, 51 self-hosted modules) through a COFF branch
+  of `bootstrap/runtime_selfhost.py` / `runtime_selfhost_modules.py` and the new
+  `bootstrap/runtime_selfhost_win64_build.py`. `runtime/win_shim/posix_compat.c`
+  provides the POSIX entry points the shared kernels call with the Linux data
+  layouts they were written against (`stat`/`statvfs`/`tm`/`poll`/`dirent`/
+  `iconv`, UTF-8 path wrappers for the CRT file calls, `stdin`/`stdout`/`stderr`/
+  `environ` data symbols; `clock_gettime`/`nanosleep`/recursive `pthread_mutex_*`
+  shims remove the libwinpthread DLL dependency, `fseeko`/`ftello`/`lseek` are
+  64-bit, and `stat` fills `st_dev`/`st_ino` from the Win32 volume serial and
+  file index so `os.path.samefile` works). Export/import closure is checked
+  against `bootstrap/win64_rt_exports.txt` and `bootstrap/win64_rt_imports.txt`.
+
+- **Windows path semantics for the self-hosted runtime**: `os_path_mod.py`,
+  `path_pure_mod.py`, `path_mod.py` and `os_mod.py` branch on the new
+  `pa_host_is_windows()` runtime query and apply ntpath/WindowsPath rules on
+  Win64: drive letters and UNC shares, roots, drive-aware `join`/`split`/
+  `dirname`/`basename`/`splitext`/`normpath`/`abspath`/`relpath`/`expanduser`,
+  Path `parts`/`parent`/`parents`/`with_suffix`/`with_name`/`relative_to`/
+  case-insensitive comparison, glob and `mkdir(parents=True)` separators. The
+  output separator style follows the input (`/` stays `/`, `\\` stays `\\`) to
+  keep the existing corpus expectations; POSIX branches are unchanged.
 - **Runtime C retirement & CMake cleanup**: retired 65 `runtime/rt_*.c` units
   (21 previously dropped + 44 folded into `bootstrap/runtime_selfhost_*.c`),
   leaving 13 Linux low-level C units in `PYADAMAS_RT_PARTS` plus 2 Win64

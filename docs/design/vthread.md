@@ -1,4 +1,7 @@
-# Virtual Threads: M=1 Cooperative Stackful Threads
+# Virtual Threads
+
+> Migration note: historic `runtime/rt_*.c` paths below refer to the pre-migration
+> layout; current kernels live in `runtime/selfhost/*.py` and remaining C units in `runtime/`.: M=1 Cooperative Stackful Threads
 
 PyAdamas virtual threads (vthreads) are cooperative stackful threads scheduled by a single OS thread (M=1). This document describes the model, the syntax and semantics slice, the context-switch asm and stack management, GC across suspended stacks, implementation pitfalls, the frontend slice, measured baseline numbers, and limitations.
 

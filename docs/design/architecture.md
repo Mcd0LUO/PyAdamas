@@ -93,7 +93,7 @@ driver`, but this is a responsibility split, **not import isolation**:
    seed; subsequent `cmake --build build/native` runs incremental rebuilds.
 2. `bash tools/checkall.sh --dev` builds only; `--micro`/`--case` give fast
    behavior checks; `--merge` runs one cold self-build plus the
-   `REQUIRED+EXTRA` core two-tier corpus (216 cases) and full oracle comparison;
+   `REQUIRED+EXTRA` core two-tier corpus (322 cases) and full oracle comparison;
    `--release` runs two independent three-generation cold fixed points and the
    full two-tier corpus.
 3. Current gate options, reports, and limits are in

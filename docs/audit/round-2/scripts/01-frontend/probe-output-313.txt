@@ -1,0 +1,78 @@
+python=3.13.16
+
+-- string prefixes --
+[OK]   prefix 'r': compile accepted
+[OK]   prefix 'u': compile accepted
+[OK]   prefix 'b': compile accepted
+[OK]   prefix 'f': compile accepted
+[SYN]  prefix 't': invalid syntax (line=1, offset=6)
+[OK]   prefix 'br': compile accepted
+[OK]   prefix 'rb': compile accepted
+[OK]   prefix 'fr': compile accepted
+[OK]   prefix 'rf': compile accepted
+[SYN]  prefix 'tr': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'rt': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'fb': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'fu': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'bf': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'bu': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'uf': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'ur': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'ru': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'ft': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'tf': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'bt': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'tb': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'ut': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'tu': invalid syntax (line=1, offset=7)
+[SYN]  prefix 'frt': invalid syntax (line=1, offset=8)
+[SYN]  prefix 'rft': invalid syntax (line=1, offset=8)
+
+-- byte escapes --
+[OK]   bytes octal 777: compile accepted | SyntaxWarning: invalid octal escape sequence '\777'
+[OK]   bytes unicode escape: compile accepted | SyntaxWarning: invalid escape sequence '\u'
+[RUN]  bytes octal 777 value: b'\xff' | SyntaxWarning: invalid octal escape sequence '\777'
+[RUN]  bytes unicode escape value: b'\\u00e9' | SyntaxWarning: invalid escape sequence '\u'
+
+-- walrus parser restrictions --
+[SYN]  starred unparenthesized: invalid syntax (line=1, offset=6)
+[OK]   starred parenthesized: compile accepted
+[SYN]  outer comp iter parenthesized: assignment expression cannot be used in a comprehension iterable expression (line=1, offset=14)
+[SYN]  outer comp iter unparenthesized: invalid syntax (line=1, offset=15)
+[SYN]  nested for iter parenthesized: assignment expression cannot be used in a comprehension iterable expression (line=1, offset=27)
+[OK]   walrus in if condition: compile accepted
+
+-- walrus scopes --
+[RUN]  function generator element: 6
+[RUN]  nested list comp element: 3
+[RUN]  nested generator element: -1
+[SYN]  class-body generator walrus: assignment expression within a comprehension cannot be used in a class body (line=2, offset=10)
+[SYN]  class-body list-comp walrus: assignment expression within a comprehension cannot be used in a class body (line=2, offset=11)
+
+-- EOF line continuation --
+[SYN]  backslash EOF: unexpected EOF while parsing (line=1, offset=10)
+[SYN]  backslash CR EOF: unexpected EOF while parsing (line=1, offset=10)
+
+-- deep nesting (parser acceptance) --
+[OK]   parens depth 50: compile accepted
+[OK]   calls depth 50: compile accepted
+[OK]   parens depth 100: compile accepted
+[OK]   calls depth 100: compile accepted
+[SYN]  nested if depth 100: unexpected indent (line=2, offset=4)
+[OK]   parens depth 150: compile accepted
+[OK]   calls depth 150: compile accepted
+[OK]   parens depth 200: compile accepted
+[OK]   calls depth 200: compile accepted
+[SYN]  nested if depth 200: unexpected indent (line=2, offset=4)
+[SYN]  parens depth 250: too many nested parentheses (line=1, offset=205)
+[SYN]  calls depth 250: too many nested parentheses (line=1, offset=406)
+[SYN]  parens depth 300: too many nested parentheses (line=1, offset=205)
+[SYN]  calls depth 300: too many nested parentheses (line=1, offset=406)
+[SYN]  nested if depth 300: unexpected indent (line=2, offset=4)
+[SYN]  parens depth 500: too many nested parentheses (line=1, offset=205)
+[SYN]  calls depth 500: too many nested parentheses (line=1, offset=406)
+
+-- dataclass semantics (host CPython) --
+[RUN]  frozen assignment: 'FrozenInstanceError'
+[OK]   dataclass init=False: compile accepted
+[OK]   dataclass field compare=False: compile accepted

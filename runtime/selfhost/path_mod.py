@@ -87,6 +87,38 @@ def _path_clone(p: int) -> int:
     return _path_adopt(rt.str_seal(cp))
 
 
+def _wis_sep(c: int) -> int:
+    return 1 if (c == 47 or c == 92) else 0
+
+
+def _w_drive_len(d: int, n: int) -> int:
+    if n >= 2 and _wis_sep(_rd8(d)) != 0 and _wis_sep(_rd8(d + 1)) != 0:
+        j = 2
+        while j < n and _wis_sep(_rd8(d + j)) == 0:
+            j += 1
+        if j >= n:
+            return n
+        k = j + 1
+        while k < n and _wis_sep(_rd8(d + k)) == 0:
+            k += 1
+        if k >= n:
+            return n
+        return k
+    if n >= 2 and _rd8(d + 1) == 58:
+        return 2
+    return 0
+
+
+def _w_root_len(d: int, n: int, drv: int) -> int:
+    if drv > 0:
+        if drv < n and _wis_sep(_rd8(d + drv)) != 0:
+            return 1
+        return 0
+    if n > 0 and _wis_sep(_rd8(d)) != 0:
+        return 1
+    return 0
+
+
 def _is_dot(name: int) -> int:
     c0 = _rd8(name)
     if c0 != 46:
@@ -102,7 +134,9 @@ def _is_dot(name: int) -> int:
 def _join_cstr(dirp: int, name: int) -> int:
     dn: int = rt.strlen(dirp)
     nn: int = rt.strlen(name)
-    sep = 1 if (dn > 0 and _rd8(dirp + dn - 1) != 47) else 0
+    sep = 0
+    if dn > 0 and _wis_sep(_rd8(dirp + dn - 1)) == 0:
+        sep = 1
     b: int = rt.malloc(dn + nn + sep + 1)
     if b == 0:
         rt.panic_c("out of memory")
@@ -110,7 +144,10 @@ def _join_cstr(dirp: int, name: int) -> int:
         rt.memcpy(b, dirp, dn)
     k = dn
     if sep != 0:
-        _wr8(b + k, 47)
+        if rt.pa_host_is_windows() != 0:
+            _wr8(b + k, 92)
+        else:
+            _wr8(b + k, 47)
         k += 1
     if nn > 0:
         rt.memcpy(b + k, name, nn)
@@ -353,6 +390,13 @@ def pa_path_resolve(p: int) -> int:
 
 def pa_path_absolute(p: int) -> int:
     s = _rd64(p + 8)
+    if rt.pa_host_is_windows() != 0:
+        a: int = rt.pa_os_path_abspath(s)
+        _gc_pin(a)
+        outa: int = rt.pa_path_new(a)
+        _gc_unpin(a)
+        rt.pa_rc_dec(a)
+        return outa
     n = _rd64(s + 8) if s != 0 else 0
     sd = _rd64(s + 24) if s != 0 else 0
     if n > 0 and _rd8(sd) == 47:
@@ -416,21 +460,38 @@ def pa_path_iterdir(p: int) -> int:
 def pa_path_glob(p: int, pattern: int) -> int:
     pd = _rd64(pattern + 24)
     pn = _rd64(pattern + 8)
-    absolute = 1 if (pn > 0 and _rd8(pd) == 47) else 0
-    if absolute != 0:
-        base: int = rt.malloc(2)
-        _wr8(base, 47)
-        _wr8(base + 1, 0)
+    iswin = 1 if rt.pa_host_is_windows() != 0 else 0
+    base: int = 0
+    i = 0
+    if iswin != 0:
+        drv = _w_drive_len(pd, pn)
+        root = _w_root_len(pd, pn, drv)
+        if drv > 0 or root > 0:
+            pre = drv + root
+            base = rt.malloc(pre + 1)
+            if base == 0:
+                rt.panic_c("out of memory")
+            if pre > 0:
+                rt.memcpy(base, pd, pre)
+            _wr8(base + pre, 0)
+            i = pre
+        else:
+            base = _path_cstr(p)
     else:
-        base = _path_cstr(p)
+        absolute = 1 if (pn > 0 and _rd8(pd) == 47) else 0
+        if absolute != 0:
+            base = rt.malloc(2)
+            _wr8(base, 47)
+            _wr8(base + 1, 0)
+        else:
+            base = _path_cstr(p)
     segs: int = rt.malloc(32 * 16)
     nseg = 0
-    i = 0
     while i < pn:
-        while i < pn and _rd8(pd + i) == 47:
+        while i < pn and _wis_sep(_rd8(pd + i)) != 0:
             i += 1
         st = i
-        while i < pn and _rd8(pd + i) != 47:
+        while i < pn and _wis_sep(_rd8(pd + i)) == 0:
             i += 1
         if i > st:
             if nseg >= 32:
@@ -490,7 +551,7 @@ def pa_path_mkdir(p: int, mode: int, parents: int, exist_ok: int) -> int:
     n: int = rt.strlen(c)
     i = 1
     while i <= n:
-        if i < n and _rd8(c + i) != 47:
+        if i < n and _wis_sep(_rd8(c + i)) == 0:
             i += 1
             continue
         save = _rd8(c + i)

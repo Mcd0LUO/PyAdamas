@@ -68,6 +68,7 @@ live here.
 | [Compiler style refactor](design/compiler-style-refactor.md) | Long-function refactoring measurements and compiler size/compile-time data | `src/` |
 | [Compiler structure](design/compiler-structure.md) | Generated snapshot of compiler structure (line counts, call edges, duplicate candidates) | `src/` |
 | [Roadmap](design/roadmap.md) | Long-term priorities, phases, and acceptance rules | - |
+| [Frontier compiler assessment](design/frontier-assessment.md) | Frontier capability map, PyAdamas status, and suggested bets (中文) | `src/`, `bench/`, `docs/` |
 
 ## Development
 

@@ -169,10 +169,54 @@ if(PYADAMAS_WIN64_CC)
   endif()
 endif()
 
+# Full self-hosted Win64 runtime archive (rt_win64_full.a): the 13 shared C parts,
+# the Win64-only C units (CRT init, legacy ABI bridge, win_shim, posix_compat), and
+# the self-hosted bridges/kernels/modules compiled to COFF by
+# bootstrap/runtime_selfhost_win64_build.py. Same source and layout contract as the
+# Linux rt.o; only the target-specific post-processing differs.
 if(_pa_target_win64)
-  message(WARNING
-    "Full Win64 C runtime (rt_win64_full.a / rt_win64_seed.a) is unavailable after retiring "
-    "65 runtime/rt_*.c units; only pyadamas_rt_win_min can be built on Win64.")
+  file(GLOB _pa_selfhost_bridges CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost*.c")
+  file(GLOB _pa_selfhost_kernels CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/selfhost/*.py")
+  set(_pa_win_rt_objs)
+  foreach(part IN LISTS PYADAMAS_RT_PARTS)
+    set(_obj "${CMAKE_BINARY_DIR}/rt_${part}.o")
+    pa_runtime_object("${PYADAMAS_WIN64_CC}" "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c"
+                      "${_obj}" -std=c11 -O2 -ffp-contract=off -mstackrealign
+                      -I "${CMAKE_SOURCE_DIR}/runtime/win_shim")
+    list(APPEND _pa_win_rt_objs "${_obj}")
+  endforeach()
+  foreach(_unit rt_win32_init rt_win_abi)
+    set(_obj "${CMAKE_BINARY_DIR}/${_unit}.o")
+    pa_runtime_object("${PYADAMAS_WIN64_CC}" "${CMAKE_SOURCE_DIR}/runtime/${_unit}.c"
+                      "${_obj}" -std=c11 -O2 -ffp-contract=off -mstackrealign
+                      -I "${CMAKE_SOURCE_DIR}/runtime/win_shim")
+    list(APPEND _pa_win_rt_objs "${_obj}")
+  endforeach()
+  foreach(_unit win_shim posix_compat)
+    set(_obj "${CMAKE_BINARY_DIR}/${_unit}.o")
+    pa_runtime_object("${PYADAMAS_WIN64_CC}" "${CMAKE_SOURCE_DIR}/runtime/win_shim/${_unit}.c"
+                      "${_obj}" -std=c11 -O2 -ffp-contract=off -mstackrealign
+                      -I "${CMAKE_SOURCE_DIR}/runtime/win_shim")
+    list(APPEND _pa_win_rt_objs "${_obj}")
+  endforeach()
+  set(PYADAMAS_WIN64_RT_ARCHIVE "${CMAKE_BINARY_DIR}/rt_win64_full.a")
+  add_custom_command(
+    OUTPUT "${PYADAMAS_WIN64_RT_ARCHIVE}"
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost_win64_build.py"
+            --build-dir "${CMAKE_BINARY_DIR}" --output "${PYADAMAS_WIN64_RT_ARCHIVE}"
+    DEPENDS ${_pa_win_rt_objs}
+            ${_pa_selfhost_bridges} ${_pa_selfhost_kernels}
+            "${CMAKE_SOURCE_DIR}/runtime/selfhost/rt_abi.cpya"
+            "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost.py"
+            "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost_modules.py"
+            "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost_win64_build.py"
+            "${CMAKE_SOURCE_DIR}/bootstrap/win64_rt_exports.txt"
+            "${CMAKE_SOURCE_DIR}/bootstrap/win64_rt_imports.txt"
+            "${CMAKE_SOURCE_DIR}/bootstrap/seed.lock"
+    COMMENT "Building self-hosted Win64 runtime rt_win64_full.a"
+    VERBATIM)
+  add_custom_target(pyadamas_rt_win64 ALL DEPENDS "${PYADAMAS_WIN64_RT_ARCHIVE}")
+  install(FILES "${PYADAMAS_WIN64_RT_ARCHIVE}" DESTINATION bin)
 endif()
 
 # ── Bootstrap compiler build ─────────────────────────────────────────────────
@@ -260,6 +304,8 @@ endif()
 set(_pa_compiler_rt_dep "")
 if(NOT _pa_target_win64)
   set(_pa_compiler_rt_dep "${PYADAMAS_RT_OBJ}")
+else()
+  set(_pa_compiler_rt_dep "${PYADAMAS_WIN64_RT_ARCHIVE}")
 endif()
 
 add_custom_command(

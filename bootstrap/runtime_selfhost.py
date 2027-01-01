@@ -25,6 +25,25 @@ NATIVE = ROOT / "build/native"
 COMPILER = NATIVE / "pyadamas"
 REFERENCE = NATIVE / "rt_reference.o"
 OUT = ROOT / "build/runtime-selfhost"
+TARGET = "sysv"  # "sysv" (ELF) or "win64" (COFF); set by the build entry.
+
+
+def tool(name):
+    # Win64 builds use the MinGW toolchain: native names on Windows hosts,
+    # the x86_64-w64-mingw32- prefix when cross-building elsewhere.
+    if TARGET != "win64":
+        return name
+    if os.name == "nt":
+        return {"cc": "gcc"}.get(name, name)
+    return "x86_64-w64-mingw32-" + name
+
+
+def asm_command(source, out):
+    cmd = [COMPILER, "asm", "-O2"]
+    if TARGET == "win64":
+        cmd.append("--target=win64")
+    cmd += [source.relative_to(ROOT), "-o", out]
+    return cmd
 KERNELS = {
     "rt_bit_length": "pa_int_bit_length",
     "rt_bit_count": "pa_int_bit_count",
@@ -743,7 +762,9 @@ def check_source(source, rows, kernels=KERNELS):
 
 
 def symbols(path, *flags):
-    return [line.split() for line in run("nm", "-P", *flags, path).splitlines() if line.strip()]
+    # nm -P prints one `archive[member]:` header line per archive member; drop it.
+    lines = [line for line in run(tool("nm"), "-P", *flags, path).splitlines() if line.strip()]
+    return [line.split() for line in lines if not line.rstrip().endswith(":")]
 
 
 def one_symbol(rows, name, kinds):
@@ -784,7 +805,53 @@ def pointer_metadata(text, body):
     return literals + f".section .rodata\n.align 8\n{label}:\n{blocks[0]}"
 
 
+def pointer_metadata_win64(text, body):
+    # Win64 literal pool is the first `.section .rdata,"dr"` block; pointer scan
+    # masks are emitted inline as `.section .rdata,"dr"` + `.align 8` + label +
+    # quads + `.text` and are re-emitted after the pool.
+    section = '\t.section .rdata,"dr"\n'
+    if not text.startswith(section) or section not in text[len(section):]:
+        raise ValueError("missing pointer guard literals")
+    literals = section + text[len(section):].partition(section)[0]
+    if any(not re.fullmatch(r"(?:[.]Lstr[0-9]+(?:_c)?:|\t[.](?:align|quad|long|ascii|byte) .+)", line)
+           for line in literals[len(section):].splitlines() if line):
+        raise ValueError("unexpected pointer literal data")
+    masks = re.findall(r"([.]Lscanmask[0-9]+)\(%rip\)", body)
+    if len(masks) > 1:
+        raise ValueError("expected at most one pointer scan mask")
+    if not masks:
+        return literals
+    label = masks[0]
+    blocks = re.findall(rf"^{re.escape(label)}:\n((?:\t[.]quad 0x[0-9a-fA-F]+\n)+)\t[.]text$",
+                        text, re.MULTILINE)
+    if len(blocks) != 1:
+        raise ValueError("invalid pointer scan mask")
+    return literals + f'.section .rdata,"dr"\n.align 8\n{label}:\n{blocks[0]}'
+
+
+def leaf_assembly_win64(text, symbol, name=None):
+    # COFF has no .type/.size pair; functions are delimited by .seh_proc /
+    # .seh_endproc (emitted for every generated function).
+    begin = symbol + ":\n\t.seh_proc " + symbol + "\n"
+    end = "\t.seh_endproc\n"
+    if text.count(begin) != 1:
+        raise ValueError(f"invalid COFF boundaries: {symbol}")
+    idx = text.index(begin)
+    stop = text.find(end, idx + len(begin))
+    if stop < 0:
+        raise ValueError(f"invalid COFF body: {symbol}")
+    body = text[idx:stop + len(end)]
+    for call in re.findall(r"^\s*callq?\s+([^\s]+)", body, re.MULTILINE):
+        if call not in ({"pa_recursion_guard"} | CALL_GUARDS.get(name, set())):
+            raise ValueError(f"not a leaf: {symbol} calls {call}")
+    files = [line for line in text.splitlines() if line.startswith("\t.file ")]
+    data = pointer_metadata_win64(text, body) if name in POINTER_KERNELS else ""
+    return "\n".join([*files, data, "\t.text", "\t.p2align 5", body, ""])
+
+
 def leaf_assembly(text, symbol, name=None):
+    if TARGET == "win64":
+        return leaf_assembly_win64(text, symbol, name)
     # Use the ELF type and size pair, not function numbering or debug comments.
     begin = f"\t.type {symbol}, @function\n"
     end = f"\t.size {symbol}, .-{symbol}\n"
@@ -806,14 +873,18 @@ def check_dependencies(undefined, name=None):
     allowed = GUARD | CALL_GUARDS.get(name, set())
     if name in POINTER_KERNELS:
         allowed |= {"pa_frame_top", "_GLOBAL_OFFSET_TABLE_"}
+        if TARGET == "win64":
+            allowed.add("_tls_index")
+    if TARGET == "win64":
+        allowed |= {"_tls_index", "__chkstk"}
     if undefined - allowed:
         raise ValueError(f"unexpected leaf dependencies: {sorted(undefined - allowed)}")
 
 
 def compile_leaves(work, source, kernels, exports):
     asm, obj = work / (source.stem + ".s"), work / (source.stem + ".o")
-    run(COMPILER, "asm", "-O2", source.relative_to(ROOT), "-o", asm)
-    run("cc", "-c", asm, "-o", obj)
+    run(*asm_command(source, asm))
+    run(tool("cc"), "-c", asm, "-o", obj)
     rows = symbols(obj, "--defined-only")
     text = asm.read_text()
     for name, public in kernels.items():
@@ -821,15 +892,15 @@ def compile_leaves(work, source, kernels, exports):
             one_symbol(exports, public, ("T",))
         symbol = select_function(rows, name)
         leaf = work / (name + ".o")
-        run("cc", "-c", "-x", "assembler", "-", "-o", leaf, data=leaf_assembly(text, symbol, name))
+        run(tool("cc"), "-c", "-x", "assembler", "-", "-o", leaf, data=leaf_assembly(text, symbol, name))
         check_dependencies({row[0] for row in symbols(leaf, "-u")}, name)
         target = public
         if name in WRAPPED:
             target = "kernel_" + name
         else:
             offset = one_symbol(symbols(leaf), symbol, ("t",))
-            run("objcopy", "--add-symbol", f"pilot_{name}=.text:0x{offset},local,function", leaf)
-        run("objcopy", "--redefine-sym", f"{symbol}={target}", "--globalize-symbol", target, leaf)
+            run(tool("objcopy"), "--add-symbol", f"pilot_{name}=.text:0x{offset},local,function", leaf)
+        run(tool("objcopy"), "--redefine-sym", f"{symbol}={target}", "--globalize-symbol", target, leaf)
         yield leaf
 
 
@@ -853,8 +924,10 @@ def retired_base(work, closed_publics, bridge):
     # Retire old C public implementations: rename them to private original_*
     # fallbacks in each unit object, and drop units whose bridges own every
     # global symbol. Candidate public symbols come only from bridges and open units.
+    # COFF adds linker-generated `.refptr.<sym>` import pointers and section
+    # symbols (`.text`, `.pdata`, ...) to nm output; only real globals count.
     bridge_defined = {row[0] for row in symbols(bridge, "-g", "--defined-only")
-                      if len(row) >= 2 and row[1] in "TDBRVW"}
+                      if len(row) >= 2 and row[1] in "TDBRVW" and not row[0].startswith(".")}
     objects = []
     renamed = set()
     for part in runtime_parts():
@@ -862,7 +935,8 @@ def retired_base(work, closed_publics, bridge):
         if not obj.exists():
             raise ValueError(f"missing runtime object: {obj}")
         rows = symbols(obj, "-g", "--defined-only")
-        defined = [row[0] for row in rows if len(row) >= 2 and row[1] in "TDBRVW"]
+        defined = [row[0] for row in rows
+                   if len(row) >= 2 and row[1] in "TDBRVW" and not row[0].startswith(".")]
         if part in DROPPED_UNITS:
             missing = [name for name in defined
                        if name not in closed_publics and name not in bridge_defined]
@@ -881,7 +955,7 @@ def retired_base(work, closed_publics, bridge):
         args = []
         for name in renames:
             args.extend(["--redefine-sym", f"{name}=original_{name}"])
-        run("objcopy", *args, obj, out)
+        run(tool("objcopy"), *args, obj, out)
         renamed.update(renames)
         objects.append(out)
     return objects, renamed
@@ -912,10 +986,14 @@ def build(work, *, use_reference=True):
     for source in (REDUCE_BRIDGE,
                    *P2_BRIDGES, *trampolines):
         obj = work / (source.stem + ".o")
-        run("cc", "-std=gnu11", "-Iruntime", "-O2", "-fno-optimize-sibling-calls",
-            "-c", source, "-o", obj)
+        if TARGET == "win64":
+            run(tool("cc"), "-std=gnu11", "-Iruntime", "-Iruntime/win_shim", "-O2",
+                "-fno-optimize-sibling-calls", "-mstackrealign", "-c", source, "-o", obj)
+        else:
+            run("cc", "-std=gnu11", "-Iruntime", "-O2", "-fno-optimize-sibling-calls",
+                "-c", source, "-o", obj)
         adapters.append(obj)
-    run("ld", "-r", "-o", bridge, *adapters)
+    run(tool("ld"), "-r", "-o", bridge, *adapters)
     imports = {row[0] for row in symbols(bridge, "-u")}
     required = {"pa_rc_inc"} | {"kernel_" + name for name in WRAPPED}
     required.update({"pa_rc_atomic_enabled", "pa_rc_dec_slow", "pa_rc_inc_slow",
@@ -969,7 +1047,9 @@ def build(work, *, use_reference=True):
                           "__cpu_indicator_init", "__cpu_model", "aligned_alloc", "madvise",
                           "_GLOBAL_OFFSET_TABLE_"} | set(sh_modules.ALL_MODULE_EXPORTS) | {"pa_pow_i64", "pa_has_del_classes", "pa_in_user_del", "pa_lang_gaps_rt"} | {
         "original_" + p for p in FALLBACKS}
-    if required - imports or imports - allowed:
+    # The SysV import whitelist is glibc-specific; Win64 validates the whole
+    # archive's import/export closure in check_win64_archive() instead.
+    if TARGET != "win64" and (required - imports or imports - allowed):
         raise ValueError(f"unexpected bridge dependencies: missing={sorted(required - imports)} "
                          f"extra={sorted(imports - allowed)}")
     base_objects, renamed = retired_base(work, set(aliases), bridge)
@@ -977,9 +1057,17 @@ def build(work, *, use_reference=True):
                  for row in symbols(bridge, "-u") if row[0].startswith("original_")}
     if orig_refs - renamed:
         raise ValueError(f"unresolved fallback implementations: {sorted(orig_refs - renamed)}")
-    modules = sh_modules.build_modules(work, COMPILER, run, symbols)
-    candidate = work / "rt.o"
-    run("ld", "-r", "-o", candidate, *base_objects, bridge, *leaves, *modules)
+    modules = sh_modules.build_modules(work, COMPILER, run, symbols, win64=(TARGET == "win64"))
+    if TARGET == "win64":
+        candidate = work / "rt_win64_full.a"
+        # `ar rcs` updates in place; start from a clean archive so stale members
+        # from an earlier build cannot linger.
+        candidate.unlink(missing_ok=True)
+        run(tool("ar"), "rcs", candidate, *base_objects, *win64_extra_objects(),
+            bridge, *leaves, *modules)
+    else:
+        candidate = work / "rt.o"
+        run("ld", "-r", "-o", candidate, *base_objects, bridge, *leaves, *modules)
     private = ["kernel_" + name for name in sorted(WRAPPED)]
     private.extend("pilot_" + name for name in sorted(WRAPPED)
                    if name not in METHOD_KERNELS and name not in FORMAT_ABI and name not in P2_ABI)
@@ -995,7 +1083,14 @@ def build(work, *, use_reference=True):
     private.extend("original_" + p for p in sorted(renamed))
     private.extend(row[0] for row in symbols(bridge, "-g", "--defined-only")
                    if row[0].startswith("original_"))
-    run("objcopy", *(f"--localize-symbol={s}" for s in private), candidate)
+    if TARGET != "win64":
+        # The SysV build merges every member into one rt.o first, so internal
+        # symbols can be localized after the merge. Archive members stay
+        # separate objects, and kernel_*/original_*/pa_call_fn* are referenced
+        # across members, so the Win64 archive keeps them global.
+        run(tool("objcopy"), *(f"--localize-symbol={s}" for s in private), candidate)
+    if TARGET == "win64":
+        check_win64_archive(candidate)
     if exports is not None:
         if sorted(r[:2] for r in exports) != sorted(r[:2] for r in symbols(candidate, "-g", "--defined-only")):
             raise ValueError("public runtime exports changed")
@@ -1012,9 +1107,46 @@ def build(work, *, use_reference=True):
 
 def check_binding(path, aliases):
     rows = symbols(path, "--defined-only")
+    # In the Win64 archive, C-bridge aliases (pilot_<kernel> via __attribute__((alias)))
+    # stay global across members; SysV localizes them after the single-object merge.
+    kinds = ("t", "T") if TARGET == "win64" else ("t",)
     for public, marker in aliases.items():
-        if one_symbol(rows, public, ("T",)) != one_symbol(rows, marker, ("t",)):
+        if one_symbol(rows, public, ("T",)) != one_symbol(rows, marker, kinds):
             raise ValueError(f"candidate not bound: {public}")
+
+
+WIN64_EXTRA_OBJECTS = ("rt_win32_init.o", "rt_win_abi.o", "win_shim.o", "posix_compat.o")
+
+
+def win64_extra_objects():
+    # Win64-only C units (CRT init, legacy ABI bridge, POSIX shims) live next
+    # to the rt_<part>.o objects in the build directory.
+    objects = []
+    for name in WIN64_EXTRA_OBJECTS:
+        path = NATIVE / name
+        if not path.exists():
+            raise ValueError(f"missing Win64 runtime object: {path}")
+        objects.append(path)
+    return objects
+
+
+def check_win64_archive(path):
+    # Win64 contract (mirrors the SysV REFERENCE export/import check): every
+    # snapshot export is defined, and every undefined symbol is either defined
+    # in the archive or in the accepted external import snapshot (msvcrt/ucrt,
+    # winpthreads, ws2_32/advapi32/kernel32, libgcc).
+    defined = {row[0] for row in symbols(path, "--defined-only") if len(row) >= 2}
+    exports = {row[0] for row in symbols(path, "-g", "--defined-only")
+               if len(row) >= 2 and row[1] in "TDBRVW" and not row[0].startswith(".refptr.")}
+    snapshot = set((ROOT / "bootstrap/win64_rt_exports.txt").read_text(encoding="utf-8").split())
+    absent = sorted(snapshot - exports)
+    if absent:
+        raise ValueError(f"missing Win64 runtime exports: {absent}")
+    undef = {row[0] for row in symbols(path, "-u")}
+    allowed = set((ROOT / "bootstrap/win64_rt_imports.txt").read_text(encoding="utf-8").split())
+    unexpected = sorted(s for s in undef - defined if s not in allowed)
+    if unexpected:
+        raise ValueError(f"unexpected Win64 runtime imports: {unexpected}")
 
 
 def test_values():

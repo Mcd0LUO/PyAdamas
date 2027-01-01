@@ -113,6 +113,19 @@ try:
             fr.seek(-5, 2)
             print(fr.read())
         print(z.testzip() is None)
+    # drive-relative member names stay under the extraction root
+    cwd0 = os.getcwd()
+    outside = tempfile.mkdtemp(prefix="pa270_out_")
+    os.chdir(outside)
+    p4 = d + "/drive.zip"
+    with zipfile.ZipFile(p4, "w") as z:
+        z.writestr("C:evil.txt", "pwn")
+    with zipfile.ZipFile(p4) as z:
+        z.extractall(d + "/ex4")
+    os.chdir(cwd0)
+    names4 = sorted(os.listdir(d + "/ex4"))
+    print(len(names4) == 1 and names4[0].endswith("evil.txt"), osp.exists(outside + "/evil.txt"))
+    shutil.rmtree(outside, ignore_errors=True)
     print("done")
 finally:
     shutil.rmtree(d, ignore_errors=True)
@@ -154,4 +167,5 @@ finally:
 # 220
 # b'rite '
 # True
+# True False
 # done

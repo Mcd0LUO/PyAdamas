@@ -1,5 +1,8 @@
 # Weak References
 
+> Migration note: historic `runtime/rt_*.c` paths below refer to the pre-migration
+> layout; current kernels live in `runtime/selfhost/*.py` and remaining C units in `runtime/`.
+
 PyAdamas implements Python weak references with a runtime side table that does
 not change the 32-byte reference-counting header. `weakref.ref(obj)` does not
 own its target; once the target is released, the reference returns `None`. This

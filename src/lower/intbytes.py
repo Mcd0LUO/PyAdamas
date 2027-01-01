@@ -113,14 +113,26 @@ def gen_int_to_bytes(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node, args: list
             lvs = 1
         lv = e_const_int(m, f, lvs)
     recv: int = gen_expr(m, f, env, fn0.kids[0])
+    # CPython evaluates receiver, then positional arguments, then keywords in
+    # source order; byteorder is literal-only and has no side effects.
     nv: int = e_const_int(m, f, 1)
-    if has_len != 0:
-        nty: str = expr_type(m, env, len_n)
-        nv = gen_expr(m, f, env, len_n)
+    if len(args) >= 1:
+        nty: str = expr_type(m, env, args[0])
+        nv = gen_expr(m, f, env, args[0])
         nv = coerce(m, f, nv, nty, IR_INT)
     sv: int = e_const_int(m, f, 0)
-    if has_signed != 0:
-        sty: str = expr_type(m, env, signed_n)
-        sv = gen_expr(m, f, env, signed_n)
-        sv = coerce(m, f, sv, sty, IR_INT)
+    ig = 0
+    while ig < len(n.groups):
+        glab: str = n.groups[ig].label
+        if glab == "keyword length:":
+            lkw: Node = n.groups[ig].kids[0]
+            lty: str = expr_type(m, env, lkw)
+            nv = gen_expr(m, f, env, lkw)
+            nv = coerce(m, f, nv, lty, IR_INT)
+        elif glab == "keyword signed:":
+            skw: Node = n.groups[ig].kids[0]
+            sty2: str = expr_type(m, env, skw)
+            sv = gen_expr(m, f, env, skw)
+            sv = coerce(m, f, sv, sty2, IR_INT)
+        ig += 1
     return e_call_rt(m, f, "pa_int_to_bytes", "bytes", [recv, nv, lv, sv])

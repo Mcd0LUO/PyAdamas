@@ -47,9 +47,29 @@ try:
 except ValueError:
     print("nul ValueError")
 
+# Bare program name missing from PATH must raise FileNotFoundError, not run a
+# cwd-relative file of the same name.
+troot = tempfile.mkdtemp()
+marker = troot + "/ran.txt"
+prog_name = "pa_nopath_prog_" + str(os.getpid())
+prog_path = troot + "/" + prog_name
+pf = open(prog_path, "w")
+pf.write("#!/bin/sh\necho ran > " + marker + "\n")
+pf.close()
+os.chmod(prog_path, 0o755)
+notfound = False
+try:
+    subprocess.run([prog_name], cwd=troot, capture_output=True)
+except FileNotFoundError:
+    notfound = True
+except OSError:
+    notfound = False
+print("nopath", notfound, os.path.exists(marker))
+
 # --- expect ---
 # fd_gt_2 True
 # run closed
 # popen closed
 # path 0 path_ok
 # nul ValueError
+# nopath True False

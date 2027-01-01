@@ -123,3 +123,12 @@ void gc_stats_dump(void) {
     fprintf(stderr, "[gcstats] incremental_ms=%.3f calls=%lld objs=%lld\n",
             gc_incr_ms, (long long)gc_incr_calls, (long long)gc_incr_objs);
 }
+
+/* Host platform query for shared self-hosted kernels: path rules differ on Win64. */
+int pa_host_is_windows(void) {
+#if defined(_WIN32)
+    return 1;
+#else
+    return 0;
+#endif
+}

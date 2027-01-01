@@ -381,10 +381,10 @@ def parse_inst(raw: str, typ: str, line: int) -> Inst:
         rb: int = find_sub(r2, "]")
         if lb < 0 or rb < 0:
             fail("bad " + opn + ": " + raw)
-        val: int = -1
         eq2: int = find_sub(r2, " = ")
-        if eq2 >= 0:
-            val = parse_vreg(r2[eq2 + 3:])
+        if eq2 < 0:
+            fail("missing value in " + opn + ": " + raw)
+        val: int = parse_vreg(r2[eq2 + 3:])
         uses2: list[int] = []
         uses2.append(parse_vreg(r2[:lb]))
         uses2.append(parse_vreg(r2[lb + 1:rb]))

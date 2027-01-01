@@ -90,6 +90,50 @@ No numbered blocking issues remain. The following limitations are still present.
 - **Workaround**: treat the result as an `ndarray` and index it directly; do not
   rely on `isinstance(g, list)`.
 
+### `shutil.rmtree` Symbolic-Link TOCTOU Race
+
+- **Symptom**: `shutil.rmtree` checks each path with `lstat` and then lists /
+  removes entries by path. A static symlink is detected and refused, but on a
+  tree that another process can modify, a directory can be replaced by a
+  symlink between the check and the following `listdir` / removal, so the
+  recursion can act through the link on files outside the intended tree.
+- **Scope**: PyAdamas ships the plain recursive variant, not CPython's
+  fd-based race-free version (recorded in the `stdlib/shutil.py` module
+  docstring); `onerror` / `onexc` are not supported and `ignore_errors=True`
+  also hides these failures. See the `shutil.rmtree` row in
+  [compatibility.md](compatibility.md).
+- **Workaround**: do not run `rmtree` on a directory whose parent or contents
+  are writable by untrusted or shared users; create the tree to be removed
+  under a private directory writable only by the current user, or delete
+  entries individually after verifying that you own them.
+
+### Windows Socket, `poll` and vthread Boundaries
+
+- **`FIONBIO` toggling**: blocking socket calls inside vthreads temporarily
+  switch the per-socket non-blocking flag (`runtime/rt_net_win.c`). Do not use
+  the same socket for concurrent blocking calls from several OS threads
+  (`PYADAMAS_VT_M>1`); use one owner thread per socket, or set the socket
+  explicitly non-blocking (`setblocking(False)`) and drive it with readiness
+  waits.
+- **`socketpair()` over loopback TCP**: emulated with a temporary `127.0.0.1`
+  listener plus a loopback connection. The accepted peer is validated against
+  the connecting socket's local address / port and mismatches are closed and
+  retried, so there is no mis-delivery; however, a local process racing the
+  ephemeral port can cause accept retries. Do not treat `socketpair()` as a
+  private channel against hostile local users.
+- **`poll` on non-socket handles**: the Windows compatibility layer reports
+  pipes, files and other CRT handles as ready for the requested read / write
+  events without checking for data or EOF. Readiness is advisory; reads must
+  tolerate empty results / `EAGAIN` instead of assuming data is present.
+- **Finite timeouts inside a vthread**: the network wait helpers
+  (`wait_readable` / `wait_writable` and the socket layer) slice a finite
+  timeout into `poll(0)` + `pa_vt_sleep(1)` steps, so a vthread yields instead
+  of blocking the M scheduler thread. Only the generic `pa_vt_wait_fd` entry
+  still calls `poll` directly for a finite timeout, and no current caller
+  passes one (see the platform notes in [net.md](../design/net.md)).
+- The full list of differences is in the `socket` / `net` (Win64) row of
+  [compatibility.md](compatibility.md).
+
 ## Related Documents
 
 - [compatibility.md](compatibility.md): complete list of CPython compatibility

@@ -41,6 +41,16 @@ static size_t curl_wr_cb(char* ptr, size_t sz, size_t nm, void* ud) {
     return n;
 }
 
+static int64_t curl_reject(char* errbuf, int64_t errcap, const char* msg) {
+    if (errbuf && errcap > 0) {
+        size_t n = strlen(msg);
+        if (n >= (size_t)errcap) n = (size_t)errcap - 1;
+        memcpy(errbuf, msg, n);
+        errbuf[n] = 0;
+    }
+    return (int64_t)CURLE_BAD_FUNCTION_ARGUMENT;
+}
+
 int64_t pa_curl_request(const char* url, const char* method,
                         const char* body, int64_t body_len,
                         const char* headers, int64_t timeout_ms, int64_t follow,
@@ -50,6 +60,25 @@ int64_t pa_curl_request(const char* url, const char* method,
     out[6] = 0; out[7] = 0; out[8] = 0;
     if (errcap > 0) errbuf[0] = 0;
     if (effcap > 0) effbuf[0] = 0;
+    /* Defense in depth for direct _curlc callers: CR/LF would inject headers. */
+    if (method) {
+        for (const char* p = method; *p; ++p) {
+            if (*p == '\r' || *p == '\n') {
+                out[0] = curl_reject(errbuf, errcap, "invalid method: embedded CR/LF");
+                if (errcap > 0) out[6] = (int64_t)strlen(errbuf);
+                return out[0];
+            }
+        }
+    }
+    if (headers) {
+        for (const char* p = headers; *p; ++p) {
+            if (*p == '\r') {
+                out[0] = curl_reject(errbuf, errcap, "invalid header: embedded CR");
+                if (errcap > 0) out[6] = (int64_t)strlen(errbuf);
+                return out[0];
+            }
+        }
+    }
     CURL* h = curl_easy_init();
     if (!h) {
         out[0] = CURLE_FAILED_INIT;

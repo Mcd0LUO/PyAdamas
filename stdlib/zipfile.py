@@ -60,14 +60,17 @@ class LargeZipFile(Exception):
 def _safe_name(name: str) -> str:
     parts: list[str] = []
     raw: list[str] = name.replace("\\", "/").split("/")
-    seen: bool = False
     i: int = 0
     while i < len(raw):
         p: str = raw[i]
         if len(p) > 0 and p != "." and p != "..":
-            if not (not seen and len(p) == 2 and p[1] == ":"):
+            # Strip a drive prefix from the first kept component ("C:evil" -> "evil").
+            if len(parts) == 0 and len(p) >= 2 and p[1] == ":":
+                o: int = ord(p[0])
+                if (o >= 65 and o <= 90) or (o >= 97 and o <= 122):
+                    p = p[2:]
+            if len(p) > 0 and p != "." and p != "..":
                 parts.append(p)
-                seen = True
         i += 1
     return "/".join(parts)
 

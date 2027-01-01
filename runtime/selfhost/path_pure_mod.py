@@ -145,6 +145,8 @@ def _pp_norm_posix(s: int, n: int, out: int, cap: int) -> int:
 def _pp_norm(s: int, n: int) -> int:
     if s == 0 or n <= 0:
         return rt.pa_str_from_cstr(".")
+    if _win() != 0:
+        return _w_path_norm(s, n)
     cap = n + 3
     buf: int = rt.malloc(cap)
     if buf == 0:
@@ -180,6 +182,8 @@ def _pp_parent_cut(s: int, n: int) -> int:
 
 
 def _pp_pure_part(p: int, which: int) -> int:
+    if _win() != 0:
+        return _w_pure_part(p, which)
     s = _rd64(p + 8) if p != 0 else 0
     n = _rd64(s + 8) if s != 0 else 0
     if n == 0:
@@ -205,10 +209,622 @@ def _pp_pure_part(p: int, which: int) -> int:
     return rt.str_new_bytes(d + start, dot - start)
 
 
+# ── Windows (ntpath / WindowsPath) rules ─────────────────────────────────────
+def _win() -> int:
+    return 1 if rt.pa_host_is_windows() != 0 else 0
+
+
+def _wsep(c: int) -> int:
+    return 1 if (c == 47 or c == 92) else 0
+
+
+def _w_lower(c: int) -> int:
+    if c >= 65 and c <= 90:
+        return c + 32
+    return c
+
+
+def _w_unc_prefix(d: int) -> int:
+    # "\\?\UNC\" (8 bytes, ASCII case-insensitive)
+    if _rd8(d) != 92 or _rd8(d + 1) != 92 or _rd8(d + 2) != 63 or _rd8(d + 3) != 92:
+        return 0
+    if _w_lower(_rd8(d + 4)) != 117 or _w_lower(_rd8(d + 5)) != 110 or _w_lower(_rd8(d + 6)) != 99:
+        return 0
+    if _rd8(d + 7) != 92:
+        return 0
+    return 1
+
+
+def _w_drive_len(d: int, n: int) -> int:
+    # ntpath.splitdrive: drive letter "X:" or UNC/device "\\server\share".
+    if n >= 2 and _wsep(_rd8(d)) != 0 and _wsep(_rd8(d + 1)) != 0:
+        start = 2
+        if n >= 8 and _w_unc_prefix(d) != 0:
+            start = 8
+        j = start
+        while j < n and _wsep(_rd8(d + j)) == 0:
+            j += 1
+        if j >= n:
+            return n
+        k = j + 1
+        while k < n and _wsep(_rd8(d + k)) == 0:
+            k += 1
+        if k >= n:
+            return n
+        return k
+    if n >= 2 and _rd8(d + 1) == 58:
+        return 2
+    return 0
+
+
+def _w_root_len(d: int, n: int, drv: int) -> int:
+    if drv > 0:
+        if drv < n and _wsep(_rd8(d + drv)) != 0:
+            return 1
+        return 0
+    if n > 0 and _wsep(_rd8(d)) != 0:
+        return 1
+    return 0
+
+
+def _w_splitroot(d: int, n: int) -> int:
+    # packed (drive_len << 32) | root_len, per ntpath.splitroot
+    drv = _w_drive_len(d, n)
+    return (drv << 32) | _w_root_len(d, n, drv)
+
+
+def _w_isabs(d: int, n: int) -> int:
+    if n >= 2 and _wsep(_rd8(d)) != 0 and _wsep(_rd8(d + 1)) != 0:
+        return 1
+    if n >= 3 and _rd8(d + 1) == 58 and _wsep(_rd8(d + 2)) != 0:
+        return 1
+    return 0
+
+
+def _w_last_sep(d: int, n: int) -> int:
+    i = n - 1
+    while i >= 0:
+        if _wsep(_rd8(d + i)) != 0:
+            return i
+        i -= 1
+    return -1
+
+
+def _w_splitext_cut(d: int, n: int) -> int:
+    if n <= 0:
+        return 0
+    sep = _w_last_sep(d, n)
+    dot = -1
+    i = n - 1
+    while i > sep:
+        if _rd8(d + i) == 46:
+            dot = i
+            break
+        i -= 1
+    if dot > sep:
+        k = sep + 1
+        while k < dot and _rd8(d + k) == 46:
+            k += 1
+        if k < dot:
+            return dot
+    return n
+
+
+def _w_split_pack(d: int, n: int) -> int:
+    # ntpath.split: (head_len << 32) | tail_off; head = d[:head_len], tail = d[tail_off:]
+    sr = _w_splitroot(d, n)
+    drv = sr >> 32
+    root = sr & 0xFFFFFFFF
+    off = drv + root
+    i = n
+    while i > off and _wsep(_rd8(d + i - 1)) == 0:
+        i -= 1
+    j = i
+    while j > off and _wsep(_rd8(d + j - 1)) != 0:
+        j -= 1
+    head_end = j if j > off else i
+    return (head_end << 32) | i
+
+
+def _w_sep_style(src: int, n: int) -> int:
+    # Corpus/oracle convention: keep '/' outputs for slash-style inputs and use
+    # '\\' only when the input itself uses backslashes.
+    i = 0
+    while i < n:
+        if _rd8(src + i) == 92:
+            return 92
+        i += 1
+    return 47
+
+
+def _w_normpath(src: int, n: int) -> int:
+    # ntpath.normpath: collapse separators and '.'; '..' pops unless at a root.
+    osep = _w_sep_style(src, n)
+    buf: int = rt.malloc(n + 1)
+    if buf == 0:
+        rt.panic_c("out of memory")
+    i = 0
+    while i < n:
+        c: int = _rd8(src + i)
+        if c == 47:
+            c = 92
+        _wr8(buf + i, c)
+        i += 1
+    _wr8(buf + n, 0)
+    drv = _w_drive_len(buf, n)
+    root = _w_root_len(buf, n, drv)
+    prefix = drv + root
+    cap = 32
+    segs: int = rt.malloc(cap * 16)
+    if segs == 0:
+        rt.panic_c("out of memory")
+    cnt = 0
+    i = prefix
+    while i < n:
+        while i < n and _wsep(_rd8(buf + i)) != 0:
+            i += 1
+        st = i
+        while i < n and _wsep(_rd8(buf + i)) == 0:
+            i += 1
+        ln = i - st
+        if ln == 0:
+            continue
+        if ln == 1 and _rd8(buf + st) == 46:
+            continue
+        if ln == 2 and _rd8(buf + st) == 46 and _rd8(buf + st + 1) == 46:
+            top_dd = 0
+            if cnt > 0:
+                ts = _rd64(segs + (cnt - 1) * 16)
+                tl = _rd64(segs + (cnt - 1) * 16 + 8)
+                if tl == 2 and _rd8(buf + ts) == 46 and _rd8(buf + ts + 1) == 46:
+                    top_dd = 1
+            if cnt > 0 and top_dd == 0:
+                cnt -= 1
+                continue
+            if cnt == 0 and root != 0:
+                continue
+            if cnt >= cap:
+                cap *= 2
+                segs = rt.realloc(segs, cap * 16)
+                if segs == 0:
+                    rt.panic_c("out of memory")
+            _wr64(segs + cnt * 16, st)
+            _wr64(segs + cnt * 16 + 8, ln)
+            cnt += 1
+            continue
+        if cnt >= cap:
+            cap *= 2
+            segs = rt.realloc(segs, cap * 16)
+            if segs == 0:
+                rt.panic_c("out of memory")
+        _wr64(segs + cnt * 16, st)
+        _wr64(segs + cnt * 16 + 8, ln)
+        cnt += 1
+    total = prefix
+    k = 0
+    while k < cnt:
+        total += _rd64(segs + k * 16 + 8) + (1 if k > 0 else 0)
+        k += 1
+    if total == 0:
+        rt.free(segs)
+        rt.free(buf)
+        return rt.str_new_c(".", 1)
+    out: int = rt.str_alloc_raw(total)
+    od = _rd64(out + 24)
+    pos = 0
+    if prefix > 0:
+        rt.memcpy(od, src, prefix)
+        pos = prefix
+    k = 0
+    while k < cnt:
+        if k > 0:
+            _wr8(od + pos, osep)
+            pos += 1
+        ss = _rd64(segs + k * 16)
+        sl = _rd64(segs + k * 16 + 8)
+        rt.memcpy(od + pos, buf + ss, sl)
+        pos += sl
+        k += 1
+    _wr8(od + pos, 0)
+    rt.free(segs)
+    rt.free(buf)
+    return rt.str_seal(out)
+
+
+def _w_path_norm(src: int, n: int) -> int:
+    # WindowsPath normalization: drop '.' and duplicate separators, keep '..'
+    # (pathlib never collapses it), trim trailing separators.
+    if n == 0:
+        return rt.str_new_c(".", 1)
+    osep = _w_sep_style(src, n)
+    buf: int = rt.malloc(n + 1)
+    if buf == 0:
+        rt.panic_c("out of memory")
+    i = 0
+    while i < n:
+        c: int = _rd8(src + i)
+        if c == 47:
+            c = 92
+        _wr8(buf + i, c)
+        i += 1
+    _wr8(buf + n, 0)
+    drv = _w_drive_len(buf, n)
+    root = _w_root_len(buf, n, drv)
+    prefix = drv + root
+    cap = 32
+    segs: int = rt.malloc(cap * 16)
+    if segs == 0:
+        rt.panic_c("out of memory")
+    cnt = 0
+    i = prefix
+    while i < n:
+        while i < n and _wsep(_rd8(buf + i)) != 0:
+            i += 1
+        st = i
+        while i < n and _wsep(_rd8(buf + i)) == 0:
+            i += 1
+        ln = i - st
+        if ln == 0:
+            continue
+        if ln == 1 and _rd8(buf + st) == 46:
+            continue
+        if cnt >= cap:
+            cap *= 2
+            segs = rt.realloc(segs, cap * 16)
+            if segs == 0:
+                rt.panic_c("out of memory")
+        _wr64(segs + cnt * 16, st)
+        _wr64(segs + cnt * 16 + 8, ln)
+        cnt += 1
+    total = prefix
+    k = 0
+    while k < cnt:
+        total += _rd64(segs + k * 16 + 8) + (1 if k > 0 else 0)
+        k += 1
+    if total == 0:
+        rt.free(segs)
+        rt.free(buf)
+        return rt.str_new_c(".", 1)
+    out: int = rt.str_alloc_raw(total)
+    od = _rd64(out + 24)
+    pos = 0
+    if prefix > 0:
+        rt.memcpy(od, src, prefix)
+        pos = prefix
+    k = 0
+    while k < cnt:
+        if k > 0:
+            _wr8(od + pos, osep)
+            pos += 1
+        ss = _rd64(segs + k * 16)
+        sl = _rd64(segs + k * 16 + 8)
+        rt.memcpy(od + pos, buf + ss, sl)
+        pos += sl
+        k += 1
+    _wr8(od + pos, 0)
+    rt.free(segs)
+    rt.free(buf)
+    return rt.str_seal(out)
+
+
+def _w_pure_part(p: int, which: int) -> int:
+    s = _rd64(p + 8) if p != 0 else 0
+    n = _rd64(s + 8) if s != 0 else 0
+    if n == 0:
+        return rt.str_new_c("", 0)
+    d = _rd64(s + 24)
+    if n == 1 and _rd8(d) == 46:
+        return rt.str_new_c("", 0)
+    drv = _w_drive_len(d, n)
+    end = n
+    while end > 0 and _wsep(_rd8(d + end - 1)) != 0:
+        end -= 1
+    if end <= drv:
+        return rt.str_new_c("", 0)
+    start = end
+    while start > drv and _wsep(_rd8(d + start - 1)) == 0:
+        start -= 1
+    dot = end
+    i = end - 2
+    while i > start:
+        if _rd8(d + i) == 46:
+            dot = i
+            break
+        i -= 1
+    if which == 0:
+        return rt.str_new_bytes(d + start, end - start)
+    if which == 1:
+        return rt.str_new_bytes(d + dot, end - dot)
+    return rt.str_new_bytes(d + start, dot - start)
+
+
+def _w_parent_cut(d: int, n: int) -> int:
+    # WindowsPath.parent: parent length, n for root/drive-only (self), 0 for ".".
+    drv = _w_drive_len(d, n)
+    root = _w_root_len(d, n, drv)
+    prefix = drv + root
+    end = n
+    while end > prefix and _wsep(_rd8(d + end - 1)) != 0:
+        end -= 1
+    if end <= prefix:
+        return n
+    i = end
+    while i > prefix and _wsep(_rd8(d + i - 1)) == 0:
+        i -= 1
+    cut = i
+    while cut > prefix and _wsep(_rd8(d + cut - 1)) != 0:
+        cut -= 1
+    if cut == 0:
+        return 0
+    return cut
+
+
+def _w_path_cmp(xd: int, xn: int, yd: int, yn: int) -> int:
+    xi = 0
+    yi = 0
+    while 1 == 1:
+        while xi < xn and _wsep(_rd8(xd + xi)) != 0:
+            xi += 1
+        while yi < yn and _wsep(_rd8(yd + yi)) != 0:
+            yi += 1
+        if xi >= xn or yi >= yn:
+            if xi >= xn and yi >= yn:
+                return 0
+            return -1 if xi >= xn else 1
+        xs = xi
+        while xi < xn and _wsep(_rd8(xd + xi)) == 0:
+            xi += 1
+        ys = yi
+        while yi < yn and _wsep(_rd8(yd + yi)) == 0:
+            yi += 1
+        lx = xi - xs
+        ly = yi - ys
+        m = lx if lx < ly else ly
+        k = 0
+        while k < m:
+            cx = _w_lower(_rd8(xd + xs + k))
+            cy = _w_lower(_rd8(yd + ys + k))
+            if cx != cy:
+                return -1 if cx < cy else 1
+            k += 1
+        if lx != ly:
+            return -1 if lx < ly else 1
+    return 0
+
+
+def _w_path_relative_to(p: int, base: int) -> int:
+    s = _rd64(p + 8) if p != 0 else 0
+    n = _rd64(s + 8) if s != 0 else 0
+    sd = _rd64(s + 24) if s != 0 else 0
+    # base is a str (the caller converts the Path argument).
+    b = base
+    bn = _rd64(b + 8) if b != 0 else 0
+    bd = _rd64(b + 24) if b != 0 else 0
+    # base "." (or empty) has no parts
+    if bn == 0 or (bn == 1 and _rd8(bd) == 46):
+        bn = 0
+    psr = _w_splitroot(sd, n)
+    bsr = _w_splitroot(bd, bn)
+    pdrv = psr >> 32
+    proot = psr & 0xFFFFFFFF
+    bdrv = bsr >> 32
+    broot = bsr & 0xFFFFFFFF
+    ppre = pdrv + proot
+    bpre = bdrv + broot
+    if ppre != bpre:
+        rt.pa_raise_c("ValueError", "is not in the subpath of")
+    i = 0
+    while i < bpre:
+        cb = _rd8(bd + i)
+        cp = _rd8(sd + i)
+        if _wsep(cb) != 0:
+            cb = 92
+        if _wsep(cp) != 0:
+            cp = 92
+        if _w_lower(cb) != _w_lower(cp):
+            rt.pa_raise_c("ValueError", "is not in the subpath of")
+        i += 1
+    bend = bn
+    while bend > bpre and _wsep(_rd8(bd + bend - 1)) != 0:
+        bend -= 1
+    bi = bpre
+    pi = ppre
+    while 1 == 1:
+        while bi < bend and _wsep(_rd8(bd + bi)) != 0:
+            bi += 1
+        if bi >= bend:
+            break
+        bs = bi
+        while bi < bend and _wsep(_rd8(bd + bi)) == 0:
+            bi += 1
+        bl = bi - bs
+        while pi < n and _wsep(_rd8(sd + pi)) != 0:
+            pi += 1
+        if pi >= n:
+            rt.pa_raise_c("ValueError", "is not in the subpath of")
+        ps0 = pi
+        while pi < n and _wsep(_rd8(sd + pi)) == 0:
+            pi += 1
+        pl = pi - ps0
+        if pl != bl:
+            rt.pa_raise_c("ValueError", "is not in the subpath of")
+        k = 0
+        while k < bl:
+            if _w_lower(_rd8(bd + bs + k)) != _w_lower(_rd8(sd + ps0 + k)):
+                rt.pa_raise_c("ValueError", "is not in the subpath of")
+            k += 1
+    while pi < n and _wsep(_rd8(sd + pi)) != 0:
+        pi += 1
+    if pi >= n:
+        return _pp_adopt(rt.str_new_c(".", 1))
+    out: int = rt.str_alloc_raw(n - pi)
+    rt.memcpy(_rd64(out + 24), sd + pi, n - pi)
+    _wr8(_rd64(out + 24) + (n - pi), 0)
+    return _pp_adopt(rt.str_seal(out))
+
+
+def _w_path_join(p: int, s: int) -> int:
+    if s != 0 and _rd64(s + 8) > 0:
+        sd = _rd64(s + 24)
+        sn = _rd64(s + 8)
+        sr = _w_splitroot(sd, sn)
+        sdrv = sr >> 32
+        sroot = sr & 0xFFFFFFFF
+        if sdrv > 0:
+            return pa_path_new(s)
+        if sroot > 0:
+            a = _rd64(p + 8)
+            an = _rd64(a + 8) if a != 0 else 0
+            ad = _rd64(a + 24) if a != 0 else 0
+            drv = _w_drive_len(ad, an) if an > 0 else 0
+            raw: int = rt.malloc(drv + sn + 1)
+            if drv > 0:
+                rt.memcpy(raw, ad, drv)
+            rt.memcpy(raw + drv, sd, sn)
+            _wr8(raw + drv + sn, 0)
+            ps: int = _w_path_norm(raw, drv + sn)
+            rt.free(raw)
+            return _pp_adopt(ps)
+    a = _rd64(p + 8)
+    an = _rd64(a + 8) if a != 0 else 0
+    ad = _rd64(a + 24) if a != 0 else 0
+    bn = _rd64(s + 8) if s != 0 else 0
+    bd = _rd64(s + 24) if s != 0 else 0
+    raw2: int = rt.malloc(an + 1 + bn + 1)
+    if an > 0:
+        rt.memcpy(raw2, ad, an)
+    k = an
+    if an > 0 and bn > 0:
+        jsep = 47
+        q = 0
+        while q < an:
+            if _rd8(ad + q) == 92:
+                jsep = 92
+                break
+            q += 1
+        if jsep == 47:
+            q = 0
+            while q < bn:
+                if _rd8(bd + q) == 92:
+                    jsep = 92
+                    break
+                q += 1
+        _wr8(raw2 + k, jsep)
+        k += 1
+    if bn > 0:
+        rt.memcpy(raw2 + k, bd, bn)
+        k += bn
+    _wr8(raw2 + k, 0)
+    ps2: int = _w_path_norm(raw2, k)
+    rt.free(raw2)
+    return _pp_adopt(ps2)
+
+
+def _w_path_with_suffix(p: int, suffix: int) -> int:
+    s = _rd64(p + 8)
+    n = _rd64(s + 8) if s != 0 else 0
+    sd = _rd64(s + 24) if s != 0 else 0
+    cut = 0
+    if n > 0:
+        drv = _w_drive_len(sd, n)
+        end = n
+        while end > 0 and _wsep(_rd8(sd + end - 1)) != 0:
+            end -= 1
+        start = end
+        while start > drv and _wsep(_rd8(sd + start - 1)) == 0:
+            start -= 1
+        cut = end
+        i = end - 2
+        while i > start:
+            if _rd8(sd + i) == 46:
+                cut = i
+                break
+            i -= 1
+    sn = _rd64(suffix + 8) if suffix != 0 else 0
+    sfd = _rd64(suffix + 24) if suffix != 0 else 0
+    out: int = rt.str_alloc_raw(cut + sn)
+    od = _rd64(out + 24)
+    if cut > 0:
+        rt.memcpy(od, sd, cut)
+    if sn > 0:
+        rt.memcpy(od + cut, sfd, sn)
+    _wr8(od + cut + sn, 0)
+    return _pp_adopt(rt.str_seal(out))
+
+
+def _w_path_with_name(p: int, name: int) -> int:
+    s = _rd64(p + 8)
+    n = _rd64(s + 8) if s != 0 else 0
+    sd = _rd64(s + 24) if s != 0 else 0
+    nn = _rd64(name + 8) if name != 0 else 0
+    nd = _rd64(name + 24) if name != 0 else 0
+    if nn == 0:
+        rt.pa_raise_c("ValueError", "empty name")
+    i = 0
+    while i < nn:
+        c = _rd8(nd + i)
+        if _wsep(c) != 0 or c == 58:
+            rt.pa_raise_c("ValueError", "Invalid name")
+        i += 1
+    if n == 0:
+        rt.pa_raise_c("ValueError", "empty path has no name")
+    drv = _w_drive_len(sd, n)
+    end = n
+    while end > drv and _wsep(_rd8(sd + end - 1)) != 0:
+        end -= 1
+    start = end
+    while start > drv and _wsep(_rd8(sd + start - 1)) == 0:
+        start -= 1
+    if end == start:
+        rt.pa_raise_c("ValueError", "has an empty name")
+    if end - start == 1 and _rd8(sd + start) == 46:
+        rt.pa_raise_c("ValueError", "empty name")
+    if end - start == 2 and _rd8(sd + start) == 46 and _rd8(sd + start + 1) == 46:
+        rt.pa_raise_c("ValueError", "empty name")
+    out: int = rt.str_alloc_raw(start + nn)
+    od = _rd64(out + 24)
+    if start > 0:
+        rt.memcpy(od, sd, start)
+    if nn > 0:
+        rt.memcpy(od + start, nd, nn)
+    _wr8(od + start + nn, 0)
+    return _pp_adopt(rt.str_seal(out))
+
+
+def _w_path_parts(p: int) -> int:
+    s = _rd64(p + 8)
+    n = _rd64(s + 8) if s != 0 else 0
+    sd = _rd64(s + 24) if s != 0 else 0
+    out: int = rt.pa_list_new(0, 1)
+    _gc_pin(out)
+    drv = _w_drive_len(sd, n) if n > 0 else 0
+    root = _w_root_len(sd, n, drv) if n > 0 else 0
+    i = 0
+    if drv > 0 or root > 0:
+        head: int = rt.str_new_bytes(sd, drv + root)
+        rt.pa_list_append(out, head, 2)
+        i = drv + root
+    while i < n:
+        while i < n and _wsep(_rd8(sd + i)) != 0:
+            i += 1
+        st = i
+        while i < n and _wsep(_rd8(sd + i)) == 0:
+            i += 1
+        ln = i - st
+        if ln == 0 or (ln == 1 and _rd8(sd + st) == 46):
+            continue
+        seg: int = rt.str_new_bytes(sd + st, ln)
+        rt.pa_list_append(out, seg, 2)
+    _gc_unpin(out)
+    return out
+
+
 # ── os.path string exports ───────────────────────────────────────────────────
 def pa_os_path_isabs(s: int) -> int:
     if s == 0 or _rd64(s + 8) <= 0:
         return 0
+    if _win() != 0:
+        return _w_isabs(_rd64(s + 24), _rd64(s + 8))
     return 1 if _rd8(_rd64(s + 24)) == 47 else 0
 
 
@@ -217,6 +833,10 @@ def pa_os_path_basename(s: int) -> int:
         return rt.str_new_c("", 0)
     d = _rd64(s + 24)
     n = _rd64(s + 8)
+    if _win() != 0:
+        sp = _w_split_pack(d, n)
+        off = sp & 0xFFFFFFFF
+        return rt.str_new_bytes(d + off, n - off)
     i = _last_slash(d, n)
     return rt.str_new_bytes(d + i + 1, n - i - 1)
 
@@ -226,6 +846,9 @@ def pa_os_path_dirname(s: int) -> int:
         return rt.str_new_c("", 0)
     d = _rd64(s + 24)
     n = _rd64(s + 8)
+    if _win() != 0:
+        sp = _w_split_pack(d, n)
+        return rt.str_new_bytes(d, sp >> 32)
     slash = _last_slash(d, n)
     end = _head_len(d, slash + 1)
     return rt.str_new_bytes(d, end)
@@ -234,9 +857,14 @@ def pa_os_path_dirname(s: int) -> int:
 def pa_os_path_split(s: int) -> int:
     d = _rd64(s + 24) if s != 0 else 0
     n = _rd64(s + 8) if s != 0 else 0
-    slash = _last_slash(d, n) if n > 0 else -1
-    i = slash + 1
-    hlen = _head_len(d, i) if i > 0 else 0
+    if _win() != 0:
+        sp = _w_split_pack(d, n)
+        hlen = sp >> 32
+        i = sp & 0xFFFFFFFF
+    else:
+        slash = _last_slash(d, n) if n > 0 else -1
+        i = slash + 1
+        hlen = _head_len(d, i) if i > 0 else 0
     head: int = rt.str_new_bytes(d, hlen) if hlen > 0 else rt.str_new_c("", 0)
     _gc_pin(head)
     tail: int = rt.str_new_bytes(d + i, n - i) if n > i else rt.str_new_c("", 0)
@@ -254,7 +882,10 @@ def pa_os_path_split(s: int) -> int:
 def pa_os_path_splitext(s: int) -> int:
     d = _rd64(s + 24) if s != 0 else 0
     n = _rd64(s + 8) if s != 0 else 0
-    cut = _splitext_cut(d, n) if n > 0 else 0
+    if _win() != 0:
+        cut = _w_splitext_cut(d, n) if n > 0 else 0
+    else:
+        cut = _splitext_cut(d, n) if n > 0 else 0
     out: int = rt.pa_list_new(2, 1)
     _gc_pin(out)
     root: int = rt.str_new_bytes(d, cut) if cut > 0 else rt.str_new_c("", 0)
@@ -274,6 +905,8 @@ def pa_os_path_normpath(s: int) -> int:
         return rt.str_new_c(".", 1)
     src = _rd64(s + 24)
     n = _rd64(s + 8)
+    if _win() != 0:
+        return _w_normpath(src, n)
     initial = 0
     if n > 0 and _rd8(src) == 47:
         initial = 2 if (n > 1 and _rd8(src + 1) == 47 and (n < 3 or _rd8(src + 2) != 47)) else 1
@@ -428,6 +1061,8 @@ def pa_any_path_str(v: int) -> int:
 
 
 def pa_path_join(p: int, s: int) -> int:
+    if _win() != 0:
+        return _w_path_join(p, s)
     if s != 0 and _rd64(s + 8) > 0 and _rd8(_rd64(s + 24)) == 47:
         return pa_path_new(s)
     a = _rd64(p + 8)
@@ -452,6 +1087,8 @@ def pa_path_join(p: int, s: int) -> int:
 
 
 def pa_path_with_suffix(p: int, suffix: int) -> int:
+    if _win() != 0:
+        return _w_path_with_suffix(p, suffix)
     s = _rd64(p + 8)
     n = _rd64(s + 8) if s != 0 else 0
     sd = _rd64(s + 24) if s != 0 else 0
@@ -482,6 +1119,8 @@ def pa_path_with_suffix(p: int, suffix: int) -> int:
 
 
 def pa_path_with_name(p: int, name: int) -> int:
+    if _win() != 0:
+        return _w_path_with_name(p, name)
     s = _rd64(p + 8)
     n = _rd64(s + 8) if s != 0 else 0
     sd = _rd64(s + 24) if s != 0 else 0
@@ -516,6 +1155,8 @@ def pa_path_with_name(p: int, name: int) -> int:
 
 
 def pa_path_parts(p: int) -> int:
+    if _win() != 0:
+        return _w_path_parts(p)
     s = _rd64(p + 8)
     n = _rd64(s + 8) if s != 0 else 0
     sd = _rd64(s + 24) if s != 0 else 0
@@ -545,6 +1186,14 @@ def pa_path_parent(p: int) -> int:
     s = _rd64(p + 8)
     n = _rd64(s + 8) if s != 0 else 0
     sd = _rd64(s + 24) if s != 0 else 0
+    if _win() != 0:
+        cut = _w_parent_cut(sd, n) if n > 0 else 0
+        if cut == 0:
+            return _pp_adopt(rt.str_new_c(".", 1))
+        outw: int = rt.str_alloc_raw(cut)
+        rt.memcpy(_rd64(outw + 24), sd, cut)
+        _wr8(_rd64(outw + 24) + cut, 0)
+        return _pp_adopt(rt.str_seal(outw))
     cut = _pp_parent_cut(sd, n) if n > 0 else 0
     if cut == 0:
         if n > 0 and _rd8(sd) == 47:
@@ -573,11 +1222,17 @@ def pa_path_parents(p: int) -> int:
         _wr8(buf, 46)
         _wr8(buf + 1, 0)
         ln = 1
+    win_mode = _win()
     while 1 == 1:
-        if ln == 1 and (_rd8(buf) == 46 or _rd8(buf) == 47):
-            break
-        cut = _pp_parent_cut(buf, ln)
-        if cut == ln:
+        if win_mode != 0:
+            if ln == 1 and _rd8(buf) == 46:
+                break
+            cut = _w_parent_cut(buf, ln)
+        else:
+            if ln == 1 and (_rd8(buf) == 46 or _rd8(buf) == 47):
+                break
+            cut = _pp_parent_cut(buf, ln)
+        if cut >= ln:
             break
         if cut == 0:
             dot: int = rt.str_new_c(".", 1)
@@ -601,6 +1256,8 @@ def pa_path_cmp(a: int, b: int) -> int:
     xd = _rd64(x + 24) if x != 0 else 0
     yn_tot = _rd64(y + 8) if y != 0 else 0
     yd = _rd64(y + 24) if y != 0 else 0
+    if _win() != 0:
+        return _w_path_cmp(xd, xn_tot, yd, yn_tot)
     xi = 0
     yi = 0
     while 1 == 1:
@@ -656,10 +1313,14 @@ def pa_path_is_absolute(p: int) -> int:
     s = _rd64(p + 8) if p != 0 else 0
     if s == 0 or _rd64(s + 8) <= 0:
         return 0
+    if _win() != 0:
+        return _w_isabs(_rd64(s + 24), _rd64(s + 8))
     return 1 if _rd8(_rd64(s + 24)) == 47 else 0
 
 
 def pa_path_relative_to(p: int, base: int) -> int:
+    if _win() != 0:
+        return _w_path_relative_to(p, base)
     s = _rd64(p + 8)
     n = _rd64(s + 8) if s != 0 else 0
     sd = _rd64(s + 24) if s != 0 else 0

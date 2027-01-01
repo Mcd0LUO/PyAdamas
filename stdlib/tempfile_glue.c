@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #if defined(_WIN32)
 #include <windows.h>
+#include <direct.h>
 #include <io.h>
 #include <stdlib.h>
 #endif
