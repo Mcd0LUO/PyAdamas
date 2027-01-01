@@ -254,51 +254,16 @@ def tasks(args, directory):
         ctest_slots = 2 if n >= 8 else 1
         yield Lane("ctest", ctest_slots, ("ctest", "--test-dir", directory,
                    "--no-tests=error", "--output-on-failure", "-j", str(ctest_slots)))
+        if mode in ("merge", "full"):
+            # Run the 44 isolated codegen tests in parallel; schedule ahead of compile_suite
+            # so it launches alongside selfbuild/oracle on 24+ slot hosts.
+            cg_jobs = max(1, min(4, n // 6))
+            yield Lane("test_codegen", cg_jobs, (py, "bootstrap/test_codegen.py", compiler, "--jobs", str(cg_jobs)))
         suite_jobs = min(8, max(1, n // 2))
         suite_opts = ("--opt", "2") if mode in ("smoke", "quick") else ("--opt", "0", "--opt", "2")
         yield Lane("compile_suite", suite_jobs, (py, "tools/compile_suite.py",
                    "--compiler", str(compiler), "--runtime", str(rt),
                    "--jobs", str(suite_jobs), *suite_opts), min_jobs=(suite_jobs + 1) // 2)
-        if mode in ("merge", "full"):
-            # Serial unit tests: a 4-slot claim bought no wall time.
-            yield Lane("test_codegen", 1, (py, "bootstrap/test_codegen.py", compiler))
-        if mode in ("merge", "full"):
-            yield Lane("test_profile_short", 1, (py, "bootstrap/test_profile_short.py"))
-            yield Lane("test_memoryssa", 1, (py, "bootstrap/test_memoryssa.py"))
-            yield Lane("test_sccp", 1, (py, "bootstrap/test_sccp.py"))
-            yield Lane("test_gvn_dse", 1, (py, "bootstrap/test_gvn_dse.py"))
-            yield Lane("test_gvn_fields_native", 1, (py, "bootstrap/test_gvn_fields_native.py", compiler))
-            yield Lane("test_call_effects", 1, (py, "bootstrap/test_call_effects.py"))
-            yield Lane("test_dse_paths", 1, (py, "bootstrap/test_dse_paths.py"))
-            yield Lane("test_dse_paths_native", 1, (py, "bootstrap/test_dse_paths_native.py", compiler))
-            yield Lane("test_escape", 1, (py, "bootstrap/test_escape.py"))
-            yield Lane("test_local_escape", 1, (py, "bootstrap/test_local_escape.py"))
-            yield Lane("test_escape_native", 1, (py, "bootstrap/test_escape_native.py", compiler))
-            yield Lane("test_local_escape_native", 1, (py, "bootstrap/test_local_escape_native.py", compiler))
-            yield Lane("test_ra_reuse", 1, (py, "bootstrap/test_ra_reuse.py"))
-            yield Lane("test_ra_reuse_native", 1, (py, "bootstrap/test_ra_reuse_native.py", compiler))
-            yield Lane("test_machine_schedule", 1, (py, "bootstrap/test_machine_schedule.py"))
-            yield Lane("test_machine_schedule_native", 1, (py, "bootstrap/test_machine_schedule_native.py", compiler))
-            yield Lane("test_pgo", 1, (py, "bootstrap/test_pgo.py"))
-            yield Lane("test_pgo_native", 1, (py, "bootstrap/test_pgo_native.py", compiler))
-            yield Lane("test_simd_loop", 1, (py, "bootstrap/test_simd_loop.py"))
-            yield Lane("test_simd_loop_native", 1, (py, "bootstrap/test_simd_loop_native.py", compiler))
-            yield Lane("test_lto", 1, (py, "bootstrap/test_lto.py"))
-            yield Lane("test_lto_native", 1, (py, "bootstrap/test_lto_native.py", compiler))
-            yield Lane("test_int_select", 1, (py, "bootstrap/test_int_select.py"))
-            yield Lane("test_int_select_native", 1, (py, "bootstrap/test_int_select_native.py", compiler))
-            yield Lane("test_float_window", 1, (py, "bootstrap/test_float_window.py"))
-            yield Lane("test_float_window_native", 1, (py, "bootstrap/test_float_window_native.py", compiler))
-            yield Lane("test_semantic_diff", 1, (py, "bootstrap/test_semantic_diff.py"))
-            yield Lane("semantic_diff", 1, (py, "bootstrap/semantic_diff.py", "--build-dir", directory,
-                                           "--seeds", "2", "--seconds", "120"))
-            yield Lane("test_resident_build", 1, (py, "tools/test_resident_build.py"))
-        for test in ("tests/test_train_splice.py", "tests/test_train_refs.py", "bootstrap/test_build.py",
-                     "bootstrap/test_arch_contracts.py", "bootstrap/test_bisect_passes.py",
-                     "bootstrap/test_bce_safety.py", "bootstrap/test_machine_contract.py",
-                     "bootstrap/test_module_init.py", "bootstrap/test_semantic_facts.py",
-                     "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
-            yield Lane(Path(test).stem, 1, (py, test))
         # Keep the audit models in one lane and share module imports.
         models = (
             "bootstrap.test_toolchain",
@@ -317,7 +282,58 @@ def tasks(args, directory):
             "bootstrap.test_module_cache",
             "tools.test_compile_suite", "tools.test_win_corpus",
         )
-        yield Lane("test_audit_models", 1, (py, "-B", "-m", "unittest", *models))
+        if mode in ("merge", "full"):
+            # Place long 1-slot lanes before short ones (LPT) so freed slots from
+            # layout/ctest/test_codegen start them early instead of leaving a tail
+            # competing with O0/O2 after selfbuild drains pending.
+            yield Lane("test_build", 1, (py, "bootstrap/test_build.py"))
+            yield Lane("test_audit_models", 1, (py, "-B", "-m", "unittest", *models))
+            yield Lane("semantic_diff", 1, (py, "bootstrap/semantic_diff.py", "--build-dir", directory,
+                                           "--seeds", "2", "--seconds", "120"))
+            yield Lane("test_bisect_passes", 1, (py, "bootstrap/test_bisect_passes.py"))
+            yield Lane("test_pgo_native", 1, (py, "bootstrap/test_pgo_native.py", compiler))
+            yield Lane("test_escape_native", 1, (py, "bootstrap/test_escape_native.py", compiler))
+            yield Lane("test_float_window_native", 1, (py, "bootstrap/test_float_window_native.py", compiler))
+            yield Lane("test_local_escape_native", 1, (py, "bootstrap/test_local_escape_native.py", compiler))
+            yield Lane("test_escape", 1, (py, "bootstrap/test_escape.py"))
+            yield Lane("test_train_refs", 1, (py, "tests/test_train_refs.py"))
+            yield Lane("test_ra_reuse_native", 1, (py, "bootstrap/test_ra_reuse_native.py", compiler))
+            yield Lane("test_gvn_fields_native", 1, (py, "bootstrap/test_gvn_fields_native.py", compiler))
+            yield Lane("test_local_escape", 1, (py, "bootstrap/test_local_escape.py"))
+            yield Lane("test_ra_reuse", 1, (py, "bootstrap/test_ra_reuse.py"))
+            yield Lane("test_profile_short", 1, (py, "bootstrap/test_profile_short.py"))
+            yield Lane("test_memoryssa", 1, (py, "bootstrap/test_memoryssa.py"))
+            yield Lane("test_sccp", 1, (py, "bootstrap/test_sccp.py"))
+            yield Lane("test_gvn_dse", 1, (py, "bootstrap/test_gvn_dse.py"))
+            yield Lane("test_call_effects", 1, (py, "bootstrap/test_call_effects.py"))
+            yield Lane("test_dse_paths", 1, (py, "bootstrap/test_dse_paths.py"))
+            yield Lane("test_dse_paths_native", 1, (py, "bootstrap/test_dse_paths_native.py", compiler))
+            yield Lane("test_machine_schedule", 1, (py, "bootstrap/test_machine_schedule.py"))
+            yield Lane("test_machine_schedule_native", 1, (py, "bootstrap/test_machine_schedule_native.py", compiler))
+            yield Lane("test_pgo", 1, (py, "bootstrap/test_pgo.py"))
+            yield Lane("test_simd_loop", 1, (py, "bootstrap/test_simd_loop.py"))
+            yield Lane("test_simd_loop_native", 1, (py, "bootstrap/test_simd_loop_native.py", compiler))
+            yield Lane("test_lto", 1, (py, "bootstrap/test_lto.py"))
+            yield Lane("test_lto_native", 1, (py, "bootstrap/test_lto_native.py", compiler))
+            yield Lane("test_int_select", 1, (py, "bootstrap/test_int_select.py"))
+            yield Lane("test_int_select_native", 1, (py, "bootstrap/test_int_select_native.py", compiler))
+            yield Lane("test_float_window", 1, (py, "bootstrap/test_float_window.py"))
+            yield Lane("test_semantic_diff", 1, (py, "bootstrap/test_semantic_diff.py"))
+            yield Lane("test_resident_build", 1, (py, "tools/test_resident_build.py"))
+            for test in ("tests/test_train_splice.py",
+                         "bootstrap/test_arch_contracts.py",
+                         "bootstrap/test_bce_safety.py", "bootstrap/test_machine_contract.py",
+                         "bootstrap/test_module_init.py", "bootstrap/test_semantic_facts.py",
+                         "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
+                yield Lane(Path(test).stem, 1, (py, test))
+        else:
+            for test in ("tests/test_train_splice.py", "tests/test_train_refs.py", "bootstrap/test_build.py",
+                         "bootstrap/test_arch_contracts.py", "bootstrap/test_bisect_passes.py",
+                         "bootstrap/test_bce_safety.py", "bootstrap/test_machine_contract.py",
+                         "bootstrap/test_module_init.py", "bootstrap/test_semantic_facts.py",
+                         "tools/test_selfhost_standalone.py", "bootstrap/test_gate.py"):
+                yield Lane(Path(test).stem, 1, (py, test))
+            yield Lane("test_audit_models", 1, (py, "-B", "-m", "unittest", *models))
     # Merge keeps the full CTest/oracle/layout coverage but trims the two
     # elastic corpus lanes to the checked-in REQUIRED+EXTRA core.  Light and
     # release retain the complete timing-sensitive corpus.

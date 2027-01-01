@@ -1,4 +1,5 @@
 """End-to-end single-file codegen tests against the selected native compiler."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 import build
@@ -1249,8 +1251,61 @@ print(loop(100))
                 self.assertIn("ldr x9, [x9]", asm)
 
 
+def _run_parallel_tests(jobs):
+    names = unittest.defaultTestLoader.getTestCaseNames(CodegenTests)
+    if jobs <= 1 or len(names) <= 1:
+        unittest.main()
+        return
+    t0 = time.monotonic()
+
+    def run_one(name):
+        proc = subprocess.run(
+            [sys.executable, __file__, str(COMPILER), f"CodegenTests.{name}"],
+            capture_output=True, text=True,
+        )
+        return name, proc.returncode, proc.stdout, proc.stderr
+
+    failed = []
+    with ThreadPoolExecutor(max_workers=min(jobs, len(names))) as pool:
+        for name, rc, out, err in pool.map(run_one, names):
+            if rc == 0:
+                sys.stderr.write(".")
+                sys.stderr.flush()
+            else:
+                sys.stderr.write("F")
+                sys.stderr.flush()
+                failed.append((name, rc, out, err))
+    elapsed = time.monotonic() - t0
+    sys.stderr.write("\n")
+    for name, rc, out, err in failed:
+        sys.stderr.write(f"=== FAIL CodegenTests.{name} (rc={rc}) ===\n{out}{err}\n")
+    sys.stderr.write("-" * 70 + f"\nRan {len(names)} tests in {elapsed:.3f}s (jobs={min(jobs, len(names))})\n\n")
+    if failed:
+        sys.stderr.write(f"FAILED (failures={len(failed)})\n")
+        sys.exit(1)
+    sys.stderr.write("OK\n")
+
+
 COMPILER = Path(os.environ.get("PYADAMAS_BUILD_DIR", "build/native")).resolve() / "pyadamas"
 if __name__ == "__main__":
-    if len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
-        COMPILER = Path(sys.argv.pop(1)).resolve()
-    unittest.main()
+    argv = sys.argv[1:]
+    jobs = 1
+    rest = []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--jobs" and i + 1 < len(argv):
+            jobs = max(1, int(argv[i + 1]))
+            i += 2
+        elif argv[i].startswith("--jobs="):
+            jobs = max(1, int(argv[i].split("=", 1)[1]))
+            i += 1
+        else:
+            rest.append(argv[i])
+            i += 1
+    if rest and not rest[0].startswith("-"):
+        COMPILER = Path(rest.pop(0)).resolve()
+    sys.argv = [sys.argv[0], *rest]
+    if jobs > 1 and not rest:
+        _run_parallel_tests(jobs)
+    else:
+        unittest.main()
