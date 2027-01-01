@@ -131,7 +131,7 @@ static PyAdamasRc* gc_tab_find(uintptr_t v) {
 }
 
 void gc_mark(uintptr_t v) {
-    if (!v) return;
+    if (v < 65536) return;
     /* Conservative scans may see tagged heap pointers; untag before lookup. */
     if (pa_nanbox_is_ptr((int64_t)v))
         v = (uintptr_t)pa_nanbox_untag_ptr((int64_t)v);
@@ -326,11 +326,12 @@ void gc_scan_object(PyAdamasRc* h) {
                 for (int64_t i = 0; i < c[1]; ++i) gc_mark_direct((uintptr_t)c[2 + i]);
                 break;
             }
-            for (int64_t off = 0; off + (int64_t)sizeof(uintptr_t) <= h->size;
+            int64_t off0 = (h->kind == PYADAMAS_RC_INSTANCE) ? (int64_t)sizeof(uintptr_t) : 0;
+            for (int64_t off = off0; off + (int64_t)sizeof(uintptr_t) <= h->size;
                  off += (int64_t)sizeof(uintptr_t)) {
                 uintptr_t v;
                 memcpy(&v, (const char*)p + off, sizeof v);
-                gc_mark(v);
+                if (v >= 65536) gc_mark(v);
             }
             break;
         }
