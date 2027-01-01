@@ -822,16 +822,20 @@ def _sm_join(s_a: int, parts: int) -> int:
         rt.pa_rc_inc(only)
         return only
     if rt.pa_rt_join_flat != 0 and slen == 0 and plen > 0:
-        first = _rd64(pdata)
-        if _rd64(first + 8) == 1:
+        lw: ptr[int] = parts
+        pdata_p: ptr[int] = lw[2]
+        first_w: ptr[int] = pdata_p[0]
+        if first_w[1] == 1:
             out = _output(plen)
-            w = _rd64(out + 24)
+            ow: ptr[int] = out
+            out_b: ptr[u8] = ow[3]
             i = 0
             while i < plen:
-                part = _rd64(pdata + i * 8)
-                if _rd64(part + 8) != 1:
+                pw: ptr[int] = pdata_p[i]
+                if pw[1] != 1:
                     break
-                _wr8(w + i, _rd8(_rd64(part + 24)))
+                dp: ptr[u8] = pw[3]
+                out_b[i] = dp[0]
                 i += 1
             if i == plen:
                 return _publish(out, plen)

@@ -582,16 +582,158 @@ def opt_fold_func(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
     return res
 
 
+OPT_CONST_GLOBAL_SAFE_RT: list[str] = [
+    "pa_recursion_guard", "pa_rc_inc", "pa_rc_inc_slow", "pa_rc_dec", "pa_rc_dec_slow",
+    "pa_rc_temp", "pa_rc_temp_take", "pa_rc_mark", "pa_rc_cleanup",
+    "pa_os_path_abspath", "pa_gc_init", "pa_rc_stats_init", "pa_register_literals",
+    "pa_static_strs_init", "pa_sys_set_args", "pa_debug_register",
+    "pa_disable_unknown_index", "pa_dyn_register_meta",
+]
+
+
+def opt_prop_const_globals(m: IRModule) -> int:
+    """Propagate single-assignment module-level int constants from __pa_main entry."""
+    ng: int = len(m.globals)
+    if ng == 0:
+        return 0
+    entry_fi: int = -1
+    fi: int = 0
+    while fi < len(m.funcs):
+        if m.funcs[fi].label == "__pa_main":
+            entry_fi = fi
+            break
+        fi += 1
+    if entry_fi < 0:
+        return 0
+    ef: IRFunc = m.funcs[entry_fi]
+    if len(ef.blocks) == 0:
+        return 0
+    # Reject if any block branches back to the entry block.
+    bi: int = 0
+    while bi < len(ef.blocks):
+        insts0: list[IRInst] = ef.blocks[bi].insts
+        if len(insts0) > 0:
+            tgs: list[int] = ir_inst_bb_targets(insts0[len(insts0) - 1])
+            ti: int = 0
+            while ti < len(tgs):
+                if tgs[ti] == 0:
+                    return 0
+                ti += 1
+        bi += 1
+    store_cnt: list[int] = []
+    addr_taken: list[int] = []
+    gval: list[str] = []
+    gdef_ii: list[int] = []
+    gi: int = 0
+    while gi < ng:
+        store_cnt.append(0)
+        addr_taken.append(0)
+        gval.append("")
+        gdef_ii.append(-1)
+        gi += 1
+    fi = 0
+    while fi < len(m.funcs):
+        fn: IRFunc = m.funcs[fi]
+        bi = 0
+        while bi < len(fn.blocks):
+            insts1: list[IRInst] = fn.blocks[bi].insts
+            ii: int = 0
+            while ii < len(insts1):
+                ins1: IRInst = insts1[ii]
+                if ins1.op == "store.global":
+                    g1: int = ins1.operands.global_id
+                    if g1 >= 0 and g1 < ng:
+                        store_cnt[g1] += 1
+                elif ins1.op == "global.addr":
+                    g1 = ins1.operands.global_id
+                    if g1 >= 0 and g1 < ng:
+                        addr_taken[g1] = 1
+                ii += 1
+            bi += 1
+        fi += 1
+    b0: list[IRInst] = ef.blocks[0].insts
+    env: int = ir_func_vreg_count(ef)
+    endefs: list[int] = opt_count_defs(ef, env)
+    vconst: list[str] = []
+    vi: int = 0
+    while vi < env:
+        vconst.append("")
+        vi += 1
+    read_before: list[int] = []
+    gi = 0
+    while gi < ng:
+        read_before.append(0)
+        gi += 1
+    found: int = 0
+    ii0: int = 0
+    while ii0 < len(b0):
+        ins0: IRInst = b0[ii0]
+        op0: str = ins0.op
+        if op0 == "const.int" and ins0.dst >= 0 and ins0.dst < env:
+            if endefs[ins0.dst] == 1 and ins0.typ == "int" and ins0.operands.immediate != "":
+                vconst[ins0.dst] = ins0.operands.immediate
+        elif op0 == "load.global":
+            g0: int = ins0.operands.global_id
+            if g0 >= 0 and g0 < ng:
+                read_before[g0] = 1
+        elif op0 == "store.global":
+            g0 = ins0.operands.global_id
+            if (g0 >= 0 and g0 < ng and m.globals[g0].ty == "int" and
+                    store_cnt[g0] == 1 and addr_taken[g0] == 0 and
+                    read_before[g0] == 0 and len(ins0.uses) == 1):
+                src0: int = ins0.uses[0]
+                if src0 >= 0 and src0 < env and vconst[src0] != "":
+                    gval[g0] = vconst[src0]
+                    gdef_ii[g0] = ii0
+                    found += 1
+        elif op0 == "call.rt":
+            if ir_op_in(OPT_CONST_GLOBAL_SAFE_RT, ins0.operands.symbol) == 0:
+                break
+        elif op0 in ("call", "call.direct", "call.extern", "vcall",
+                     "vcall.static", "super.vcall", "setjmp",
+                     "gen.yield", "gen.await", "try.begin", "raise"):
+            break
+        ii0 += 1
+    if found == 0:
+        return 0
+    replaced: int = 0
+    fi = 0
+    while fi < len(m.funcs):
+        fn2: IRFunc = m.funcs[fi]
+        fn_changed: int = 0
+        bi = 0
+        while bi < len(fn2.blocks):
+            insts2: list[IRInst] = fn2.blocks[bi].insts
+            ii = 0
+            while ii < len(insts2):
+                ins2: IRInst = insts2[ii]
+                if ins2.op == "load.global" and ins2.dst >= 0 and ins2.typ == "int":
+                    g2: int = ins2.operands.global_id
+                    if g2 >= 0 and g2 < ng and gval[g2] != "":
+                        if fi != entry_fi or bi != 0 or ii > gdef_ii[g2]:
+                            ir_set_number(ins2, ins2.dst, "const.int", gval[g2])
+                            replaced += 1
+                            fn_changed = 1
+                ii += 1
+            bi += 1
+        if fn_changed == 1:
+            ir_function_analyses(m, fi).invalidate_values()
+        fi += 1
+    return replaced
+
+
 def opt_pass_fold(m: IRModule) -> list[int]:
     """Run constant folding, branch simplification, and pure DCE on ``m``.
 
     Mutates ``m`` in place and accumulates deltas into ``m.stats.fold``.
     Returns ``[folded, branches, deleted, changed_funcs]``; no RC changes.
     """
-    folded: int = 0
+    folded: int = opt_prop_const_globals(m)
     branches: int = 0
     deleted: int = 0
     changed_funcs: int = 0
+    if folded > 0:
+        changed_funcs = 1
     fi: int = 0
     while fi < len(m.funcs):
         r: list[int] = opt_fold_func(m.funcs[fi], ir_function_analyses(m, fi))
