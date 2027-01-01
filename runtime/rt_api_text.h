@@ -126,6 +126,7 @@ void pa_print_lock(void);
 void pa_print_unlock(void);
 
 PyAdamasStr* pa_str_concat_i64(PyAdamasStr* prefix, int64_t v);
+PyAdamasStr* pa_i64_concat_str(int64_t v, PyAdamasStr* suffix);
 
 int64_t pa_interp_conv(int64_t i);
 int64_t pa_interp_expr(int64_t i);

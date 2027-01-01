@@ -249,7 +249,7 @@ def strvec_private(m: Module, f: Func, slot: int, defs: list[int], succ: list[li
                     val: int = op.uses[1]
                     if f.def_count[val] == 1:
                         src: Inst = f.blocks[f.def_block[val]].insts[defs[val]]
-                        if src.op == "bin.add" or (src.op == "call.rt" and src.rt == "pa_str_concat_i64"):
+                        if src.op == "bin.add" or (src.op == "call.rt" and (src.rt == "pa_str_concat_i64" or src.rt == "pa_i64_concat_str")):
                             useful = True
                     writes += 1
                 else:

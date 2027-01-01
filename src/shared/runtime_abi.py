@@ -104,7 +104,7 @@ RT_PROTOTYPES: list[str] = [
     "piiiii pa_dict_new",
     "piiiiii pa_datetime_new",
     "piipp pa_class_new",
-    "pip pa_fmt_bool pa_fmt_i64 pa_fmt_u64",
+    "pip pa_fmt_bool pa_fmt_i64 pa_fmt_u64 pa_i64_concat_str",
     "pipiip pa_json_dumps",
     "pp pa_asyncgen_aclose pa_asyncgen_anext pa_asyncio_task_exception pa_attr_dict_view pa_b64decode "
     "pa_big_abs pa_big_neg pa_big_not pa_big_str pa_bytes_decode pa_bytes_from_list pa_bytes_fromhex "

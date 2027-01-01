@@ -649,6 +649,7 @@ pa_heap_per_m_fast
 pa_heap_per_m_mode
 pa_heap_route_free
 pa_host_urandom
+pa_i64_concat_str
 pa_i64_to_buf
 pa_import_module
 pa_in_user_del

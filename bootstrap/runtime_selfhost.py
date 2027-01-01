@@ -548,7 +548,7 @@ P2_PUBLIC_ALIASES = set(P2_PUBLICS) | set(P2_FALLBACKS)
 # Buffer helpers are only called from C, not directly from generated functions.
 PROBE_ONLY_ALIASES = {"pa_i64_to_buf", "pa_u64_to_buf"}
 # Lowering emits these integer min/max calls only at O2; O2 fusion emits concat_i64.
-O2_ONLY_ALIASES = {"pa_list_min_i64", "pa_list_max_i64", "pa_str_concat_i64"}
+O2_ONLY_ALIASES = {"pa_list_min_i64", "pa_list_max_i64", "pa_str_concat_i64", "pa_i64_concat_str"}
 # Additional private kernels share both existing method entry points.
 SHARED_METHOD_KERNELS = ("rt_case", "rt_trim", "rt_replace", "rt_kmp", "rt_run_end")
 METHOD_KERNELS = (*SHARED_METHOD_KERNELS, "rt_cp_index")

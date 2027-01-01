@@ -84,14 +84,37 @@ def text_decimal_pairs(f: Func, nv: int) -> None:
                 add: Inst = ops[i+2]
                 if (defs[u] == 1 and types[u] == "int" and defs[t] == 1 and count[t] == 2 and
                         hold.op == "call.rt" and hold.rt == "pa_rc_temp" and len(hold.uses) == 1 and hold.uses[0] == t and
-                        add.op == "bin.add" and add.typ == "str" and len(add.uses) == 2 and add.uses[1] == t and
-                        defs[add.uses[0]] == 1 and types[add.uses[0]] == "str"):
+                        add.op == "bin.add" and add.typ == "str" and len(add.uses) == 2 and
+                        add.uses[1] == t and defs[add.uses[0]] == 1 and types[add.uses[0]] == "str"):
                     add.op = "call.rt"
                     add.rt = "pa_str_concat_i64"
                     add.uses[1] = u
                     out.append(add)
                     i += 3
                     continue
+                if (defs[u] == 1 and types[u] == "int" and defs[t] == 1 and count[t] == 2 and
+                        hold.op == "call.rt" and hold.rt == "pa_rc_temp" and len(hold.uses) == 1 and hold.uses[0] == t and
+                        add.op == "bin.add" and add.typ == "str" and len(add.uses) == 2 and
+                        add.uses[0] == t and defs[add.uses[1]] == 1 and types[add.uses[1]] == "str"):
+                    add.op = "call.rt"
+                    add.rt = "pa_i64_concat_str"
+                    add.uses[0] = u
+                    out.append(add)
+                    i += 3
+                    continue
+                if (i+3 < len(ops) and defs[u] == 1 and types[u] == "int" and defs[t] == 1 and count[t] == 2 and
+                        hold.op == "call.rt" and hold.rt == "pa_rc_temp" and len(hold.uses) == 1 and hold.uses[0] == t and
+                        add.op == "const.str" and add.dst >= 0 and defs[add.dst] == 1 and types[add.dst] == "str"):
+                    add2: Inst = ops[i+3]
+                    if (add2.op == "bin.add" and add2.typ == "str" and len(add2.uses) == 2 and
+                            add2.uses[0] == t and add2.uses[1] == add.dst):
+                        add2.op = "call.rt"
+                        add2.rt = "pa_i64_concat_str"
+                        add2.uses[0] = u
+                        out.append(add)
+                        out.append(add2)
+                        i += 4
+                        continue
             out.append(conv)
             i += 1
         if len(out) != len(ops):

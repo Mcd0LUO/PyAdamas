@@ -89,6 +89,15 @@ def _u64_write_dec(dst_addr: int, ln: int, mag: int) -> None:
     dst: ptr[u8] = dst_addr
     pos = ln
     u = mag
+    if u >= 0:
+        while True:
+            q = u // 10
+            pos -= 1
+            dst[pos] = 48 + (u - q * 10)
+            u = q
+            if u == 0:
+                break
+        return
     while True:
         r = _u64_rem(u, 10)
         u = _u64_div(u, 10)
@@ -193,6 +202,64 @@ def pa_str_concat_i64(prefix_addr: int, v: int) -> int:
         p: ptr[u8] = sd + plen
         p[0] = 45
     _wr64(s, ppub + digits)
+    return s
+
+
+def pa_i64_concat_str(v: int, suffix_addr: int) -> int:
+    if _nb_is_int(v) != 0:
+        v = _nb_untag_int(v)
+    sw: ptr[int] = suffix_addr
+    spub: int = sw[0]
+    slen: int = sw[1]
+    if v >= 0 and v < 10 and slen == 1:
+        s1: int = rt.str_alloc_raw(2)
+        ow1: ptr[int] = s1
+        dp1: ptr[u8] = ow1[3]
+        sp1: ptr[u8] = sw[3]
+        dp1[0] = 48 + v
+        dp1[1] = sp1[0]
+        ow1[0] = 2
+        return s1
+    neg = 1 if v < 0 else 0
+    mag = (-(v + 1)) + 1 if neg != 0 else v
+    digits = 1
+    if v >= 0 and v < 10000:
+        if v >= 1000:
+            digits = 4
+        elif v >= 100:
+            digits = 3
+        elif v >= 10:
+            digits = 2
+    else:
+        digits = _u64_dec_digits(mag) + neg
+    if slen > 9223372036854775807 - digits:
+        rt.panic_c("string too large")
+    s: int = rt.str_alloc_raw(digits + slen)
+    ow: ptr[int] = s
+    sd: int = ow[3]
+    if v >= 0 and v < 10000:
+        out_b: ptr[u8] = sd
+        pos = digits
+        u = v
+        while True:
+            q = u // 10
+            pos -= 1
+            out_b[pos] = 48 + (u - q * 10)
+            u = q
+            if u == 0:
+                break
+    else:
+        _u64_write_dec(sd, digits, mag)
+        if neg != 0:
+            p: ptr[u8] = sd
+            p[0] = 45
+    if slen == 1:
+        dp: ptr[u8] = sd + digits
+        sp: ptr[u8] = sw[3]
+        dp[0] = sp[0]
+    elif slen > 0:
+        rt.memcpy(sd + digits, sw[3], slen)
+    ow[0] = digits + spub
     return s
 
 

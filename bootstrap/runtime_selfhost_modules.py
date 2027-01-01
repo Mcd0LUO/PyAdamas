@@ -266,7 +266,7 @@ RUNTIME_MODULES = (
         "source": SELFHOST_DIR / "str_numconv_mod.py",
         "exports": (
             "pa_i64_to_buf", "pa_u64_to_buf",
-            "pa_str_from_i64", "pa_str_from_u64", "pa_str_concat_i64",
+            "pa_str_from_i64", "pa_str_from_u64", "pa_str_concat_i64", "pa_i64_concat_str",
             "pa_int_to_base", "pa_uint_to_base", "pa_round_i64",
             "pa_float_fromhex", "format_double", "pa_str_from_f64",
             "pa_str_to_i64", "pa_str_to_f64",
