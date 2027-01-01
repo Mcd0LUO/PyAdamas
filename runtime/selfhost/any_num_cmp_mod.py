@@ -1183,6 +1183,17 @@ def pa_any_arith(op: int, a: int, b: int, desc_a: int, desc_b: int) -> int:
 
 def pa_any_arith_t_v(op: int, a: int, tag_a: int, b: int, tag_b: int,
                      reuse_ok: int, out_tag: int) -> int:
+    # Fast path for small non-negative ints in untyped/int arithmetic (+, -, *):
+    # avoids _dec_tag_kind/_unknown_is_heap probes and guarantees no int64 overflow.
+    if (rt.pa_nanbox_on == 0 and rt.pa_nanbox_int_tag == 0 and rt.pa_any_stats_on == 0
+            and op <= 2 and (tag_a == 0 or tag_a == 1) and (tag_b == 0 or tag_b == 1)
+            and a >= 0 and a < 65536 and b >= 0 and b < 65536):
+        _wr64(out_tag, 1)
+        if op == 0:
+            return a + b
+        if op == 1:
+            return a - b
+        return a * b
     xk = _dec_tag_kind(a, tag_a)
     xw = _dec_tag_word(a, tag_a, xk)
     yk = _dec_tag_kind(b, tag_b)

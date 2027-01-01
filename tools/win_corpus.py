@@ -374,7 +374,7 @@ def main(argv=None) -> int:
     ap.add_argument("--compiler", type=Path, default=ROOT / "build/win/pyadamas.exe")
     ap.add_argument("--runtime", type=Path, help="默认取编译器同目录 rt_win64_full.a")
     ap.add_argument("--opt", type=int, choices=(0, 2, 3), default=2)
-    ap.add_argument("--jobs", type=int, default=min(8, os.cpu_count() or 4))
+    ap.add_argument("--jobs", type=int, default=min(16, os.cpu_count() or 4))
     ap.add_argument("--timeout", type=int, default=30)
     ap.add_argument("--compile-timeout", type=int, default=180)
     ap.add_argument("--subset", choices=("micro", "smoke"))
@@ -461,8 +461,11 @@ def main(argv=None) -> int:
         if len(items) < 2:
             single_srcs.extend(src for src, _, _ in items)
             continue
-        k = max(args.jobs if len(items) >= args.jobs else 1,
-                (len(items) + args.bundle_size - 1) // args.bundle_size)
+        # Pack small env groups into one bundle instead of fragmenting them into
+        # jobs tiny 1-2 case builds; only enforce args.jobs-way split on large groups.
+        k = (len(items) + args.bundle_size - 1) // args.bundle_size
+        if len(items) >= args.jobs * 4:
+            k = max(args.jobs, k)
         k = min(k, len(items))
         buckets: list[list[tuple]] = [[] for _ in range(k)]
         loads = [0] * k

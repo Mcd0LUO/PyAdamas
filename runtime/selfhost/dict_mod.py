@@ -356,24 +356,26 @@ def dict_hash_value(kind: int, v: int) -> int:
     if kind == 2:
         return _float_hash_bits(v)
     if kind == 3 or kind == 9 or kind == -1:
-        ivp: int = rt.malloc(8)
-        if _key_int_value(v, ivp) != 0:
+        # Fast paths avoid malloc(8) for immediate ints, strings, and floats in unknown-typed dicts.
+        if _is_heap_val(v) == 0:
+            h = mix64(v)
+            return h if h != 0 else 1
+        if _key_is_kind(v, 0) != 0:
+            return _dict_str_hash(v)
+        if _key_is_kind(v, 8) != 0:
+            return _float_hash_bits(_rd64(v))
+        if kind != 9 and _key_is_kind(v, 5) != 0:
+            hv = _instance_hash(v)
+            return hv if hv != 0 else 1
+        if rt.rc_index_off == 0 and rt.pa_any_intlike_box_value(v, 0) != 0:
+            ivp: int = rt.malloc(8)
+            _key_int_value(v, ivp)
             iv = _rd64(ivp)
             rt.free(ivp)
             h = mix64(iv)
             return h if h != 0 else 1
-        if _key_is_kind(v, 8) != 0:
-            fb = _rd64(v)
-            rt.free(ivp)
-            return _float_hash_bits(fb)
-        if _key_is_kind(v, 0) != 0:
-            rt.free(ivp)
-            return _dict_str_hash(v)
-        if kind != 9 and _key_is_kind(v, 5) != 0:
-            rt.free(ivp)
-            hv = _instance_hash(v)
-            return hv if hv != 0 else 1
         if _key_is_kind(v, 9) != 0:
+            ivp: int = rt.malloc(8)
             if _big_fits_i64(v, ivp) != 0:
                 iv = _rd64(ivp)
                 rt.free(ivp)
@@ -386,7 +388,9 @@ def dict_hash_value(kind: int, v: int) -> int:
             rt.free(ivp)
             h = _big_hash(v)
             return h if h != 0 else 1
-        rt.free(ivp)
+        h = mix64(v)
+        return h if h != 0 else 1
+    if rt.rc_index_off != 0 or _is_heap_val(v) == 0 or rt.pa_any_intlike_box_value(v, 0) == 0:
         h = mix64(v)
         return h if h != 0 else 1
     ivp = rt.malloc(8)
@@ -456,7 +460,7 @@ def _hash_key(d: int, key: int) -> int:
     if k == 0:
         # In exact-RC mode (rc_index_off != 0) no boxed PaAnyInt can exist, and
         # probing arbitrary 16-byte-aligned ints via pa_unknown_is_heap_slow dereferences them.
-        if rt.rc_index_off == 0 and (key < 0 or key >= 65536):
+        if rt.rc_index_off == 0 and (key < 0 or key >= 65536) and rt.pa_any_int_box_value(key, 0) != 0:
             ivp: int = rt.malloc(8)
             if rt.pa_any_int_box_value(key, ivp) != 0:
                 iv = _rd64(ivp)
@@ -534,7 +538,8 @@ def _lookup(d: int, key: int, h: int) -> int:
     return _lookup_kind(d, key, h, _rd32(d + 64))
 
 
-def _lookup_place(d: int, key: int, h: int, place_a: int) -> int:
+# Returns entry index >= 0 if found, or -(insert_slot + 1) < 0 if absent.
+def _lookup_place(d: int, key: int, h: int) -> int:
     restarts: int = 0
     while restarts < 16:
         icap = _rd32(d + 36)
@@ -548,8 +553,7 @@ def _lookup_place(d: int, key: int, h: int, place_a: int) -> int:
         while 1 == 1:
             slot = _rd32(index + i * 4)
             if slot == 0:
-                _wr64(place_a, tomb if tomb >= 0 else i)
-                return -1
+                return -(tomb if tomb >= 0 else i) - 1
             if slot != -1 and _idx_tag_eq(slot, h) != 0:
                 e = _idx_entry(slot)
                 ent = entries + e * 32
@@ -564,6 +568,7 @@ def _lookup_place(d: int, key: int, h: int, place_a: int) -> int:
                 tomb = i
             i = (i + 1) & mask
         if changed == 0:
+            rt.pa_raise_c("RuntimeError", "dictionary full during lookup")
             return -1
         restarts += 1
     rt.pa_raise_c("RuntimeError", "dictionary changed during lookup")
@@ -1030,7 +1035,7 @@ def pa_dict_new(key_kind: int, key_own: int, val_own: int, hash_slot: int, eq_sl
 def pa_dict_set(d: int, key: int, val: int) -> None:
     kk = _rd32(d + 64)
     if rt.rc_index_off == 0 and _rd64(d + 80) < 0 and _rd64(d + 88) < 0:
-        if kk == 0 or kk == 3 or kk == 9:
+        if (kk == 0 or kk == 3 or kk == 9) and rt.pa_any_int_box_value(key, 0) != 0:
             ivp: int = rt.malloc(8)
             if rt.pa_any_int_box_value(key, ivp) != 0:
                 old_k = key
@@ -1043,11 +1048,7 @@ def pa_dict_set(d: int, key: int, val: int) -> None:
         _gc_insert_barrier(val)
     _note_heap(d, key, val)
     h = _hash_key(d, key)
-    place_a: int = rt.malloc(8)
-    _wr64(place_a, 0)
-    e = _lookup_place(d, key, h, place_a)
-    place = _rd64(place_a)
-    rt.free(place_a)
+    e = _lookup_place(d, key, h)
     if e >= 0:
         ent = _rd64(d + 8) + e * 32
         old = _rd64(ent + 16)
@@ -1057,6 +1058,7 @@ def pa_dict_set(d: int, key: int, val: int) -> None:
         _own_dec(ko, key)
         _own_dec(vo, old)
         return
+    place = -e - 1
     ln = _rd64(d + 0)
     itomb = _rd32(d + 44)
     icap = _rd32(d + 36)

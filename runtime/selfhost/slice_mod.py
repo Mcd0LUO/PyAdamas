@@ -220,6 +220,60 @@ def slice_bounds(length: int, start: int, stop: int, step: int,
     _wr64(out_step, step)
 
 
+def _slice_norm_step(step: int) -> int:
+    if step == (-9223372036854775807 - 1):
+        return 1
+    if step == 0:
+        rt.pa_raise_c("ValueError", "slice step cannot be zero")
+    return step
+
+
+def _slice_norm_start(length: int, start: int, step: int) -> int:
+    has_start = 1 if start != (-9223372036854775807 - 1) else 0
+    if step > 0:
+        if has_start == 0:
+            return 0
+        if start < 0:
+            start += length
+        if start < 0:
+            return 0
+        if start > length:
+            return length
+        return start
+    if has_start == 0:
+        return length - 1
+    if start < 0:
+        start += length
+    if start < 0:
+        return -1
+    if start >= length:
+        return length - 1
+    return start
+
+
+def _slice_norm_stop(length: int, stop: int, step: int) -> int:
+    has_stop = 1 if stop != (-9223372036854775807 - 1) else 0
+    if step > 0:
+        if has_stop == 0:
+            return length
+        if stop < 0:
+            stop += length
+        if stop < 0:
+            return 0
+        if stop > length:
+            return length
+        return stop
+    if has_stop == 0:
+        return -1
+    if stop < 0:
+        stop += length
+    if stop < 0:
+        return -1
+    if stop >= length:
+        return length - 1
+    return stop
+
+
 def slice_total(start: int, stop: int, step: int) -> int:
     if step > 0:
         if start >= stop:
@@ -665,12 +719,10 @@ def pa_list_repeat(l: int, n: int) -> int:
 
 
 def pa_list_slice(src: int, start: int, stop: int, step: int) -> int:
-    bb: int = rt.malloc(24)
-    slice_bounds(_rd64(src), start, stop, step, bb, bb + 8, bb + 16)
-    lo = _rd64(bb)
-    hi = _rd64(bb + 8)
-    st = _rd64(bb + 16)
-    rt.free(bb)
+    slen = _rd64(src)
+    st = _slice_norm_step(step)
+    lo = _slice_norm_start(slen, start, st)
+    hi = _slice_norm_stop(slen, stop, st)
     count = slice_total(lo, hi, st)
     ek = _rd64(src + 24)
     out: int = rt.pa_list_new(count, ek)
@@ -680,6 +732,17 @@ def pa_list_slice(src: int, start: int, stop: int, step: int) -> int:
     od = _rd64(out + 16)
     if (ek == 0 or ek == 4) and st == 1:
         rt.memcpy(od, sd + lo * 8, count * 8)
+        _wr64(out, count)
+        return out
+    if ek == 1 and st == 1:
+        rt.memcpy(od, sd + lo * 8, count * 8)
+        i = 0
+        while i < count:
+            v = _rd64(od + i * 8)
+            if v != 0:
+                _gc_insert_barrier(v)
+                rt.pa_rc_inc(v)
+            i += 1
         _wr64(out, count)
         return out
     sk = _list_kind_heap(ek)
@@ -704,12 +767,9 @@ def pa_list_slice(src: int, start: int, stop: int, step: int) -> int:
 
 def pa_list_slice_assign(dst: int, start: int, stop: int, step: int, src: int) -> None:
     dlen = _rd64(dst)
-    bb: int = rt.malloc(24)
-    slice_bounds(dlen, start, stop, step, bb, bb + 8, bb + 16)
-    lo = _rd64(bb)
-    hi = _rd64(bb + 8)
-    st = _rd64(bb + 16)
-    rt.free(bb)
+    st = _slice_norm_step(step)
+    lo = _slice_norm_start(dlen, start, st)
+    hi = _slice_norm_stop(dlen, stop, st)
     if st > 0 and lo > hi:
         hi = lo
     n = slice_total(lo, hi, st)
@@ -819,12 +879,9 @@ def pa_list_slice_assign(dst: int, start: int, stop: int, step: int, src: int) -
 
 def pa_list_slice_del(dst: int, start: int, stop: int, step: int) -> None:
     dlen = _rd64(dst)
-    bb: int = rt.malloc(24)
-    slice_bounds(dlen, start, stop, step, bb, bb + 8, bb + 16)
-    lo = _rd64(bb)
-    hi = _rd64(bb + 8)
-    st = _rd64(bb + 16)
-    rt.free(bb)
+    st = _slice_norm_step(step)
+    lo = _slice_norm_start(dlen, start, st)
+    hi = _slice_norm_stop(dlen, stop, st)
     if (st > 0 and lo >= hi) or (st < 0 and lo <= hi):
         return
     kind = _rd64(dst + 24)

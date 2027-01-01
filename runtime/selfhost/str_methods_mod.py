@@ -471,6 +471,60 @@ def _slice_bounds(length: int, start: int, stop: int, step: int, out_a: int) -> 
     _wr64(out_a + 16, step)
 
 
+def _slice_norm_step(step: int) -> int:
+    if step == (-9223372036854775807 - 1):
+        return 1
+    if step == 0:
+        rt.pa_raise_c("ValueError", "slice step cannot be zero")
+    return step
+
+
+def _slice_norm_start(length: int, start: int, step: int) -> int:
+    has_start = 1 if start != (-9223372036854775807 - 1) else 0
+    if step > 0:
+        if has_start == 0:
+            return 0
+        if start < 0:
+            start += length
+        if start < 0:
+            return 0
+        if start > length:
+            return length
+        return start
+    if has_start == 0:
+        return length - 1
+    if start < 0:
+        start += length
+    if start < 0:
+        return -1
+    if start >= length:
+        return length - 1
+    return start
+
+
+def _slice_norm_stop(length: int, stop: int, step: int) -> int:
+    has_stop = 1 if stop != (-9223372036854775807 - 1) else 0
+    if step > 0:
+        if has_stop == 0:
+            return length
+        if stop < 0:
+            stop += length
+        if stop < 0:
+            return 0
+        if stop > length:
+            return length
+        return stop
+    if has_stop == 0:
+        return -1
+    if stop < 0:
+        stop += length
+    if stop < 0:
+        return -1
+    if stop >= length:
+        return length - 1
+    return stop
+
+
 def _slice_count(lo: int, hi: int, stride: int) -> int:
     span = (hi - lo) if stride > 0 else (lo - hi)
     if span <= 0:
@@ -806,6 +860,10 @@ def _sm_join(s_a: int, parts: int) -> int:
         pn = _rd64(part + 8)
         if pn == 1:
             _wr8(p + pos, _rd8(_rd64(part + 24)))
+        elif pn == 4:
+            wp: ptr[i32] = p + pos
+            rp: ptr[i32] = _rd64(part + 24)
+            wp[0] = rp[0]
         elif pn > 0:
             rt.memcpy(p + pos, _rd64(part + 24), pn)
         pos += pn
@@ -1453,6 +1511,10 @@ def pa_str_cmp(a: int, b: int) -> int:
 def pa_ord(s_a: int) -> int:
     if _rd64(s_a) != 1 or _rd64(s_a + 8) < 1:
         rt.pa_raise_c("TypeError", "ord() expected a character, but string length differs")
+    if _rd64(s_a + 8) == 1:
+        b: int = _rd8(_rd64(s_a + 24))
+        if b < 128:
+            return b
     lenp: ptr[i32] = rt.malloc(4)
     lenp[0] = 0
     cp = _cp_at(s_a, 0, lenp)
@@ -1484,12 +1546,9 @@ def pa_str_slice(src: int, start: int, stop: int, step: int) -> int:
     spub = _rd64(src)
     slen = _rd64(src + 8)
     sdata = _rd64(src + 24)
-    b_buf: int = rt.malloc(24)
-    _slice_bounds(spub, start, stop, step, b_buf)
-    lo = _rd64(b_buf)
-    hi = _rd64(b_buf + 8)
-    st = _rd64(b_buf + 16)
-    rt.free(b_buf)
+    st = _slice_norm_step(step)
+    lo = _slice_norm_start(spub, start, st)
+    hi = _slice_norm_stop(spub, stop, st)
     count = _slice_count(lo, hi, st)
     if st == 1 and lo == 0 and hi == spub:
         rt.pa_rc_inc(src)
@@ -1498,6 +1557,11 @@ def pa_str_slice(src: int, start: int, stop: int, step: int) -> int:
         res: int = rt.str_new_c("", 0)
         return res
     if count == 1:
+        if spub == slen:
+            b: int = _rd8(sdata + lo)
+            if b < 128:
+                ch: int = rt.pa_char_str(b)
+                return ch
         off = str_cp_to_byte(src, lo)
         lenp: ptr[i32] = rt.malloc(4)
         lenp[0] = 0

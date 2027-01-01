@@ -219,6 +219,10 @@ def pa_os_makedirs(path: int, exist_ok: int) -> None:
     rt.memcpy(buf, _rd64(path + 24), n)
     _wr8(buf + n, 0)
     i = 1
+    # Skip Windows drive root prefix ("C:/" or "C:\") because _wmkdir("C:")
+    # returns EACCES instead of EEXIST when the drive root is not writable.
+    if n >= 3 and _rd8(buf + 1) == 58 and (_rd8(buf + 2) == 47 or _rd8(buf + 2) == 92):
+        i = 3
     while i <= n:
         if i < n and _rd8(buf + i) != 47 and _rd8(buf + i) != 92:
             i += 1
