@@ -1528,18 +1528,22 @@ def pa_str_concat(a: int, b: int) -> int:
     if al < 0 or bl < 0 or bl > 9223372036854775807 - al:
         rt.panic_c("string too large")
     n = al + bl
-    out = _output(n)
+    out: int = rt.str_alloc_raw(n)
     p = _rd64(out + 24)
-    if al > 0:
+    if al == 1:
+        _wr8(p, _rd8(_rd64(a + 24)))
+    elif al > 0:
         rt.memcpy(p, _rd64(a + 24), al)
-    if bl > 0:
+    if bl == 1:
+        _wr8(p + al, _rd8(_rd64(b + 24)))
+    elif bl > 0:
         rt.memcpy(p + al, _rd64(b + 24), bl)
     if rt.pa_env_str_fused != 0 and n == 8:
         _wr64(out + 16, _hash_bytes(p, n))
         _wr64(out, _rd64(a) + _rd64(b))
-        rt.pa_rc_temp_take(out)
         return out
-    return _publish(out, _rd64(a) + _rd64(b))
+    _wr64(out, _rd64(a) + _rd64(b))
+    return out
 
 
 def pa_str_slice(src: int, start: int, stop: int, step: int) -> int:

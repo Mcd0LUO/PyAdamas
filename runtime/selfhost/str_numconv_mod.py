@@ -182,14 +182,18 @@ def pa_str_concat_i64(prefix_addr: int, v: int) -> int:
         rt.panic_c("string too large")
     s: int = rt.str_alloc_raw(plen + digits)
     sd = _rd64(s + 24)
-    if plen > 0:
+    if plen == 1:
+        dp: ptr[u8] = sd
+        sp: ptr[u8] = _rd64(prefix_addr + 24)
+        dp[0] = sp[0]
+    elif plen > 0:
         rt.memcpy(sd, _rd64(prefix_addr + 24), plen)
     _u64_write_dec(sd + plen, digits, mag)
     if neg != 0:
         p: ptr[u8] = sd + plen
         p[0] = 45
-    res: int = rt.str_seal_n(s, ppub + digits)
-    return res
+    _wr64(s, ppub + digits)
+    return s
 
 
 def _u64_base_digits(mag: int, base: int) -> int:

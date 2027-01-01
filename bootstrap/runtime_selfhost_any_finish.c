@@ -141,6 +141,15 @@ extern int64_t pa_any_invert_t_v(int64_t v, int64_t tag, int64_t* out_tag);
 PaAnyPair pa_any_arith_t(int64_t op, int64_t a, int64_t tag_a,
                          int64_t b, int64_t tag_b, int64_t reuse_ok) {
     PaAnyPair r;
+    /* Fast path for small non-negative ints in untyped/int arithmetic (+, -, *):
+       avoids crossing into pa_any_arith_t_v and guarantees no int64 overflow. */
+    if (__builtin_expect(!pa_nanbox_on && !pa_nanbox_int_tag && !pa_any_stats_on &&
+                         (uint64_t)op <= 2 && (uint64_t)tag_a <= 1 && (uint64_t)tag_b <= 1 &&
+                         (uint64_t)a < 65536 && (uint64_t)b < 65536, 1)) {
+        r.v = op == 0 ? a + b : (op == 1 ? a - b : a * b);
+        r.tag = 1;
+        return r;
+    }
     r.v = pa_any_arith_t_v(op, a, tag_a, b, tag_b, reuse_ok, &r.tag);
     return r;
 }
