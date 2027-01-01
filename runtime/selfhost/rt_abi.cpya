@@ -68,9 +68,9 @@ class PaDictEntry:
 
 class PaDict:
     len: int
-    entries: ptr
-    index: ptr
-    order: ptr
+    entries: ptr[PaDictEntry]
+    index: ptr[int32]
+    order: ptr[int32]
     cap: int32
     icap: int32
     nent: int32
@@ -85,6 +85,10 @@ class PaDict:
     saw_heap: int32
     hash_slot: int
     eq_slot: int
+    flags: int32
+    packed_keys: int32
+    version: int
+    default_factory: int
 
 class ReName:
     name: ptr[uint8]

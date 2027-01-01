@@ -1032,7 +1032,7 @@ def pa_dict_new(key_kind: int, key_own: int, val_own: int, hash_slot: int, eq_sl
     return d
 
 
-def pa_dict_set(d: int, key: int, val: int) -> None:
+def _dict_set_slow(d: int, key: int, val: int) -> None:
     kk = _rd32(d + 64)
     if rt.rc_index_off == 0 and _rd64(d + 80) < 0 and _rd64(d + 88) < 0:
         if (kk == 0 or kk == 3 or kk == 9) and rt.pa_any_int_box_value(key, 0) != 0:
@@ -1128,55 +1128,232 @@ def pa_dict_set(d: int, key: int, val: int) -> None:
     _wr32(index + place * 4, _idx_make(h, idx))
 
 
+def pa_dict_set(dp: ptr[PaDict], key: int, val: int) -> None:
+    if (key >= 0 and key < 65536 and val >= 0 and val < 65536 and
+            rt.pa_gc_incr_mark_fast == 0 and rt.pa_any_stats_on == 0 and rt.pa_nanbox_on == 0):
+        kk: int = dp.key_kind
+        if (kk == 0 or kk == 3) and dp.hash_slot < 0 and dp.eq_slot < 0 and dp.packed_keys == 0:
+            x = (key ^ ((key >> 30) & 0x3FFFFFFFF)) * -4658895280553007687
+            x = (x ^ ((x >> 27) & 0x1FFFFFFFFF)) * -7723592293110705685
+            h = x ^ ((x >> 31) & 0x1FFFFFFFF)
+            if h == 0:
+                h = 1
+            icap: int = dp.icap
+            mask = icap - 1
+            tag = (h >> 56) & 255
+            dw: ptr[int] = dp
+            ent_base: int = dw[1]
+            idx_p: ptr[i32] = dw[2]
+            i = h & mask
+            steps = 0
+            while steps < icap:
+                sl: int = idx_p[i]
+                if sl == 0:
+                    ln: int = dp.len
+                    itomb: int = dp.itomb
+                    nent: int = dp.nent
+                    if (dp.free_head < 0 and (ln + itomb + 1) * 3 < icap * 2 and
+                            nent < dp.cap):
+                        ep: ptr[PaDictEntry] = ent_base + nent * 32
+                        tail: int = dp.tail
+                        ep.hash = h
+                        ep.key = key
+                        ep.val = val
+                        ep.prev = tail
+                        ep.next = -1
+                        if tail >= 0:
+                            tp: ptr[PaDictEntry] = ent_base + tail * 32
+                            tp.next = nent
+                        else:
+                            dp.head = nent
+                        dp.tail = nent
+                        ord_len: int = dp.ord_len
+                        if ord_len >= 0:
+                            ord_p: ptr[i32] = dw[3]
+                            ord_p[ord_len] = nent
+                            dp.ord_len = ord_len + 1
+                        dp.nent = nent + 1
+                        dp.len = ln + 1
+                        dp.version = dp.version + 1
+                        idx_p[i] = (tag << 24) | ((nent + 1) & 16777215)
+                        return
+                    break
+                if sl == -1:
+                    break
+                if ((sl >> 24) & 255) == tag:
+                    e = (sl & 16777215) - 1
+                    ep2: ptr[PaDictEntry] = ent_base + e * 32
+                    if ep2.hash == h:
+                        if ep2.key == key:
+                            vo: int = dp.val_own
+                            if vo == 0 or (vo == 2 and ep2.val >= 0 and ep2.val < 65536):
+                                ep2.val = val
+                                return
+                        break
+                i = (i + 1) & mask
+                steps += 1
+    _dict_set_slow(dp, key, val)
+
+
 def pa_dict_set_default_factory(d: int, factory: int) -> None:
     _wr64(d + 112, factory)
     if factory != 0:
         rt.pa_rc_track(d)
 
 
-def pa_dict_try_get(d: int, key: int, out_a: int) -> int:
-    h = _hash_key(d, key)
-    kk = _rd32(d + 64)
-    if _rd64(d + 88) < 0 and (kk == 0 or kk == 3):
-        icap = _rd32(d + 36)
-        slot = _rd32(_rd64(d + 16) + (h & (icap - 1)) * 4)
-        if slot == 0:
-            return 0
-        if slot != -1 and _idx_tag_eq(slot, h) != 0:
-            ent = _rd64(d + 8) + _idx_entry(slot) * 32
-            if _rd64(ent) == h and _rd64(ent + 8) == key:
-                _wr64(out_a, _rd64(ent + 16))
-                return 1
-    e = _lookup(d, key, h)
-    if e < 0:
+def pa_dict_try_get(dp: ptr[PaDict], key: int, out_a: ptr[int]) -> int:
+    if key >= 0 and key < 65536 and rt.pa_any_stats_on == 0 and rt.pa_nanbox_on == 0:
+        kk: int = dp.key_kind
+        if (kk == 0 or kk == 3) and dp.hash_slot < 0 and dp.eq_slot < 0:
+            x = (key ^ ((key >> 30) & 0x3FFFFFFFF)) * -4658895280553007687
+            x = (x ^ ((x >> 27) & 0x1FFFFFFFFF)) * -7723592293110705685
+            h = x ^ ((x >> 31) & 0x1FFFFFFFF)
+            if h == 0:
+                h = 1
+            icap: int = dp.icap
+            mask = icap - 1
+            tag = (h >> 56) & 255
+            dw: ptr[int] = dp
+            ent_base: int = dw[1]
+            idx_p: ptr[i32] = dw[2]
+            i = h & mask
+            steps = 0
+            while steps < icap:
+                sl: int = idx_p[i]
+                if sl == 0:
+                    return 0
+                if sl != -1 and ((sl >> 24) & 255) == tag:
+                    e = (sl & 16777215) - 1
+                    ep: ptr[PaDictEntry] = ent_base + e * 32
+                    if ep.hash == h:
+                        if ep.key == key:
+                            out_a[0] = ep.val
+                            return 1
+                        break
+                i = (i + 1) & mask
+                steps += 1
+    d: int = dp
+    h2 = _hash_key(d, key)
+    e2 = _lookup(d, key, h2)
+    if e2 < 0:
         return 0
-    _wr64(out_a, _rd64(_rd64(d + 8) + e * 32 + 16))
+    _wr64(out_a, _rd64(_rd64(d + 8) + e2 * 32 + 16))
     return 1
 
 
-def pa_dict_get(d: int, key: int) -> int:
-    h = _hash_key(d, key)
-    e = _lookup(d, key, h)
-    if e < 0:
+def pa_dict_get(dp: ptr[PaDict], key: int) -> int:
+    if key >= 0 and key < 65536 and rt.pa_any_stats_on == 0 and rt.pa_nanbox_on == 0:
+        kk: int = dp.key_kind
+        if (kk == 0 or kk == 3) and dp.hash_slot < 0 and dp.eq_slot < 0:
+            x = (key ^ ((key >> 30) & 0x3FFFFFFFF)) * -4658895280553007687
+            x = (x ^ ((x >> 27) & 0x1FFFFFFFFF)) * -7723592293110705685
+            h = x ^ ((x >> 31) & 0x1FFFFFFFF)
+            if h == 0:
+                h = 1
+            icap: int = dp.icap
+            mask = icap - 1
+            tag = (h >> 56) & 255
+            dw: ptr[int] = dp
+            ent_base: int = dw[1]
+            idx_p: ptr[i32] = dw[2]
+            i = h & mask
+            steps = 0
+            while steps < icap:
+                sl: int = idx_p[i]
+                if sl == 0:
+                    break
+                if sl != -1 and ((sl >> 24) & 255) == tag:
+                    e = (sl & 16777215) - 1
+                    ep: ptr[PaDictEntry] = ent_base + e * 32
+                    if ep.hash == h:
+                        if ep.key == key:
+                            return ep.val
+                        break
+                i = (i + 1) & mask
+                steps += 1
+    d: int = dp
+    h2 = _hash_key(d, key)
+    e2 = _lookup(d, key, h2)
+    if e2 < 0:
         if _rd64(d + 112) != 0:
             val = _make_default(d)
             _own_inc(_rd32(d + 68), key)
             pa_dict_set(d, key, val)
             return val
         rt.pa_raise_c("KeyError", "key not found")
-    return _rd64(_rd64(d + 8) + e * 32 + 16)
+    return _rd64(_rd64(d + 8) + e2 * 32 + 16)
 
 
-def pa_dict_contains(d: int, key: int) -> int:
-    h = _hash_key(d, key)
-    return 1 if _lookup(d, key, h) >= 0 else 0
+def pa_dict_contains(dp: ptr[PaDict], key: int) -> int:
+    if key >= 0 and key < 65536 and rt.pa_any_stats_on == 0 and rt.pa_nanbox_on == 0:
+        kk: int = dp.key_kind
+        if (kk == 0 or kk == 3) and dp.hash_slot < 0 and dp.eq_slot < 0:
+            x = (key ^ ((key >> 30) & 0x3FFFFFFFF)) * -4658895280553007687
+            x = (x ^ ((x >> 27) & 0x1FFFFFFFFF)) * -7723592293110705685
+            h = x ^ ((x >> 31) & 0x1FFFFFFFF)
+            if h == 0:
+                h = 1
+            icap: int = dp.icap
+            mask = icap - 1
+            tag = (h >> 56) & 255
+            dw: ptr[int] = dp
+            ent_base: int = dw[1]
+            idx_p: ptr[i32] = dw[2]
+            i = h & mask
+            steps = 0
+            while steps < icap:
+                sl: int = idx_p[i]
+                if sl == 0:
+                    return 0
+                if sl != -1 and ((sl >> 24) & 255) == tag:
+                    e = (sl & 16777215) - 1
+                    ep: ptr[PaDictEntry] = ent_base + e * 32
+                    if ep.hash == h:
+                        if ep.key == key:
+                            return 1
+                        break
+                i = (i + 1) & mask
+                steps += 1
+    d: int = dp
+    h2 = _hash_key(d, key)
+    return 1 if _lookup(d, key, h2) >= 0 else 0
 
 
-def pa_dict_get_or(d: int, key: int, default_v: int) -> int:
-    h = _hash_key(d, key)
-    e = _lookup(d, key, h)
-    if e >= 0:
-        return _rd64(_rd64(d + 8) + e * 32 + 16)
+def pa_dict_get_or(dp: ptr[PaDict], key: int, default_v: int) -> int:
+    if key >= 0 and key < 65536 and rt.pa_any_stats_on == 0 and rt.pa_nanbox_on == 0:
+        kk: int = dp.key_kind
+        if (kk == 0 or kk == 3) and dp.hash_slot < 0 and dp.eq_slot < 0:
+            x = (key ^ ((key >> 30) & 0x3FFFFFFFF)) * -4658895280553007687
+            x = (x ^ ((x >> 27) & 0x1FFFFFFFFF)) * -7723592293110705685
+            h = x ^ ((x >> 31) & 0x1FFFFFFFF)
+            if h == 0:
+                h = 1
+            icap: int = dp.icap
+            mask = icap - 1
+            tag = (h >> 56) & 255
+            dw: ptr[int] = dp
+            ent_base: int = dw[1]
+            idx_p: ptr[i32] = dw[2]
+            i = h & mask
+            steps = 0
+            while steps < icap:
+                sl: int = idx_p[i]
+                if sl == 0:
+                    return default_v
+                if sl != -1 and ((sl >> 24) & 255) == tag:
+                    e = (sl & 16777215) - 1
+                    ep: ptr[PaDictEntry] = ent_base + e * 32
+                    if ep.hash == h:
+                        if ep.key == key:
+                            return ep.val
+                        break
+                i = (i + 1) & mask
+                steps += 1
+    d: int = dp
+    h2 = _hash_key(d, key)
+    e2 = _lookup(d, key, h2)
+    if e2 >= 0:
+        return _rd64(_rd64(d + 8) + e2 * 32 + 16)
     return default_v
 
 
@@ -1320,13 +1497,41 @@ def pa_dict_set_str(d: int, key: int, val: int) -> None:
     pa_dict_set(d, key, val)
 
 
-def pa_dict_bump_str(d: int, key: int, default_v: int, delta: int) -> None:
+def pa_dict_bump_str(dp: ptr[PaDict], key: int, default_v: int, delta: int) -> None:
+    if (dp.flags & 2) != 0 and dp.packed_keys == 0:
+        kw: ptr[int] = key
+        h: int = kw[2]
+        if h != 0:
+            icap: int = dp.icap
+            if icap > 0 and (icap & (icap - 1)) == 0:
+                mask = icap - 1
+                tag = (h >> 56) & 255
+                dw: ptr[int] = dp
+                ent_base: int = dw[1]
+                idx_p: ptr[i32] = dw[2]
+                i = h & mask
+                steps = 0
+                while steps < icap:
+                    sl: int = idx_p[i]
+                    if sl == 0:
+                        break
+                    if sl != -1 and ((sl >> 24) & 255) == tag:
+                        e = (sl & 16777215) - 1
+                        ep: ptr[PaDictEntry] = ent_base + e * 32
+                        if ep.hash == h:
+                            if ep.key == key:
+                                ep.val = ep.val + delta
+                                return
+                            break
+                    i = (i + 1) & mask
+                    steps += 1
+    d: int = dp
     if (_rd32(d + 96) & 2) == 0:
         pa_dict_bump(d, key, default_v, delta)
         return
-    e = _strdict_probe(d, key)
-    if e >= 0:
-        ent = _rd64(d + 8) + e * 32
+    e2 = _strdict_probe(d, key)
+    if e2 >= 0:
+        ent = _rd64(d + 8) + e2 * 32
         _wr64(ent + 16, _rd64(ent + 16) + delta)
         return
     pa_dict_bump(d, key, default_v, delta)
@@ -1808,7 +2013,7 @@ def pa_dict_clear(d: int) -> None:
         e = nxt
 
 
-def pa_dict_bump(d: int, key: int, default_v: int, delta: int) -> None:
+def _dict_bump_slow(d: int, key: int, default_v: int, delta: int) -> None:
     if (_rd32(d + 64) == 1 and _rd64(d + 80) < 0 and _rd64(d + 88) < 0 and
             _rd32(d + 100) == 0):
         e = _strdict_probe(d, key)
@@ -1844,3 +2049,42 @@ def pa_dict_bump(d: int, key: int, default_v: int, delta: int) -> None:
         pa_dict_set(d, key, rt.pa_any_arith(0, default_v, delta, 105, 105))
         return
     pa_dict_set(d, key, default_v + delta)
+
+
+def pa_dict_bump(dp: ptr[PaDict], key: int, default_v: int, delta: int) -> None:
+    if (dp.key_kind == 1 and dp.hash_slot < 0 and dp.eq_slot < 0 and dp.packed_keys == 0 and
+            rt.pa_any_stats_on == 0 and rt.pa_nanbox_on == 0):
+        kw: ptr[int] = key
+        h: int = kw[2]
+        if h != 0:
+            icap: int = dp.icap
+            if icap > 0 and (icap & (icap - 1)) == 0:
+                mask = icap - 1
+                tag = (h >> 56) & 255
+                dw: ptr[int] = dp
+                ent_base: int = dw[1]
+                idx_p: ptr[i32] = dw[2]
+                i = h & mask
+                steps = 0
+                while steps < icap:
+                    sl: int = idx_p[i]
+                    if sl == 0:
+                        break
+                    if sl != -1 and ((sl >> 24) & 255) == tag:
+                        e = (sl & 16777215) - 1
+                        ep: ptr[PaDictEntry] = ent_base + e * 32
+                        if ep.hash == h and ep.key == key:
+                            old: int = ep.val
+                            vo: int = dp.val_own
+                            if vo == 0:
+                                ep.val = old + delta
+                                return
+                            if vo == 2 and old >= 0 and old < 65536 and delta >= -65535 and delta <= 65535:
+                                nv = old + delta
+                                if nv >= 0 and nv < 65536:
+                                    ep.val = nv
+                                    return
+                            break
+                    i = (i + 1) & mask
+                    steps += 1
+    _dict_bump_slow(dp, key, default_v, delta)
