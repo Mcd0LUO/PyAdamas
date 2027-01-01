@@ -117,9 +117,128 @@ def o2_nn_apply(f: Func, nn: list[int], seed: list[int]) -> None:
         v += 1
 
 
+def asm_nn_bounded_bits(f: Func, seed: list[int]) -> None:
+    # Prove non-negative no-overflow int64 values via upper-bound dataflow at -O2/-O3
+    # (e.g. rolling modular hashes `(h * k + ord(s[i])) % m`), upgrading seed only.
+    if f.plan.opt2 != 1 or f.types.tagged != 0:
+        return
+    nv: int = f.nv
+    if nv <= 0:
+        return
+    i64_max: int = 9223372036854775807
+    ns: int = f.n_named
+    ub: list[int] = neg_list(nv)
+    slot_bad: list[int] = zero_list(ns)
+    slot_seen: list[int] = zero_list(ns)
+    slot_ub: list[int] = neg_list(ns)
+    for pp in f.params:
+        if pp.slot >= 0 and pp.slot < ns:
+            slot_bad[pp.slot] = 1
+    for s in range(ns):
+        if s >= len(f.slot_ty) or f.slot_ty[s] != "int":
+            slot_bad[s] = 1
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op == "slot.addr" and ins.sidx >= 0 and ins.sidx < ns:
+                slot_bad[ins.sidx] = 1
+            if ins.dst >= 0 and ins.dst < nv and machine_unique_def(f, ins.dst):
+                if ins.op == "const.int" and ins.dst < len(f.cdef_known) and f.cdef_known[ins.dst] == 1:
+                    if f.cdef_val[ins.dst] >= 0:
+                        ub[ins.dst] = f.cdef_val[ins.dst]
+                elif ins.op == "call.rt" and ins.rt == "pa_ord":
+                    ub[ins.dst] = 1114111
+                elif ins.op == "call.rt" and ins.rt == "pa_bytes_at":
+                    ub[ins.dst] = 255
+                elif ins.op == "bin.mod" and len(ins.uses) > 1:
+                    c: int = ins.uses[1]
+                    if c >= 0 and c < len(f.cdef_known) and f.cdef_known[c] == 1 and f.cdef_val[c] > 0:
+                        ub[ins.dst] = f.cdef_val[c] - 1
+                elif ins.op == "bin.and" and len(ins.uses) > 1:
+                    c0: int = ins.uses[0]
+                    c1: int = ins.uses[1]
+                    if c1 >= 0 and c1 < len(f.cdef_known) and f.cdef_known[c1] == 1 and f.cdef_val[c1] >= 0:
+                        ub[ins.dst] = f.cdef_val[c1]
+                    elif c0 >= 0 and c0 < len(f.cdef_known) and f.cdef_known[c0] == 1 and f.cdef_val[c0] >= 0:
+                        ub[ins.dst] = f.cdef_val[c0]
+    # Forward known non-negative store.global -> load.global within a basic block
+    # (ignoring pure pa_rc_mark/pa_rc_cleanup calls) so gpromoted loop slots keep their bound.
+    for bb in f.blocks:
+        g_ub: dict[int, int] = {}
+        for ins in bb.insts:
+            if ins.op == "store.global" and ins.gidx >= 0:
+                if len(ins.uses) > 0 and ins.uses[0] >= 0 and ins.uses[0] < nv and ub[ins.uses[0]] >= 0:
+                    g_ub[ins.gidx] = ub[ins.uses[0]]
+                elif ins.gidx in g_ub:
+                    g_ub.pop(ins.gidx)
+            elif ins.op == "load.global" and ins.gidx in g_ub and ins.dst >= 0 and ins.dst < nv and machine_unique_def(f, ins.dst):
+                if ub[ins.dst] < 0:
+                    ub[ins.dst] = g_ub[ins.gidx]
+            elif ins.op.startswith("call.") and not (ins.op == "call.rt" and (ins.rt == "pa_rc_mark" or ins.rt == "pa_rc_cleanup")):
+                g_ub.clear()
+    for bb in f.blocks:
+        for ins in bb.insts:
+            if ins.op != "store.slot" or ins.sidx < 0 or ins.sidx >= ns or slot_bad[ins.sidx] != 0:
+                continue
+            if len(ins.uses) < 1 or ins.uses[0] < 0 or ins.uses[0] >= nv:
+                slot_bad[ins.sidx] = 1
+                continue
+            v: int = ins.uses[0]
+            bv: int = ub[v]
+            if bv < 0:
+                slot_bad[ins.sidx] = 1
+                continue
+            slot_seen[ins.sidx] = 1
+            if bv > slot_ub[ins.sidx]:
+                slot_ub[ins.sidx] = bv
+    for s in range(ns):
+        if slot_bad[s] != 0 or slot_seen[s] == 0:
+            slot_ub[s] = -1
+    p: int = 0
+    while p < 4:
+        changed: int = 0
+        for bb in f.blocks:
+            for ins in bb.insts:
+                d: int = ins.dst
+                if d < 0 or d >= nv or ub[d] >= 0 or not machine_unique_def(f, d):
+                    continue
+                if ins.op == "load.slot" and ins.sidx >= 0 and ins.sidx < ns:
+                    if slot_ub[ins.sidx] >= 0:
+                        ub[d] = slot_ub[ins.sidx]
+                        changed = 1
+                elif ins.op == "bin.add" and len(ins.uses) > 1:
+                    ua: int = ins.uses[0]
+                    ub_i: int = ins.uses[1]
+                    if ua >= 0 and ua < nv and ub_i >= 0 and ub_i < nv and ub[ua] >= 0 and ub[ub_i] >= 0:
+                        if ub[ua] <= i64_max - ub[ub_i]:
+                            ub[d] = ub[ua] + ub[ub_i]
+                            changed = 1
+                elif ins.op == "bin.mul" and len(ins.uses) > 1:
+                    ua = ins.uses[0]
+                    ub_i = ins.uses[1]
+                    if ua >= 0 and ua < nv and ub_i >= 0 and ub_i < nv and ub[ua] >= 0 and ub[ub_i] >= 0:
+                        if ub[ub_i] == 0 or ub[ua] <= i64_max // ub[ub_i]:
+                            ub[d] = ub[ua] * ub[ub_i]
+                            changed = 1
+                elif ins.op == "bin.shr" and len(ins.uses) > 1:
+                    ua = ins.uses[0]
+                    sh: int = ins.uses[1]
+                    if (ua >= 0 and ua < nv and ub[ua] >= 0 and sh >= 0 and
+                            sh < len(f.cdef_known) and f.cdef_known[sh] == 1 and
+                            f.cdef_val[sh] >= 0 and f.cdef_val[sh] < 64):
+                        ub[d] = ub[ua] >> f.cdef_val[sh]
+                        changed = 1
+        if changed == 0:
+            break
+        p += 1
+    for v in range(nv):
+        if ub[v] >= 0:
+            seed[v] = 1
+
+
 def asm_nn_window(f: Func, nn: list[int]) -> None:
     # Merge window bits into text recomputation before applying -O2 handoff overrides.
     seed: list[int] = asm_nn_window_bits(f, f.nv)
+    asm_nn_bounded_bits(f, seed)
     o2_nn_apply(f, nn, seed)
 
 # Exact unsigned upper bound, or -1 when the sign or bound is unknown.

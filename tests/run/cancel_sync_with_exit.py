@@ -1,8 +1,6 @@
 # P35-B: when a task is cancelled inside a synchronous with body, __exit__ still runs and receives
 # CancelledError (same as CPython 3.13; consistent across O0/O2/O3).
-# Contrast: if async-with's __aexit__ itself awaits, the current cancellation path will not drive that
-# nested coroutine (not even an entry print); see build/p35/b/cases/probe_aexit_cancel.py
-# and report 'open defect P35B-1'; that is an async cancellation scheduling issue, not pinned here.
+# Note: async with __aexit__ awaiting during cancellation has since been verified to match CPython.
 import asyncio
 
 

@@ -637,6 +637,17 @@ def gen_with(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     gen_with_item(m, f, env, n, 0, wbody)
 
 
+def with_bind_infallible(f: IrFn, tgt: str, vty: str) -> bool:
+    if tgt == "":
+        return True
+    if closure_index(tgt, f.cells) >= 0 or closure_index(tgt, f.captures) >= 0:
+        return False
+    s: int = fn_slot_find(f, tgt)
+    if s < 0 or f.slot_ty[s] != vty:
+        return False
+    return vty == IR_INT or vty == IR_BOOL or vty == IR_FLOAT
+
+
 def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
                   wbody: list[Node]) -> None:
     ni: int = len(n.kids)
@@ -652,9 +663,11 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
     ms: int = fn_slot_new(f, mgr_ty)
     store_tmp_slot(m, f, ms, mgr, mgr_ty)
     en_ret: str = info[2]
+    bind_ty: str = mgr_ty if kind == "file" else en_ret
+    bind_in_body: bool = tgt != "" and not with_bind_infallible(f, tgt, bind_ty)
+    evs: int = -1
     if kind == "file":
-        # File branch: as f binds the file object itself, not the __enter__ result.
-        if tgt != "":
+        if tgt != "" and not bind_in_body:
             gen_assign_to(m, f, env, with_name_node(tgt), mgr, mgr_ty)
     else:
         en_slot: int = int(info[1])
@@ -663,7 +676,11 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
         if is_heap(m.imports, en_ret):
             rc_temp_push(m, f, ev)
         if tgt != "":
-            gen_assign_to(m, f, env, with_name_node(tgt), ev, en_ret)
+            if bind_in_body:
+                evs = fn_slot_new(f, en_ret)
+                store_tmp_slot(m, f, evs, ev, en_ret)
+            else:
+                gen_assign_to(m, f, env, with_name_node(tgt), ev, en_ret)
     # Lowerer::push_handler + setjmp_handler (from primitive shard):
     # e_push_handler sets IrFn.has_handlers=1 (used by asm's setjmp handler-hazard slot
     # promotion check); handler slots are allocated in slot order (byte-exact IR).
@@ -680,6 +697,13 @@ def gen_with_item(m: IrMod, f: IrFn, env: Env, n: Node, idx: int,
         with_save_info(f, ms, -1, IR_NONE, 0)
     else:
         with_save_info(f, ms, int(info[3]), info[4], int(info[5]))
+    # PEP 343: bind fallible `as` targets inside the protected region so a failing
+    # store/coercion invokes __exit__ instead of bypassing the handler.
+    if bind_in_body:
+        if kind == "file":
+            gen_assign_to(m, f, env, with_name_node(tgt), e_load_slot(m, f, ms, mgr_ty), mgr_ty)
+        else:
+            gen_assign_to(m, f, env, with_name_node(tgt), e_load_slot(m, f, evs, en_ret), en_ret)
     gen_with_item(m, f, env, n, idx + 1, wbody)
     clean_pop(f)
     if not fn_term(f):
