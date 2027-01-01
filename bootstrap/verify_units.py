@@ -89,9 +89,12 @@ def generation(work, tasks, jobs, number, parent, runtime, env):
     stage.mkdir()
     (stage / "rt.o").symlink_to(runtime)
     local = dict(env, PYADAMAS_GC_THRESHOLD_MB="512", PYADAMAS_MODCACHE=str(stage / "modules"))
-    args = [(unit, len(tasks), parent, stage, number, local) for unit in tasks]
+    # Dispatch largest units first (LPT) to minimize tail stragglers; restore unit order afterward.
+    ordered = sorted(tasks, key=lambda u: (-len(u.source), u.index))
+    args = [(unit, len(tasks), parent, stage, number, local) for unit in ordered]
     with ProcessPoolExecutor(max_workers=min(jobs, len(tasks)), mp_context=get_context("fork")) as pool:
         records = list(pool.map(compile_one, args))
+    records.sort(key=lambda r: r["unit"])
     parallel.validate_objects(records)
     compiled = time.monotonic()
     parallel.link(stage, {"units": records}, local, "cc")

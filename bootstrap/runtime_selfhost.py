@@ -1,5 +1,6 @@
 """Linux x86-64 self-hosted runtime builder and differential pilot."""
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
@@ -12,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -920,24 +922,34 @@ def retire_renames(defined, closed):
     return sorted(name for name in defined if name in closed)
 
 
-def retired_base(work, closed_publics, bridges, prefix=""):
+def retired_base(work, closed_publics, bridges, prefix="", bridge_defined=None):
     # Retire old C public implementations: rename them to private original_*
     # fallbacks in each unit object, and drop units whose bridges own every
     # global symbol. Candidate public symbols come only from bridges and open units.
     # COFF adds linker-generated `.refptr.<sym>` import pointers and section
     # symbols (`.text`, `.pdata`, ...) to nm output; only real globals count.
-    bridge_defined = set()
-    for obj in bridges:
-        bridge_defined.update(
-            row[0] for row in symbols(obj, "-g", "--defined-only")
-            if len(row) >= 2 and row[1] in "TDBRVW" and not row[0].startswith("."))
-    objects = []
-    renamed = set()
-    for part in runtime_parts():
+    if bridge_defined is None:
+        bridge_defined = set()
+        for obj in bridges:
+            bridge_defined.update(
+                row[0] for row in symbols(obj, "-g", "--defined-only")
+                if len(row) >= 2 and row[1] in "TDBRVW" and not row[0].startswith("."))
+    parts = runtime_parts()
+    part_paths = []
+    for part in parts:
         obj = NATIVE / f"rt_{prefix}{part}.o"
         if not obj.exists():
             raise ValueError(f"missing runtime object: {obj}")
-        rows = symbols(obj, "-g", "--defined-only")
+        part_paths.append(obj)
+    pjobs = min(sh_modules._mod_jobs(), max(1, len(part_paths)))
+    if pjobs <= 1:
+        part_rows = [symbols(obj, "-g", "--defined-only") for obj in part_paths]
+    else:
+        with ThreadPoolExecutor(max_workers=pjobs) as pool:
+            part_rows = list(pool.map(lambda p: symbols(p, "-g", "--defined-only"), part_paths))
+    objects = []
+    renamed = set()
+    for part, obj, rows in zip(parts, part_paths, part_rows):
         defined = [row[0] for row in rows
                    if len(row) >= 2 and row[1] in "TDBRVW" and not row[0].startswith(".")]
         if part in DROPPED_UNITS:
@@ -964,15 +976,125 @@ def retired_base(work, closed_publics, bridges, prefix=""):
     return objects, renamed
 
 
+def _rt_tool_version(name):
+    try:
+        return run(name, "--version").splitlines()[0]
+    except (OSError, subprocess.SubprocessError, IndexError):
+        return ""
+
+
+def _rt_leaf_cache_prefix(exports):
+    h = hashlib.sha256()
+    h.update(b"rt-leaf-cache-v1\0")
+    h.update(f"target={TARGET}\0os={os.name}\0ref={int(exports is not None)}\0".encode())
+    h.update(sh_modules._sha256_file(Path(__file__)).encode())
+    h.update(sh_modules._sha256_file(Path(COMPILER)).encode())
+    h.update(_rt_tool_version(tool("cc")).encode("utf-8", errors="replace"))
+    if exports is not None and REFERENCE.is_file():
+        h.update(sh_modules._sha256_file(REFERENCE).encode())
+    return h.hexdigest()
+
+
+def _rt_bridge_cache_prefix(asan):
+    h = hashlib.sha256()
+    h.update(b"rt-bridge-cache-v1\0")
+    h.update(f"target={TARGET}\0os={os.name}\0asan={int(asan)}\0".encode())
+    h.update(sh_modules._sha256_file(Path(__file__)).encode())
+    h.update(_rt_tool_version(tool("cc")).encode("utf-8", errors="replace"))
+    for hdir in (ROOT / "runtime", ROOT / "runtime/win_shim"):
+        if hdir.is_dir():
+            for hdr in sorted(hdir.glob("*.h")):
+                h.update(hdr.name.encode())
+                h.update(b"\0")
+                h.update(sh_modules._sha256_file(hdr).encode())
+    return h.hexdigest()
+
+
+def _build_leaf_group(work, source, kernels, exports, cache_prefix):
+    leaf_paths = [work / (name + ".o") for name in kernels]
+    meta_path = work / (source.stem + ".leaf.json")
+    key_obj = {
+        "source": source.name,
+        "source_sha256": sh_modules._sha256_file(source),
+        "kernels": dict(kernels),
+    }
+    key = hashlib.sha256(cache_prefix.encode() + b"\0" + json.dumps(key_obj, sort_keys=True).encode()).hexdigest()
+    if meta_path.is_file() and all(p.is_file() for p in leaf_paths):
+        try:
+            rec = json.loads(meta_path.read_text(encoding="utf-8"))
+            hashes = rec.get("outputs", {})
+            if rec.get("key") == key and all(hashes.get(p.name) == sh_modules._sha256_file(p) for p in leaf_paths):
+                return leaf_paths, True
+        except (OSError, ValueError, TypeError):
+            pass
+    built = list(compile_leaves(work, source, kernels, exports))
+    outputs = {p.name: sh_modules._sha256_file(p) for p in built}
+    sh_modules._write_json_atomic(meta_path, {"key": key, "outputs": outputs})
+    return built, False
+
+
+def _build_bridge_one(work, source, asan, cache_prefix):
+    obj = work / (source.stem + ".o")
+    meta_path = work / (source.stem + ".bridge.json")
+    if TARGET == "win64":
+        cc = tool("cc")
+        cflags = ["-std=gnu11", "-Iruntime", "-Iruntime/win_shim", "-O2",
+                  "-fno-optimize-sibling-calls", "-mstackrealign"]
+    else:
+        cc = "cc"
+        cflags = ["-std=gnu11", "-Iruntime", "-fno-optimize-sibling-calls"]
+        if asan:
+            cflags.extend(["-O1", "-g", "-fsanitize=address", "-fno-omit-frame-pointer",
+                           "-mstackrealign", "-Wno-clobbered"])
+        else:
+            cflags.append("-O2")
+    key_obj = {
+        "source": source.name,
+        "source_sha256": sh_modules._sha256_file(source),
+        "cflags": cflags,
+    }
+    key = hashlib.sha256(cache_prefix.encode() + b"\0" + json.dumps(key_obj, sort_keys=True).encode()).hexdigest()
+    if meta_path.is_file() and obj.is_file():
+        try:
+            rec = json.loads(meta_path.read_text(encoding="utf-8"))
+            if rec.get("key") == key and rec.get("sha256") == sh_modules._sha256_file(obj):
+                return obj, True
+        except (OSError, ValueError, TypeError):
+            pass
+    staged = work / (source.stem + ".o.tmp")
+    run(cc, *cflags, "-c", source, "-o", staged)
+    os.replace(staged, obj)
+    sh_modules._write_json_atomic(meta_path, {"key": key, "sha256": sh_modules._sha256_file(obj)})
+    return obj, False
+
+
 def build(work, *, use_reference=True, prefix="", asan=False):
     exports = symbols(REFERENCE, "-g", "--defined-only") if use_reference else None
+    t_leaves = time.monotonic()
+    leaf_prefix = _rt_leaf_cache_prefix(exports)
+    leaf_items = list(SOURCES.items())
+    jobs = min(sh_modules._mod_jobs(), max(1, len(leaf_items)))
+    if jobs <= 1:
+        leaf_results = [_build_leaf_group(work, src, kernels, exports, leaf_prefix)
+                        for src, kernels in leaf_items]
+    else:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            futs = [pool.submit(_build_leaf_group, work, src, kernels, exports, leaf_prefix)
+                    for src, kernels in leaf_items]
+            leaf_results = [f.result() for f in futs]
     leaves = []
+    leaf_hits = 0
+    for (source, kernels), (built, hit) in zip(leaf_items, leaf_results):
+        leaves.extend(built)
+        if hit:
+            leaf_hits += 1
     aliases = {}
-    for source, kernels in SOURCES.items():
-        leaves.extend(compile_leaves(work, source, kernels, exports))
+    for source, kernels in leaf_items:
         if source is FORMAT_SOURCE or source in P2_SOURCES:
             continue
         aliases.update({public: "pilot_" + name for name, public in kernels.items() if name not in METHOD_KERNELS})
+    print(f"runtime leaves: {leaf_hits}/{len(leaf_items)} cached, {len(leaf_items) - leaf_hits} built in {time.monotonic() - t_leaves:.2f}s (jobs={jobs})",
+          flush=True)
     for public in dict.fromkeys((*P2_PUBLICS, *P2_FALLBACKS)):
         if exports is not None:
             one_symbol(exports, public, ("T",))
@@ -984,34 +1106,47 @@ def build(work, *, use_reference=True, prefix="", asan=False):
         if public in aliases:
             raise ValueError(f"takeover symbol is also aliased: {public}")
     bridge = work / "bridge.o"
-    adapters = []
     trampolines = (ROOT / "bootstrap/runtime_selfhost_functools_finish.c",)
-    for source in (REDUCE_BRIDGE,
-                   *P2_BRIDGES, *trampolines):
-        obj = work / (source.stem + ".o")
-        if TARGET == "win64":
-            run(tool("cc"), "-std=gnu11", "-Iruntime", "-Iruntime/win_shim", "-O2",
-                "-fno-optimize-sibling-calls", "-mstackrealign", "-c", source, "-o", obj)
-        else:
-            cflags = ["-std=gnu11", "-Iruntime", "-fno-optimize-sibling-calls"]
-            if asan:
-                cflags.extend(["-O1", "-g", "-fsanitize=address", "-fno-omit-frame-pointer",
-                               "-mstackrealign", "-Wno-clobbered"])
-            else:
-                cflags.append("-O2")
-            run("cc", *cflags, "-c", source, "-o", obj)
-        adapters.append(obj)
+    bridge_sources = (REDUCE_BRIDGE, *P2_BRIDGES, *trampolines)
+    t_bridges = time.monotonic()
+    bridge_prefix = _rt_bridge_cache_prefix(asan)
+    bjobs = min(sh_modules._mod_jobs(), max(1, len(bridge_sources)))
+    if bjobs <= 1:
+        bridge_results = [_build_bridge_one(work, src, asan, bridge_prefix) for src in bridge_sources]
+    else:
+        with ThreadPoolExecutor(max_workers=bjobs) as pool:
+            futs = [pool.submit(_build_bridge_one, work, src, asan, bridge_prefix) for src in bridge_sources]
+            bridge_results = [f.result() for f in futs]
+    adapters = [obj for obj, _ in bridge_results]
+    bridge_hits = sum(1 for _, hit in bridge_results if hit)
+    print(f"runtime bridges: {bridge_hits}/{len(bridge_sources)} cached, {len(bridge_sources) - bridge_hits} built in {time.monotonic() - t_bridges:.2f}s (jobs={bjobs})",
+          flush=True)
     if TARGET == "win64":
         # GNU ld -r corrupts PE/COFF .pdata/.xdata entries across multiple inputs,
         # breaking SEH stack unwinding; keep adapter objects separate in the archive.
         bridge_objs = adapters
-        imports = set()
-        for obj in bridge_objs:
-            imports.update(row[0] for row in symbols(obj, "-u"))
     else:
         run(tool("ld"), "-r", "-o", bridge, *adapters)
         bridge_objs = [bridge]
-        imports = {row[0] for row in symbols(bridge, "-u")}
+    if bjobs <= 1 or len(bridge_objs) <= 1:
+        bridge_sym_rows = [symbols(obj) for obj in bridge_objs]
+    else:
+        with ThreadPoolExecutor(max_workers=bjobs) as pool:
+            bridge_sym_rows = list(pool.map(symbols, bridge_objs))
+    bridge_defined = set()
+    imports = set()
+    orig_refs = set()
+    for rows in bridge_sym_rows:
+        for row in rows:
+            if len(row) < 2:
+                continue
+            name, kind = row[0], row[1]
+            if kind == "U":
+                imports.add(name)
+                if name.startswith("original_"):
+                    orig_refs.add(name.removeprefix("original_"))
+            elif kind in "TDBRVW" and not name.startswith("."):
+                bridge_defined.add(name)
     required = {"pa_rc_inc"} | {"kernel_" + name for name in WRAPPED}
     required.update({"pa_rc_atomic_enabled", "pa_rc_dec_slow", "pa_rc_inc_slow",
                      "pa_rc_dec",
@@ -1072,10 +1207,8 @@ def build(work, *, use_reference=True, prefix="", asan=False):
         if required - imports or extra:
             raise ValueError(f"unexpected bridge dependencies: missing={sorted(required - imports)} "
                              f"extra={sorted(extra)}")
-    base_objects, renamed = retired_base(work, set(aliases), bridge_objs, prefix=prefix)
-    orig_refs = {row[0].removeprefix("original_")
-                 for obj in bridge_objs
-                 for row in symbols(obj, "-u") if row[0].startswith("original_")}
+    base_objects, renamed = retired_base(work, set(aliases), bridge_objs, prefix=prefix,
+                                         bridge_defined=bridge_defined)
     if orig_refs - renamed:
         raise ValueError(f"unresolved fallback implementations: {sorted(orig_refs - renamed)}")
     modules = sh_modules.build_modules(work, COMPILER, run, symbols, win64=(TARGET == "win64"))
@@ -1111,15 +1244,18 @@ def build(work, *, use_reference=True, prefix="", asan=False):
         # separate objects, and kernel_*/original_*/pa_call_fn* are referenced
         # across members, so the Win64 archive keeps them global.
         run(tool("objcopy"), *(f"--localize-symbol={s}" for s in private), candidate)
+    cand_rows = symbols(candidate)
+    cand_def = [row for row in cand_rows if len(row) >= 2 and row[1] != "U"]
     if TARGET == "win64":
-        check_win64_archive(candidate)
+        check_win64_archive(candidate, rows=cand_rows)
     if exports is not None:
         if sorted(r[:2] for r in exports) != sorted(r[:2] for r in symbols(candidate, "-g", "--defined-only")):
             raise ValueError("public runtime exports changed")
         if sorted(symbols(REFERENCE, "-u")) != sorted(symbols(candidate, "-u")):
             raise ValueError("runtime imports changed")
-    check_binding(candidate, aliases)
-    cand_exports = {row[0]: row[1] for row in symbols(candidate, "-g", "--defined-only")}
+    check_binding(candidate, aliases, rows=cand_def)
+    cand_exports = {row[0]: row[1] for row in cand_def
+                    if row[1] in "TDBRVW" and not row[0].startswith(".")}
     private_set = set(private)
     missing_mods = [s for s in sh_modules.ALL_MODULE_EXPORTS if s not in private_set and cand_exports.get(s) != "T"]
     if missing_mods:
@@ -1127,8 +1263,9 @@ def build(work, *, use_reference=True, prefix="", asan=False):
     return candidate, aliases
 
 
-def check_binding(path, aliases):
-    rows = symbols(path, "--defined-only")
+def check_binding(path, aliases, rows=None):
+    if rows is None:
+        rows = symbols(path, "--defined-only")
     # In the Win64 archive, C-bridge aliases (pilot_<kernel> via __attribute__((alias)))
     # stay global across members; SysV localizes them after the single-object merge.
     kinds = ("t", "T") if TARGET == "win64" else ("t",)
@@ -1152,19 +1289,25 @@ def win64_extra_objects():
     return objects
 
 
-def check_win64_archive(path):
+def check_win64_archive(path, rows=None):
     # Win64 contract (mirrors the SysV REFERENCE export/import check): every
     # snapshot export is defined, and every undefined symbol is either defined
     # in the archive or in the accepted external import snapshot (msvcrt/ucrt,
     # winpthreads, ws2_32/advapi32/kernel32, libgcc).
-    defined = {row[0] for row in symbols(path, "--defined-only") if len(row) >= 2}
-    exports = {row[0] for row in symbols(path, "-g", "--defined-only")
-               if len(row) >= 2 and row[1] in "TDBRVW" and not row[0].startswith(".refptr.")}
+    if rows is not None:
+        defined = {row[0] for row in rows if len(row) >= 2 and row[1] != "U"}
+        exports = {row[0] for row in rows
+                   if len(row) >= 2 and row[1] in "TDBRVW" and not row[0].startswith(".refptr.")}
+        undef = {row[0] for row in rows if len(row) >= 2 and row[1] == "U"}
+    else:
+        defined = {row[0] for row in symbols(path, "--defined-only") if len(row) >= 2}
+        exports = {row[0] for row in symbols(path, "-g", "--defined-only")
+                   if len(row) >= 2 and row[1] in "TDBRVW" and not row[0].startswith(".refptr.")}
+        undef = {row[0] for row in symbols(path, "-u")}
     snapshot = set((ROOT / "bootstrap/win64_rt_exports.txt").read_text(encoding="utf-8").split())
     absent = sorted(snapshot - exports)
     if absent:
         raise ValueError(f"missing Win64 runtime exports: {absent}")
-    undef = {row[0] for row in symbols(path, "-u")}
     allowed = set((ROOT / "bootstrap/win64_rt_imports.txt").read_text(encoding="utf-8").split())
     unexpected = sorted(s for s in undef - defined if s not in allowed)
     if unexpected:

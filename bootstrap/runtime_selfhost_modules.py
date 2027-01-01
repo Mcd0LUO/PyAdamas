@@ -4,9 +4,15 @@ Compiles PyAdamas runtime modules that use `cimport rt_abi`, internal helper
 calls, immortal string literals, and optional private `.bss` globals straight
 into relocatable ELF objects linked into `rt.o`, with no C bridge files.
 """
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SELFHOST_DIR = ROOT / "runtime" / "selfhost"
@@ -1043,30 +1049,105 @@ def module_assembly_win64(text, bss_globals=(), ptr_aliases=()):
     return asm
 
 
-def compile_module(work, spec, run_fn, symbols_fn, win64=False):
+def _select_module_func_from_asm(asm_text, name):
+    pattern = re.compile(rf"^(pyadamas_fn_[0-9]+{re.escape(name)}_[0-9]+):$", re.MULTILINE)
+    matches = sorted(set(pattern.findall(asm_text)))
+    if len(matches) != 1:
+        raise ValueError(f"expected one compiled function for {name}: {matches}")
+    return matches[0]
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _write_json_atomic(path, payload):
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as tmp:
+        json.dump(payload, tmp, sort_keys=True)
+        tmp.write("\n")
+        tmp_path = Path(tmp.name)
+    os.replace(tmp_path, path)
+
+
+def _shared_module_key_prefix(compiler, run_fn, win64):
+    h = hashlib.sha256()
+    h.update(b"rt-mod-cache-v1\0")
+    h.update(f"win64={int(win64)}\0os={os.name}\0".encode())
+    h.update(_sha256_file(Path(__file__)).encode())
+    h.update(_sha256_file(Path(compiler)).encode())
+    for cpya in sorted(SELFHOST_DIR.glob("*.cpya")):
+        h.update(cpya.name.encode())
+        h.update(b"\0")
+        h.update(_sha256_file(cpya).encode())
+    try:
+        cc_ver = run_fn("cc", "--version")
+        h.update(cc_ver.splitlines()[0].encode("utf-8", errors="replace"))
+    except (OSError, subprocess.SubprocessError, IndexError):
+        pass
+    return h.hexdigest()
+
+
+def _module_cache_key(prefix, spec):
+    meta = {
+        "source": spec["source"].name,
+        "source_sha256": _sha256_file(spec["source"]),
+        "exports": list(spec["exports"]),
+        "bss_globals": [list(item) for item in spec.get("bss_globals", ())],
+        "ptr_aliases": [list(item) for item in spec.get("ptr_aliases", ())],
+        "exported_bss": list(spec.get("exported_bss", ())),
+        "weak_bss": list(spec.get("weak_bss", ())),
+    }
+    raw = prefix.encode() + b"\0" + json.dumps(meta, sort_keys=True).encode()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _mod_jobs():
+    raw = os.environ.get("PYADAMAS_RT_JOBS", "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return max(1, min(8, os.cpu_count() or 1))
+
+
+def compile_module(work, spec, run_fn, symbols_fn, win64=False, cache_prefix=None):
     source = spec["source"]
     exports = spec["exports"]
     bss_globals = spec.get("bss_globals", ())
     raw_asm = work / (source.stem + ".raw.s")
-    raw_obj = work / (source.stem + ".raw.o")
     mod_obj = work / (source.stem + ".mod.o")
+    mod_meta = work / (source.stem + ".mod.json")
+
+    key = _module_cache_key(cache_prefix, spec) if cache_prefix else None
+    if key and mod_obj.is_file() and mod_meta.is_file():
+        try:
+            rec = json.loads(mod_meta.read_text(encoding="utf-8"))
+            if rec.get("key") == key and rec.get("sha256") == _sha256_file(mod_obj):
+                return mod_obj, True
+        except (OSError, ValueError, TypeError):
+            pass
 
     asm_cmd = [spec["_compiler"], "asm", "-O2"]
     if win64:
         asm_cmd.append("--target=win64")
     asm_cmd += [source.relative_to(ROOT), "-o", raw_asm]
     run_fn(*asm_cmd)
-    run_fn("cc", "-c", raw_asm, "-o", raw_obj)
-    defined = symbols_fn(raw_obj, "--defined-only")
-    rename_map = {name: _select_module_func(defined, name) for name in exports}
+    raw_text = raw_asm.read_text(encoding="utf-8")
+    rename_map = {name: _select_module_func_from_asm(raw_text, name) for name in exports}
 
     build_asm = module_assembly_win64 if win64 else module_assembly
     asm_text = build_asm(
-        raw_asm.read_text(encoding="utf-8"),
+        raw_text,
         bss_globals=bss_globals,
         ptr_aliases=spec.get("ptr_aliases", ()),
     )
-    run_fn("cc", "-c", "-x", "assembler", "-", "-o", mod_obj, data=asm_text)
+    staged_obj = work / (source.stem + ".mod.o.tmp")
+    run_fn("cc", "-c", "-x", "assembler", "-", "-o", staged_obj, data=asm_text)
 
     objcopy_args = []
     for public, mangled in rename_map.items():
@@ -1081,23 +1162,39 @@ def compile_module(work, spec, run_fn, symbols_fn, win64=False):
     else:
         # Pair path_mod's 1-arg _setjmp(h) with pa_win_setjmp/pa_win_longjmp;
         # MinGW CRT _setjmp takes 2 arguments and uses an incompatible _JUMP_BUFFER.
-        pre_undef = {row[0] for row in symbols_fn(mod_obj, "-u")}
+        pre_undef = {row[0] for row in symbols_fn(staged_obj, "-u")}
         if "_setjmp" in pre_undef:
             objcopy_args.extend(["--redefine-sym", "_setjmp=pa_win_setjmp"])
     if objcopy_args:
-        run_fn("objcopy", *objcopy_args, mod_obj)
+        run_fn("objcopy", *objcopy_args, staged_obj)
 
     allowed = MODULE_ALLOWED_IMPORTS | WIN64_MODULE_IMPORTS if win64 else MODULE_ALLOWED_IMPORTS
-    undef = {row[0] for row in symbols_fn(mod_obj, "-u")}
+    undef = {row[0] for row in symbols_fn(staged_obj, "-u")}
     extra = sorted(undef - allowed)
     if extra:
+        staged_obj.unlink(missing_ok=True)
         raise ValueError(f"unexpected imports in {source.name}: {extra}")
-    return mod_obj
+    os.replace(staged_obj, mod_obj)
+    if key:
+        _write_json_atomic(mod_meta, {"key": key, "sha256": _sha256_file(mod_obj)})
+    return mod_obj, False
 
 
 def build_modules(work, compiler, run_fn, symbols_fn, win64=False):
-    objects = []
-    for spec in RUNTIME_MODULES:
-        full_spec = {**spec, "_compiler": compiler}
-        objects.append(compile_module(work, full_spec, run_fn, symbols_fn, win64=win64))
-    return objects
+    t0 = time.monotonic()
+    prefix = _shared_module_key_prefix(compiler, run_fn, win64)
+    specs = [{**spec, "_compiler": compiler} for spec in RUNTIME_MODULES]
+    jobs = min(_mod_jobs(), max(1, len(specs)))
+    if jobs <= 1:
+        results = [compile_module(work, spec, run_fn, symbols_fn, win64=win64, cache_prefix=prefix)
+                   for spec in specs]
+    else:
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = [pool.submit(compile_module, work, spec, run_fn, symbols_fn, win64, prefix)
+                       for spec in specs]
+            results = [fut.result() for fut in futures]
+    hits = sum(1 for _, hit in results if hit)
+    elapsed = time.monotonic() - t0
+    print(f"runtime modules: {hits}/{len(results)} cached, {len(results) - hits} built in {elapsed:.2f}s (jobs={jobs})",
+          flush=True)
+    return [obj for obj, _ in results]
