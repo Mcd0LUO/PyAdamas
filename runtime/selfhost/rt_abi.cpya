@@ -163,6 +163,7 @@ def pa_any_to_i64(v: int) -> int: pass
 def pa_any_to_f64(v: int) -> float: pass
 def pa_any_from_f64(d: float) -> int: pass
 def pa_any_index(v: int, i: int) -> int: pass
+def pa_any_arith(op: int, a: int, b: int, desc_a: int, desc_b: int) -> int: pass
 def pa_minmax_by_keys(seq: ptr[PaList], keys: ptr[PaList], is_max: int, dflt: ptr, has_dflt: int) -> int: pass
 def pa_any_as_list(v: int) -> ptr[PaList]: pass
 def pa_zipn_list(lists: ptr[PaList]) -> ptr[PaList]: pass

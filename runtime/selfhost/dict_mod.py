@@ -1809,17 +1809,38 @@ def pa_dict_clear(d: int) -> None:
 
 
 def pa_dict_bump(d: int, key: int, default_v: int, delta: int) -> None:
-    h = _hash_key(d, key)
-    e = _lookup(d, key, h)
+    if (_rd32(d + 64) == 1 and _rd64(d + 80) < 0 and _rd64(d + 88) < 0 and
+            _rd32(d + 100) == 0):
+        e = _strdict_probe(d, key)
+    else:
+        h = _hash_key(d, key)
+        e = _lookup(d, key, h)
     if e >= 0:
         ent = _rd64(d + 8) + e * 32
         old = _rd64(ent + 16)
-        nv = old + delta
         vo = _rd32(d + 72)
-        if _rd32(d + 76) == 0 and vo == 2 and _is_heap_val(nv) != 0:
-            _wr32(d + 76, 1)
+        if vo == 2:
+            if (rt.pa_any_stats_on == 0 and rt.pa_nanbox_on == 0 and
+                    old >= 0 and old < 65536 and delta >= -65535 and delta <= 65535):
+                nv = old + delta
+                if nv >= 0 and nv < 65536:
+                    _wr64(ent + 16, nv)
+                    return
+            nv = rt.pa_any_arith(0, old, delta, 120, 105)
+            _gc_insert_barrier(nv)
+            if _rd32(d + 76) == 0 and _is_heap_val(nv) != 0:
+                _wr32(d + 76, 1)
+            _wr64(ent + 16, nv)
+            _own_dec(vo, old)
+            return
+        nv = old + delta
         _wr64(ent + 16, nv)
         _own_dec(vo, old)
         return
     _own_inc(_rd32(d + 68), key)
+    if (_rd32(d + 72) == 2 and
+            not (default_v >= -1000000000 and default_v <= 1000000000 and
+                 delta >= -1000000000 and delta <= 1000000000)):
+        pa_dict_set(d, key, rt.pa_any_arith(0, default_v, delta, 105, 105))
+        return
     pa_dict_set(d, key, default_v + delta)

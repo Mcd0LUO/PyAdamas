@@ -719,7 +719,7 @@ MODULE_ALLOWED_IMPORTS = {
     "pa_rc_inc_unknown", "pa_rc_dec_unknown", "pa_rc_temp", "pa_rc_temp_take",
     "pa_rc_mark", "pa_rc_cleanup",
     "pa_gc_phase_fast", "pa_gc_write_barrier",
-    "pa_dyn_from_optional", "pa_dyn_to_optional", "pa_dyn_ret_f64", "pa_any_to_f64",
+    "pa_dyn_from_optional", "pa_dyn_to_optional", "pa_dyn_ret_f64", "pa_any_to_f64", "pa_any_arith",
     "str_alloc_raw", "str_seal", "str_seal_n", "str_new", "str_new_bytes", "str_new_ascii",
     "pa_char_str", "pa_char_tab", "pa_str_eq", "pa_str_cmp", "pa_str_char_at",
     "pa_str_true", "pa_str_false", "pa_str_none",

@@ -228,47 +228,102 @@ def dh_dict_val_is_int(t: str) -> bool:
     return parts[1] == "int"
 
 
-def dh_bump_function(f: IRFunc) -> int:
+def dh_bump_const_map(f: IRFunc) -> tuple[list[int], list[int]]:
+    nv: int = ir_func_vreg_count(f)
+    has: list[int] = ir_zero_list(nv)
+    vals: list[int] = ir_zero_list(nv)
+    bi: int = 0
+    while bi < len(f.blocks):
+        insts: list[IRInst] = f.blocks[bi].insts
+        ii: int = 0
+        while ii < len(insts):
+            ins: IRInst = insts[ii]
+            if ins.op == "const.int" and ins.dst >= 0 and ins.dst < nv:
+                has[ins.dst] = 1
+                vals[ins.dst] = ir_parse_int_text(ins.operands.immediate, "opt_dict const.int")
+            ii += 1
+        bi += 1
+    return (has, vals)
+
+
+def dh_bump_function(f: IRFunc, allow_any_global: bool) -> int:
     changed: int = 0
+    has_c: list[int] = []
+    vals_c: list[int] = []
+    vt: list[str] = []
     bi: int = 0
     while bi < len(f.blocks):
         ins: list[IRInst] = f.blocks[bi].insts
         i: int = 0
         while i + 5 < len(ins):
             get: IRInst = ins[i]
+            if not (get.op == "call.rt" and dh_rt_name(get) == DH_RT_GET_OR and len(get.uses) == 3):
+                i += 1
+                continue
             add: IRInst = ins[i + 1]
-            ld1: IRInst = ins[i + 2]
-            ld2: IRInst = ins[i + 3]
-            inck: IRInst = ins[i + 4]
-            # Optional value retain (present for unknown values, absent for unboxed ints).
+            is_any_add: bool = False
+            delta_v: int = -1
+            if add.op == "bin.add" and len(add.uses) == 2 and add.uses[0] == get.dst and dh_int_or_unknown(add.typ):
+                delta_v = add.uses[1]
+            elif (add.op == "call.rt" and dh_rt_name(add) == "pa_any_arith" and
+                  len(add.uses) == 5 and add.uses[1] == get.dst):
+                if len(has_c) == 0:
+                    cm: tuple[list[int], list[int]] = dh_bump_const_map(f)
+                    has_c = cm[0]
+                    vals_c = cm[1]
+                    vt = dh_vreg_tys(f, len(has_c))
+                opv: int = add.uses[0]
+                da_v: int = add.uses[3]
+                db_v: int = add.uses[4]
+                def_v: int = get.uses[2]
+                dv: int = add.uses[2]
+                if (opv >= 0 and opv < len(has_c) and has_c[opv] == 1 and vals_c[opv] == 0 and
+                        da_v >= 0 and da_v < len(has_c) and has_c[da_v] == 1 and vals_c[da_v] == 120 and
+                        db_v >= 0 and db_v < len(has_c) and has_c[db_v] == 1 and vals_c[db_v] == 105 and
+                        def_v >= 0 and def_v < len(vt) and vt[def_v] == "int" and
+                        dv >= 0 and dv < len(vt) and vt[dv] == "int"):
+                    is_any_add = True
+                    delta_v = dv
+                else:
+                    i += 1
+                    continue
+            else:
+                i += 1
+                continue
+            cur: int = i + 2
+            temp_i: int = -1
+            if (is_any_add and cur < len(ins) and ins[cur].op == "call.rt" and
+                    dh_rt_name(ins[cur]) == "pa_rc_temp_unknown" and
+                    len(ins[cur].uses) == 1 and ins[cur].uses[0] == add.dst):
+                temp_i = cur
+                cur += 1
+            if cur + 3 >= len(ins):
+                i += 1
+                continue
+            ld1: IRInst = ins[cur]
+            ld2: IRInst = ins[cur + 1]
+            inck: IRInst = ins[cur + 2]
             incv_i: int = -1
-            set_i: int = i + 5
-            if i + 6 < len(ins):
-                cand: IRInst = ins[i + 5]
-                ok_incv: bool = False
+            set_i: int = cur + 3
+            if cur + 4 < len(ins):
+                cand: IRInst = ins[cur + 3]
                 if (cand.op == "call.rt" and len(cand.uses) == 1 and
                         (dh_rt_name(cand) == DH_RT_RC_INC_UNKNOWN or
-                         dh_rt_name(cand) == DH_RT_RC_INC)):
-                    if cand.uses[0] == add.dst:
-                        ok_incv = True
-                if ok_incv:
-                    incv_i = i + 5
-                    set_i = i + 6
+                         dh_rt_name(cand) == DH_RT_RC_INC) and
+                        cand.uses[0] == add.dst):
+                    incv_i = cur + 3
+                    set_i = cur + 4
             if set_i >= len(ins):
                 i += 1
                 continue
             set_ins: IRInst = ins[set_i]
             match: bool = True
-            if not (get.op == "call.rt" and dh_rt_name(get) == DH_RT_GET_OR and
-                    len(get.uses) == 3):
+            if ld1.op != "load.slot" and ld1.op != "load.global":
                 match = False
-            if match:
-                if not (add.op == "bin.add" and len(add.uses) == 2 and
-                        add.uses[0] == get.dst and dh_int_or_unknown(add.typ)):
-                    match = False
-            if match:
-                if ld1.op != "load.slot" or ld2.op != "load.slot":
-                    match = False
+            if ld2.op != "load.slot" and ld2.op != "load.global":
+                match = False
+            if is_any_add and not allow_any_global and (ld1.op == "load.global" or ld2.op == "load.global"):
+                match = False
             if match:
                 if not (inck.op == "call.rt" and dh_rt_name(inck) == DH_RT_RC_INC and
                         len(inck.uses) == 1):
@@ -278,18 +333,26 @@ def dh_bump_function(f: IRFunc) -> int:
                         len(set_ins.uses) == 3 and set_ins.uses[2] == add.dst):
                     match = False
             if match:
-                if not dh_same_slot_only(f, get.uses[0], set_ins.uses[0]):
+                same_fn: bool = dh_same_slot(f, get.uses[0], set_ins.uses[0]) if is_any_add else dh_same_slot_only(f, get.uses[0], set_ins.uses[0])
+                if not same_fn:
                     match = False
             if match:
-                if not dh_same_slot_only(f, get.uses[1], set_ins.uses[1]):
+                same_k: bool = dh_same_slot(f, get.uses[1], set_ins.uses[1]) if is_any_add else dh_same_slot_only(f, get.uses[1], set_ins.uses[1])
+                if not same_k:
                     match = False
             if match:
-                if not dh_same_slot_only(f, inck.uses[0], set_ins.uses[1]):
+                same_inc: bool = dh_same_slot(f, inck.uses[0], set_ins.uses[1]) if is_any_add else dh_same_slot_only(f, inck.uses[0], set_ins.uses[1])
+                if not same_inc:
+                    match = False
+            if match:
+                if not dh_same_slot(f, ld1.dst, set_ins.uses[0]) or not dh_same_slot(f, ld2.dst, set_ins.uses[1]):
                     match = False
             if not match:
                 i += 1
                 continue
-            allowed: list[int] = [i, i + 1, i + 2, i + 3, i + 4, set_i]
+            allowed: list[int] = [i, i + 1, cur, cur + 1, cur + 2, set_i]
+            if temp_i >= 0:
+                allowed.append(temp_i)
             if incv_i >= 0:
                 allowed.append(incv_i)
             if not dh_only_used_by(f, get.dst, bi, allowed):
@@ -299,13 +362,11 @@ def dh_bump_function(f: IRFunc) -> int:
                 i += 1
                 continue
             # Keep ld1/ld2 because pa_dict_bump consumes their dst vregs.
-            bump: IRInst = ir_void_runtime(DH_RT_BUMP, [ld1.dst, ld2.dst, get.uses[2], add.uses[1]])
+            bump: IRInst = ir_void_runtime(DH_RT_BUMP, [ld1.dst, ld2.dst, get.uses[2], delta_v])
             ins[i] = ld1
             ins[i + 1] = ld2
             ins[i + 2] = bump
-            erase_end: int = i + 6
-            if incv_i >= 0:
-                erase_end = i + 7
+            erase_end: int = set_i + 1
             popn: int = erase_end - (i + 3)
             k: int = 0
             while k < popn:
@@ -743,11 +804,16 @@ def opt_pass_dict_bump(m: IRModule) -> list[int]:
     Mutates ``m`` in place and updates ``m.stats.dict_bump``. Returns
     ``[transformed, 0, 0, changed_funcs]``; preserves existing RC semantics.
     """
+    allow_any_global: bool = True
+    for fn in m.funcs:
+        if fn.label.find("__add__") >= 0 or fn.label.find("__radd__") >= 0:
+            allow_any_global = False
+            break
     transformed: int = 0
     changed_funcs: int = 0
     fi: int = 0
     while fi < len(m.funcs):
-        n: int = dh_bump_function(m.funcs[fi])
+        n: int = dh_bump_function(m.funcs[fi], allow_any_global)
         if n > 0:
             changed_funcs += 1
         transformed += n
