@@ -150,11 +150,138 @@ FILE* stdout;
 FILE* stderr;
 char** environ;
 
+static void pa_win_sync_utf8_environ(void) {
+    LPWCH block = GetEnvironmentStringsW();
+    if (!block) { environ = _environ; return; }
+    size_t count = 0;
+    for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
+        if (*p != L'=') ++count;
+    }
+    char** env = (char**)malloc((count + 1) * sizeof(char*));
+    if (!env) { FreeEnvironmentStringsW(block); return; }
+    size_t i = 0;
+    for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
+        if (*p == L'=') continue;
+        char* u = pa_win_utf8_from_wide(p);
+        if (u) env[i++] = u;
+    }
+    env[i] = NULL;
+    FreeEnvironmentStringsW(block);
+    environ = env;
+}
+
 __attribute__((constructor)) static void pa_posix_compat_init(void) {
     stdin = pa_crt_stream(0);
     stdout = pa_crt_stream(1);
     stderr = pa_crt_stream(2);
-    environ = _environ;
+    pa_win_sync_utf8_environ();
+}
+
+char* pa_win_getenv(const char* name) __asm__("getenv");
+char* pa_win_getenv(const char* name) {
+    if (!name || !*name) return NULL;
+    wchar_t* wn = pa_win_path(name);
+    if (!wn) return NULL;
+    const wchar_t* wv = _wgetenv(wn);
+    free(wn);
+    if (!wv) return NULL;
+    char* u = pa_win_utf8_from_wide(wv);
+    if (!u) return NULL;
+    // Small per-thread ring avoids leaks and keeps adjacent getenv calls valid.
+    static _Thread_local char* tls_env[4];
+    static _Thread_local unsigned tls_idx;
+    unsigned slot = tls_idx++ & 3u;
+    free(tls_env[slot]);
+    tls_env[slot] = u;
+    return u;
+}
+
+static char** pa_win_parse_cmdline_utf8(int64_t* out_argc) {
+    const wchar_t* cmd = GetCommandLineW();
+    if (!cmd || !*cmd) return NULL;
+    size_t cap = 16, n = 0;
+    char** argv = (char**)malloc(cap * sizeof(char*));
+    wchar_t* buf = (wchar_t*)malloc((wcslen(cmd) + 1) * sizeof(wchar_t));
+    if (!argv || !buf) { free(argv); free(buf); return NULL; }
+    const wchar_t* p = cmd;
+    while (*p == L' ' || *p == L'\t') ++p;
+    // Arg 0 follows Microsoft CRT rules: quotes toggle without backslash escaping.
+    size_t bl = 0;
+    if (*p == L'"') {
+        ++p;
+        while (*p && *p != L'"') buf[bl++] = *p++;
+        if (*p == L'"') ++p;
+    } else {
+        while (*p && *p != L' ' && *p != L'\t') buf[bl++] = *p++;
+    }
+    buf[bl] = L'\0';
+    char* a0 = pa_win_utf8_from_wide(buf);
+    if (!a0) { free(argv); free(buf); return NULL; }
+    argv[n++] = a0;
+    for (;;) {
+        while (*p == L' ' || *p == L'\t') ++p;
+        if (!*p) break;
+        bl = 0;
+        int in_q = 0;
+        for (;;) {
+            size_t bs = 0;
+            while (*p == L'\\') { ++bs; ++p; }
+            if (*p == L'"') {
+                for (size_t k = 0; k < bs / 2; ++k) buf[bl++] = L'\\';
+                if (bs & 1u) {
+                    buf[bl++] = L'"';
+                } else {
+                    if (in_q && p[1] == L'"') {
+                        buf[bl++] = L'"';
+                        ++p;
+                    } else {
+                        in_q = !in_q;
+                    }
+                }
+                ++p;
+                continue;
+            }
+            for (size_t k = 0; k < bs; ++k) buf[bl++] = L'\\';
+            if (!*p || (!in_q && (*p == L' ' || *p == L'\t'))) break;
+            buf[bl++] = *p++;
+        }
+        buf[bl] = L'\0';
+        char* u = pa_win_utf8_from_wide(buf);
+        if (!u) {
+            for (size_t k = 0; k < n; ++k) free(argv[k]);
+            free(argv);
+            free(buf);
+            return NULL;
+        }
+        if (n + 2 > cap) {
+            cap *= 2;
+            char** na = (char**)realloc(argv, cap * sizeof(char*));
+            if (!na) {
+                free(u);
+                for (size_t k = 0; k < n; ++k) free(argv[k]);
+                free(argv);
+                free(buf);
+                return NULL;
+            }
+            argv = na;
+        }
+        argv[n++] = u;
+    }
+    free(buf);
+    argv[n] = NULL;
+    *out_argc = (int64_t)n;
+    return argv;
+}
+
+extern void pa_sys_set_args_raw(int64_t argc, char** argv);
+void pa_sys_set_args(int64_t argc, char** argv) {
+    int64_t uargc = 0;
+    char** uargv = pa_win_parse_cmdline_utf8(&uargc);
+    if (uargv && uargc > 0) {
+        pa_sys_set_args_raw(uargc, uargv);
+        return;
+    }
+    pa_sys_set_args_raw(argc, argv);
 }
 
 void* memmem(const void* hay, size_t hlen, const void* needle, size_t nlen) {
@@ -183,16 +310,26 @@ struct tm* gmtime_r(const time_t* t, struct tm* out) {
 
 int setenv(const char* name, const char* value, int overwrite) {
     if (!name || !*name || strchr(name, '=')) { errno = EINVAL; return -1; }
-    if (!overwrite && getenv(name)) return 0;
-    if (_putenv_s(name, value ? value : "") != 0) { errno = EINVAL; return -1; }
-    environ = _environ;
+    wchar_t* wn = pa_win_path(name);
+    if (!wn) return -1;
+    if (!overwrite && _wgetenv(wn)) { free(wn); return 0; }
+    wchar_t* wv = pa_win_path(value ? value : "");
+    if (!wv) { free(wn); return -1; }
+    int rc = _wputenv_s(wn, wv);
+    free(wv);
+    free(wn);
+    if (rc != 0) { errno = EINVAL; return -1; }
+    pa_win_sync_utf8_environ();
     return 0;
 }
 
 int unsetenv(const char* name) {
     if (!name || !*name || strchr(name, '=')) { errno = EINVAL; return -1; }
-    _putenv_s(name, "");
-    environ = _environ;
+    wchar_t* wn = pa_win_path(name);
+    if (!wn) return -1;
+    _wputenv_s(wn, L"");
+    free(wn);
+    pa_win_sync_utf8_environ();
     return 0;
 }
 
@@ -411,8 +548,66 @@ int pa_linux_stat(const char* path, void* buf) {
     return 0;
 }
 
+static int64_t pa_win_ft_to_sec(const FILETIME* ft) {
+    ULARGE_INTEGER u;
+    u.LowPart = ft->dwLowDateTime;
+    u.HighPart = ft->dwHighDateTime;
+    if (u.QuadPart < 116444736000000000ULL) return 0;
+    return (int64_t)((u.QuadPart - 116444736000000000ULL) / 10000000ULL);
+}
+
 int pa_linux_lstat(const char* path, void* buf) __asm__("lstat");
-int pa_linux_lstat(const char* path, void* buf) { return pa_linux_stat(path, buf); }
+int pa_linux_lstat(const char* path, void* buf) {
+    if (!path || !buf) { errno = EINVAL; return -1; }
+    wchar_t* wp = pa_win_path(path);
+    if (!wp) return -1;
+    size_t wl = wcslen(wp);
+    while (wl > 1 && (wp[wl - 1] == L'/' || wp[wl - 1] == L'\\')) {
+        if (wl == 3 && wp[1] == L':') break;
+        wp[--wl] = L'\0';
+    }
+    DWORD attrs = GetFileAttributesW(wp);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD e = GetLastError();
+        free(wp);
+        if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND || e == ERROR_INVALID_NAME) errno = ENOENT;
+        else if (e == ERROR_ACCESS_DENIED) errno = EACCES;
+        else errno = EINVAL;
+        return -1;
+    }
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        WIN32_FIND_DATAW fd;
+        HANDLE fh = FindFirstFileW(wp, &fd);
+        if (fh != INVALID_HANDLE_VALUE) {
+            FindClose(fh);
+            if (fd.dwReserved0 == 0xA000000CUL) { /* IO_REPARSE_TAG_SYMLINK */
+                PaLinuxStat* o = (PaLinuxStat*)buf;
+                memset(o, 0, sizeof *o);
+                o->st_nlink = 1;
+                o->st_mode = 0120777U; /* S_IFLNK | 0777 */
+                o->st_atime_sec = pa_win_ft_to_sec(&fd.ftLastAccessTime);
+                o->st_mtime_sec = pa_win_ft_to_sec(&fd.ftLastWriteTime);
+                o->st_ctime_sec = pa_win_ft_to_sec(&fd.ftCreationTime);
+                HANDLE h = CreateFileW(wp, FILE_READ_ATTRIBUTES,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                       NULL, OPEN_EXISTING,
+                                       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+                if (h != INVALID_HANDLE_VALUE) {
+                    BY_HANDLE_FILE_INFORMATION info;
+                    if (GetFileInformationByHandle(h, &info)) {
+                        o->st_dev = (uint64_t)info.dwVolumeSerialNumber;
+                        o->st_ino = ((uint64_t)info.nFileIndexHigh << 32) | (uint64_t)info.nFileIndexLow;
+                    }
+                    CloseHandle(h);
+                }
+                free(wp);
+                return 0;
+            }
+        }
+    }
+    free(wp);
+    return pa_linux_stat(path, buf);
+}
 
 int pa_linux_fstat(int fd, void* buf) __asm__("fstat");
 int pa_linux_fstat(int fd, void* buf) {
@@ -455,6 +650,11 @@ int open(const char* path, int flags, ...) {
     wchar_t* wp = pa_win_path(path);
     if (!wp) return -1;
     int fd = _wopen(wp, pa_crt_open_flags(flags), mode);
+    if (fd < 0 && errno == EACCES) {
+        DWORD attrs = GetFileAttributesW(wp);
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY))
+            errno = EISDIR;
+    }
     free(wp);
     return fd;
 }
@@ -483,6 +683,11 @@ FILE* fopen(const char* path, const char* mode) {
     wchar_t* wp = pa_win_path(path);
     if (!wp) return NULL;
     FILE* fp = _wfopen(wp, wm);
+    if (!fp && errno == EACCES) {
+        DWORD attrs = GetFileAttributesW(wp);
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY))
+            errno = EISDIR;
+    }
     free(wp);
     return fp;
 }
@@ -576,6 +781,15 @@ int unlink(const char* path) {
     wchar_t* wp = pa_win_path(path);
     if (!wp) return -1;
     int rc = _wunlink(wp);
+    if (rc != 0 && errno == EACCES) {
+        // Directory symlinks cannot be removed with _wunlink on Windows.
+        DWORD attrs = GetFileAttributesW(wp);
+        if (attrs != INVALID_FILE_ATTRIBUTES &&
+            (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ==
+                (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) {
+            if (RemoveDirectoryW(wp)) rc = 0;
+        }
+    }
     free(wp);
     return rc;
 }

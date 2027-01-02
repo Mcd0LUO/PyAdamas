@@ -71,6 +71,7 @@ __imp_PeekNamedPipe
 __imp_QueryPerformanceCounter
 __imp_QueryPerformanceFrequency
 __imp_ReadFile
+__imp_RemoveDirectoryW
 __imp_SetHandleInformation
 __imp_Sleep
 __imp_SleepConditionVariableSRW

@@ -252,7 +252,10 @@ def emit_codec_method(m: IrMod, f: IrFn, env: Env, fn0: Node, plan: CodecPlan) -
         args.append(codec_opt_str_arg(m, f, values.regs[1], values.codes[1], 1, plan.kind))
         symbol += "_ex"
     rv: int = e_call_rt(m, f, symbol, plan.result, args)
-    rc_temp_push_borrowed(m, f, rv)
+    if symbol == "pa_str_encode":
+        rc_temp_push(m, f, rv)
+    else:
+        rc_temp_push_borrowed(m, f, rv)
     return rv
 
 
@@ -282,7 +285,7 @@ def gen_bytes_builtin_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             gen_expr(m, f, env, argsb[0])
             itemb: int = gen_expr(m, f, env, argsb[0])
             rvb0: int = e_call_rt(m, f, "pa_bytes_from_list", "bytes", [itemb])
-            rc_temp_push_borrowed(m, f, rvb0)
+            rc_temp_push(m, f, rvb0)
             return rvb0
     plan: CodecPlan = codec_plan(n, 2)
     values: CodecValues = emit_codec_args(m, f, env, plan)
@@ -319,13 +322,13 @@ def gen_bytes_builtin_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         return rvz
     if atb == "list[int]" or atb == "list[bool]" or bytes_tuple_ok(m, atb):
         rvl: int = e_call_rt(m, f, "pa_bytes_from_list", "bytes", [src_v])
-        rc_temp_push_borrowed(m, f, rvl)
+        rc_temp_push(m, f, rvl)
         return rvl
     if ty_is_range_ty(atb):
         lstr: int = e_call_rt(m, f, "pa_range_to_list", "list[int]", [src_v])
         rc_temp_push_borrowed(m, f, lstr)
         rvr: int = e_call_rt(m, f, "pa_bytes_from_list", "bytes", [lstr])
-        rc_temp_push_borrowed(m, f, rvr)
+        rc_temp_push(m, f, rvr)
         return rvr
     unsup("bytes(" + atb + ")")
     return src_v

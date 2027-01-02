@@ -867,6 +867,111 @@ def cse_bytes_at_pred_forward(f: IRFunc) -> int:
     return changed
 
 
+def cse_bytes_at_dom(f: IRFunc, analyses: FunctionAnalyses) -> int:
+    # Dominator-tree CSE for immutable bytes reads pa_bytes_at(load sb, iv).
+    nb: int = len(f.blocks)
+    ns: int = len(f.slot_tys)
+    if nb < 2 or ns < 1:
+        return 0
+    if ir_func_has_handlers(f) == 1 or cse_has_eh_markers(f):
+        return 0
+    flow: FlowFacts = analyses.normal()
+    if len(flow.pred[0]) > 0:
+        return 0
+    nv: int = ir_func_vreg_count(f)
+    def_cnt: list[int] = ir_zero_list(nv)
+    slot_writes_post: list[int] = ir_zero_list(ns)
+    entry_store_pos: list[int] = ir_minus_list(ns)
+    bi: int = 0
+    while bi < nb:
+        insts: list[IRInst] = f.blocks[bi].insts
+        ii: int = 0
+        while ii < len(insts):
+            ins: IRInst = insts[ii]
+            if ins.op == "slot.addr":
+                return 0
+            if ins.dst >= 0 and ins.dst < nv:
+                def_cnt[ins.dst] += 1
+            if ins.op == "store.slot":
+                s: int = ins.operands.slot
+                if s >= 0 and s < ns:
+                    if bi == 0 and entry_store_pos[s] < 0:
+                        entry_store_pos[s] = ii
+                    elif len(flow.succ[bi]) > 0:
+                        # Stores in terminal exit blocks cannot reach any other block.
+                        slot_writes_post[s] = 1
+            elif ins.op == "call.rt" and ins.rw_slot >= 0 and ins.rw_slot < ns:
+                slot_writes_post[ins.rw_slot] = 1
+            ii += 1
+        bi += 1
+    vreg_bslot: list[int] = ir_minus_list(nv)
+    bi = 0
+    while bi < nb:
+        for ins in f.blocks[bi].insts:
+            if ins.op == "load.slot" and ins.dst >= 0 and ins.dst < nv and def_cnt[ins.dst] == 1:
+                s = ins.operands.slot
+                if s >= 0 and s < ns and f.slot_tys[s] == "bytes" and slot_writes_post[s] == 0:
+                    vreg_bslot[ins.dst] = s
+        bi += 1
+    # Group candidate sites by (sb, iv) -> list of (block, pos, dst).
+    groups: dict[str, list[tuple[int, int, int]]] = {}
+    bi = 0
+    while bi < nb:
+        if flow.reach[bi] == 1 and len(flow.succ[bi]) > 0:
+            insts = f.blocks[bi].insts
+            ii = 0
+            while ii < len(insts):
+                ins = insts[ii]
+                if (ins.op == "call.rt" and ins.operands.symbol == "pa_bytes_at" and
+                        len(ins.uses) == 2 and ins.dst >= 0):
+                    bv: int = ins.uses[0]
+                    iv: int = ins.uses[1]
+                    if bv >= 0 and bv < nv and iv >= 0 and iv < nv and def_cnt[iv] == 1:
+                        sb: int = vreg_bslot[bv]
+                        if sb >= 0 and (bi != 0 or ii > entry_store_pos[sb]):
+                            key: str = str(sb) + ":" + str(iv)
+                            if key not in groups:
+                                groups[key] = []
+                            groups[key].append((bi, ii, ins.dst))
+                ii += 1
+        bi += 1
+    if len(groups) == 0:
+        return 0
+    dom: list[list[int]] = flow.dominators()
+    changed: int = 0
+    for key in groups:
+        sites: list[tuple[int, int, int]] = groups[key]
+        if len(sites) < 2:
+            continue
+        roots: list[tuple[int, int, int]] = []
+        i_a: int = 0
+        while i_a < len(sites):
+            sa_b, sa_i, sa_d = sites[i_a]
+            dominated: bool = False
+            i_b: int = 0
+            while i_b < len(sites):
+                if i_b != i_a:
+                    sb_b, sb_i, sb_d = sites[i_b]
+                    if (sb_b == sa_b and sb_i < sa_i) or (sb_b != sa_b and ir_dominates(dom, sb_b, sa_b)):
+                        dominated = True
+                        break
+                i_b += 1
+            if not dominated:
+                roots.append((sa_b, sa_i, sa_d))
+            i_a += 1
+        for s_b, s_i, s_d in sites:
+            rep_d: int = -1
+            for r_b, r_i, r_d in roots:
+                if (r_b == s_b and r_i < s_i) or (r_b != s_b and ir_dominates(dom, r_b, s_b)):
+                    rep_d = r_d
+                    break
+            if rep_d >= 0:
+                b_ins: IRInst = f.blocks[s_b].insts[s_i]
+                f.blocks[s_b].insts[s_i] = ir_make("mov", s_d, "int", [rep_d], -1, b_ins.line)
+                changed += 1
+    return changed
+
+
 def opt_pass_cse(m: IRModule) -> list[int]:
     """Eliminate redundant common subexpressions within each function in ``m``.
 
@@ -875,12 +980,17 @@ def opt_pass_cse(m: IRModule) -> list[int]:
     """
     deleted: int = 0
     changed: int = 0
-    for f in m.funcs:
+    fi: int = 0
+    while fi < len(m.funcs):
+        f: IRFunc = m.funcs[fi]
         removed: int = cse_run_function(f)
         removed += cse_bytes_at_pred_forward(f)
+        dom_rm: int = cse_bytes_at_dom(f, ir_function_analyses(m, fi))
+        removed += dom_rm
         if removed > 0:
             deleted += removed
             changed += 1
+        fi += 1
     m.stats.cse[0] += deleted
     m.stats.cse[1] += changed
     return [0, 0, deleted, changed]

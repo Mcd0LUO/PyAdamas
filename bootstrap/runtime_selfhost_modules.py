@@ -1154,7 +1154,10 @@ def compile_module(work, spec, run_fn, symbols_fn, win64=False, cache_prefix=Non
 
     objcopy_args = []
     for public, mangled in rename_map.items():
-        objcopy_args.extend(["--redefine-sym", f"{mangled}={public}", "--globalize-symbol", public])
+        # Wrap sys_mod.py's pa_sys_set_args on Win64 so posix_compat.c can feed
+        # UTF-8 GetCommandLineW() arguments on non-UTF-8 ANSI codepages.
+        target = "pa_sys_set_args_raw" if (win64 and public == "pa_sys_set_args") else public
+        objcopy_args.extend(["--redefine-sym", f"{mangled}={target}", "--globalize-symbol", target])
     for pub_bss in spec.get("exported_bss", ()):
         objcopy_args.extend(["--globalize-symbol", pub_bss])
     # On Win64 COFF, codegen never emits a strong pa_has_del_classes override
