@@ -1,9 +1,9 @@
 # Verified offline bootstrap seeds (stage2 self-hosted Linux & Win64 x86-64)
-seed_commit=e18956dbe31a926e1f65aa98cb348f7897e8f34b
-seed_sha256=962637a20257a07ec09a55f203bdc33134d2404d14549ffc8d4e4e16659ba531
+seed_commit=79ba9b03d53f5640165ad347a617624e58c7860e
+seed_sha256=3557cf44934099f78fe5a2366e4277792c1c30fe4664e2a20909919b4150e409
 seed_file=seeds/pyadamas-linux-x86_64.xz
-seed_url=https://github.com/Mcd0LUO/PyAdamas/releases/download/bootstrap-seeds-20270102/pyadamas-linux-x86_64.xz
-win64_seed_commit=e18956dbe31a926e1f65aa98cb348f7897e8f34b
-win64_seed_sha256=7535f5bd2b84930befb064c69f2f635b30ddba349aa91c22c1fa1838350fe14a
+seed_url=https://github.com/Mcd0LUO/PyAdamas/releases/download/bootstrap-seeds-20270102-r2/pyadamas-linux-x86_64.xz
+win64_seed_commit=79ba9b03d53f5640165ad347a617624e58c7860e
+win64_seed_sha256=18b561a6af7e0c3b48ea289459eb7c240411284c57e906618ca2df3351303dc2
 win64_seed_file=seeds/pyadamas-win64-x86_64.xz
-win64_seed_url=https://github.com/Mcd0LUO/PyAdamas/releases/download/bootstrap-seeds-20270102/pyadamas-win64-x86_64.xz
+win64_seed_url=https://github.com/Mcd0LUO/PyAdamas/releases/download/bootstrap-seeds-20270102-r2/pyadamas-win64-x86_64.xz
