@@ -370,7 +370,7 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         e_call_rt_void(m, f, "pa_os_environ_set", [kv0, vv0])
         return
     base_ty: str = expr_type(m, env, tg.kids[0])
-    if base_ty in ("buffer[float]", "buffer[int]"):
+    if base_ty in ("buffer[float]", "buffer[f32]", "buffer[int]", "buffer[i32]"):
         gen_buffer_store(m, f, env, tg, base_ty, v, vty)
         return
     ptr_elem_ty: str = ty_ptr_inner(base_ty)

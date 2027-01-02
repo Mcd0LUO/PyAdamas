@@ -389,7 +389,7 @@ def _gen_call_builtin_core(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
         eci_m: int = pymodcls_enum_of_class_ty(m.imports, lty)
         if eci_m >= 0:
             return e_const_int(m, f, len(m.imports.layouts[eci_m].members))
-        if lty in ("buffer[float]", "buffer[int]"):
+        if lty in ("buffer[float]", "buffer[f32]", "buffer[int]", "buffer[i32]"):
             return e_call_rt(m, f, "pa_buffer_len", IR_INT, [gen_expr(m, f, env, args4[0])])
         if ty_is_cls(m.imports, lty) or pymodcls_is_ty(m.imports, lty):
             # Class __len__ requires a numeric return type; heap returns fail closed.

@@ -99,6 +99,20 @@ def test_scalar_addr() -> int:
 
 print(test_scalar_addr())
 
+# buffer_i32 / buffer_f32 preserve 4-byte element pointer types via addr()
+bi32 = buffer_i32(3)
+bi32[0] = -7
+bi32[2] = 9
+pbi32: ptr[i32] = addr(bi32)
+pbi32[1] = pbi32[0] + pbi32[2]
+print(bi32[0], bi32[1], bi32[2], int(pbi32 + 1) - int(pbi32))
+
+bf32 = buffer_f32(2)
+bf32[0] = 1.5
+pbf32: ptr[f32] = addr(bf32)
+pbf32[1] = 2.25
+print(bf32[0], bf32[1], int(pbf32 + 1) - int(pbf32))
+
 # --- expect ---
 # 48 0 2 8 16 24 32 40
 # 255 -5 65530 -300 4000000000 -12345 1.5 9 True
@@ -112,3 +126,5 @@ print(test_scalar_addr())
 # 30 16
 # 20 8
 # 3104255
+# -7 2 9 4
+# 1.5 2.25 4

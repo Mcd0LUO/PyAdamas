@@ -108,9 +108,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             # time.struct_time is represented as a 9-int list.
             if bt == IR_STRUCT_TIME:
                 return IR_INT
-            if bt == "buffer[float]":
+            if bt in ("buffer[float]", "buffer[f32]"):
                 return IR_FLOAT
-            if bt == "buffer[int]":
+            if bt in ("buffer[int]", "buffer[i32]"):
                 return IR_INT
             pe0: str = ty_ptr_inner(bt)
             if pe0 != "":
@@ -639,10 +639,12 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_NONE
             if cnm == "complex":
                 return "complex"
-            if cnm in ("buffer", "buffer_f32"):
+            if cnm == "buffer":
                 return "buffer[float]"
+            if cnm == "buffer_f32":
+                return "buffer[f32]"
             if cnm == "buffer_i32":
-                return "buffer[int]"
+                return "buffer[i32]"
             if cnm in ("len", "len_bytes"):
                 return IR_INT
             if cnm == "int":

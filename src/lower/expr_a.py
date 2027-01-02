@@ -85,7 +85,7 @@ def ptr_elem_size(m: IrMod, elem: str) -> int:
 def ptr_addr_container_off(ty: str) -> int:
     if ty == "list[int]" or ty == "list[float]":
         return 16
-    if ty == "buffer[int]" or ty == "buffer[float]":
+    if ty in ("buffer[int]", "buffer[i32]", "buffer[float]", "buffer[f32]"):
         return 8
     if ty == "bytes" or ty == IR_STR:
         return 24
@@ -94,8 +94,12 @@ def ptr_addr_container_off(ty: str) -> int:
 def ptr_addr_container_ty(ty: str) -> str:
     if ty == "list[int]" or ty == "buffer[int]":
         return "ptr[int]"
+    if ty == "buffer[i32]":
+        return "ptr[i32]"
     if ty == "list[float]" or ty == "buffer[float]":
         return "ptr[float]"
+    if ty == "buffer[f32]":
+        return "ptr[f32]"
     if ty == "bytes" or ty == IR_STR:
         return "ptr[u8]"
     return ""

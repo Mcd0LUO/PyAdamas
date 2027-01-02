@@ -779,7 +779,7 @@ def cabi_call(m: IrMod, f: IrFn, env: Env, n: Node, row: int) -> int:
                 ck = "l"
             elif got == "bytes":
                 ck = "y"
-            elif got == "buffer[float]" or got == "buffer[int]":
+            elif got in ("buffer[float]", "buffer[f32]", "buffer[int]", "buffer[i32]"):
                 ck = "g"
             else:
                 ck = "b"
@@ -789,7 +789,7 @@ def cabi_call(m: IrMod, f: IrFn, env: Env, n: Node, row: int) -> int:
                 unsup("cimport " + entry.key + " argument " + str(i + 1) + ": expected list, got " + got)
             if ck == "y" and got != "bytes":
                 unsup("cimport " + entry.key + " argument " + str(i + 1) + ": expected bytes, got " + got)
-            if ck == "g" and got != "buffer[float]" and got != "buffer[int]":
+            if ck == "g" and got not in ("buffer[float]", "buffer[f32]", "buffer[int]", "buffer[i32]"):
                 unsup("cimport " + entry.key + " argument " + str(i + 1) + ": expected buffer, got " + got)
         elif (ck == "f" or ck == "F") and (got == IR_INT or is_fixed_wide_ty(got)):
             v = coerce(m, f, v, got, IR_FLOAT)

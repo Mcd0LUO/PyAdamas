@@ -244,12 +244,8 @@ def gen_field_get(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movswq", str(ins.ival) + "(%rax)", "%rax")
     elif ins.op == "field.get1":
         emit2(st, "movzbl", str(ins.ival) + "(%rax)", "%eax")
-    elif ins.op == "field.get1s":
-        emit2(st, "movsbl", str(ins.ival) + "(%rax)", "%eax")
     elif ins.op == "field.get2":
         emit2(st, "movzwl", str(ins.ival) + "(%rax)", "%eax")
-    elif ins.op == "field.get2s":
-        emit2(st, "movswl", str(ins.ival) + "(%rax)", "%eax")
     elif ins.op == "field.get4":
         emit2(st, "movslq", str(ins.ival) + "(%rax)", "%rax")
     elif ins.op == "field.get4u":
@@ -293,11 +289,6 @@ def gen_field_set(st: EmitState, f: Func, ins: Inst) -> None:
         emit2(st, "movw", "%cx", str(ins.ival) + "(%rax)")
     elif ins.op == "field.set4":
         emit2(st, "movl", "%ecx", str(ins.ival) + "(%rax)")
-    elif ins.op == "field.set4f":
-        # Narrow double to float and store 4 bytes.
-        move_fp(st, "%xmm0", src_mop(f, st, ins.uses[1]))
-        emit1(st, "cvtsd2ss", "%xmm0, %xmm0")
-        emit2(st, "movss", "%xmm0", str(ins.ival) + "(%rax)")
     else:
         emit2(st, "movq", "%rcx", str(ins.ival) + "(%rax)")
 

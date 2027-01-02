@@ -241,9 +241,9 @@ def gen_expr_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
             it5: str = expr_type(m, env, n.kids[1])
             idx: int = gen_expr(m, f, env, n.kids[1])
             idx = coerce_index_i64(m, f, idx, it5)
-            if bt == "buffer[float]":
+            if bt in ("buffer[float]", "buffer[f32]"):
                 return e_call_rt(m, f, "pa_buffer_get_f64", IR_FLOAT, [base, idx])
-            if bt == "buffer[int]":
+            if bt in ("buffer[int]", "buffer[i32]"):
                 return e_call_rt(m, f, "pa_buffer_get_i64", IR_INT, [base, idx])
             if bt == "bytes":
                 # Bytes subscript returns the int byte value.

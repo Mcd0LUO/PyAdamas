@@ -713,7 +713,7 @@ def gen_numeric_constructor(m: IrMod, f: IrFn, env: Env, n: Node, name: str) -> 
         unsup(name + " expects one integer length")
     count: int = gen_expr(m, f, env, args[0])
     kind: int = 1 if name == "buffer_i32" else (2 if name == "buffer_f32" else 0)
-    ty: str = "buffer[int]" if kind == 1 else "buffer[float]"
+    ty: str = "buffer[i32]" if kind == 1 else ("buffer[f32]" if kind == 2 else "buffer[float]")
     buf: int = e_call_rt(m, f, "pa_buffer_new", ty, [count, e_const_int(m, f, kind)])
     rc_temp_push(m, f, buf)
     return buf
@@ -724,7 +724,7 @@ def gen_buffer_store(m: IrMod, f: IrFn, env: Env, tg: Node, bt: str, v: int, vt:
         unsup("buffer index must be int")
     base: int = gen_expr(m, f, env, tg.kids[0])
     idx: int = gen_expr(m, f, env, tg.kids[1])
-    ty: str = IR_INT if bt == "buffer[int]" else IR_FLOAT
+    ty: str = IR_INT if bt in ("buffer[int]", "buffer[i32]") else IR_FLOAT
     val: int = coerce(m, f, v, vt, ty)
     callee: str = "pa_buffer_set_i64" if ty == IR_INT else "pa_buffer_set_f64"
     e_call_rt_void(m, f, callee, [base, idx, val])
