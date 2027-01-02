@@ -378,6 +378,9 @@ class EmitState:
         self.abi: TargetABI = ABI_SYSV
         self.out: list[str] = []
         self.cold_out: list[str] = []
+        self.cold_active: int = 0
+        self.cold_saved_rax: int = -1
+        self.cold_saved_cmt: int = -1
         self.trace_steps: bool = False
         self.in_step: bool = False
         self.steps: list[EmissionStep] = []
@@ -453,6 +456,29 @@ def asm_number(st: EmitState, n: int, domain: int) -> str:
     if st.relocate == 0:
         return str(n)
     return chr(1) + str(3 * n + domain) + chr(2)
+
+
+def cold_begin(st: EmitState, done: str) -> list[str]:
+    if st.in_step:
+        emit1(st, "jmp", done)
+        st.cold_active = 0
+        return st.out
+    st.cold_saved_rax = st.rax_store_end
+    st.cold_saved_cmt = st.comment_end
+    st.cold_active = 1
+    saved: list[str] = st.out
+    st.out = st.cold_out
+    return saved
+
+
+def cold_end(st: EmitState, saved: list[str], done: str) -> None:
+    if st.cold_active == 1:
+        emit1(st, "jmp", done)
+        st.out = saved
+        st.rax_store_end = st.cold_saved_rax
+        st.comment_end = st.cold_saved_cmt
+        st.cold_active = 0
+    emit(st, done + ":")
 
 
 def new_state(nv: int) -> EmitState:

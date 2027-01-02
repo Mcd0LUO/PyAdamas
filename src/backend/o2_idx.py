@@ -549,10 +549,10 @@ def gen_str_index_o2(st: EmitState, f: Func, ins: Inst) -> None:
     emit2(st, "movzbq", "(%r10," + abi_arg_i(st, 1) + ")", "%rax")
     emit1(st, "leaq", "pa_char_tab(%rip), %r10")
     emit1(st, "movq", "(%r10,%rax,8), %rax")
-    emit1(st, "jmp", done)
+    so: list[str] = cold_begin(st, done)
     emit(st, slow + ":")
     emit_machine_call(st, "pa_str_char_at")
-    emit(st, done + ":")
+    cold_end(st, so, done)
     emit2(st, "movq", "%rax", dst_mop(f, st, ins.dst))
 
 def gen_index_set_o2(st: EmitState, f: Func, ins: Inst) -> None:

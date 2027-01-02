@@ -184,13 +184,13 @@ def o2_fuse_reads(st: EmitState, f: Func, b: Block, i: int) -> int:
     emit1(st, "jne", slow)
     emit2(st, "movq", o2i_mem_off(abi_arg_i(st, 0), 24), "%r10")
     emit2(st, "movzbq", "(%r10," + abi_arg_i(st, 1) + ")", "%rax")
-    emit1(st, "jmp", done)
+    so: list[str] = cold_begin(st, done)
     emit(st, slow + ":")
     # Slow path equivalent: s[i] -> ord(...).
     emit_machine_call(st, "pa_str_char_at")
     emit2(st, "movq", "%rax", abi_arg_i(st, 0))
     emit_machine_call(st, "pa_ord")
-    emit(st, done + ":")
+    cold_end(st, so, done)
     move_to(st, dst_mop(f, st, call.dst), "%rax")
     return 1
 

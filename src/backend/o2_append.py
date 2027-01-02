@@ -208,13 +208,13 @@ def gen_append_o2(st: EmitState, f: Func, ins: Inst) -> None:
     else:
         emit2(st, "movq", vr, "(%r10,%rax,8)")
     emit1(st, "incq", "(" + lr + ")")
-    emit1(st, "jmp", done)
+    so: list[str] = cold_begin(st, done)
     emit(st, slow + ":")
     if v_imm:
         emit2(st, "movq", "$" + str(vval), vr)
     emit2(st, "movq", hs, st.abi.arg_int[2])
     emit_machine_call(st, "pa_list_append")
-    emit(st, done + ":")
+    cold_end(st, so, done)
 
 
 # A key borrowed from an indexed sequence often recurs by identity. A

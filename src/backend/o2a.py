@@ -70,21 +70,21 @@ def emit_inc(st: EmitState, f: Func, v: int) -> None:
     emit(st, "\tcmpl $0x80000000, %eax")
     emit(st, "\tje .Lincdone_" + asm_number(st, done, 0))
     emit(st, "\ttestl %eax, %eax")
+    done_l: str = ".Lincdone_" + asm_number(st, done, 0)
     if check == 1:
         emit(st, "\tjle .Lincslow_" + asm_number(st, slow, 0))
         emit(st, "\taddl $1, %eax")
         emit(st, "\tmovl %eax, " + rc_mem)
-        emit(st, "\tjmp .Lincdone_" + asm_number(st, done, 0))
     else:
         emit(st, "\tjle .Lincnonpos_" + asm_number(st, nonpos, 0))
         emit(st, "\taddl $1, %eax")
         emit(st, "\tmovl %eax, " + rc_mem)
-        emit(st, "\tjmp .Lincdone_" + asm_number(st, done, 0))
+    so: list[str] = cold_begin(st, done_l)
+    if check != 1:
         emit(st, ".Lincnonpos_" + asm_number(st, nonpos, 0) + ":")
-        emit(st, "\tjmp .Lincslow_" + asm_number(st, slow, 0))
     emit(st, ".Lincslow_" + asm_number(st, slow, 0) + ":")
     emit_machine_call(st, "pa_rc_inc_slow")
-    emit(st, ".Lincdone_" + asm_number(st, done, 0) + ":")
+    cold_end(st, so, done_l)
 
 def o2_frame_unknown_overrides(f: Func) -> list[int]:
     # Exact slot_unknown pool for -O2 frame scan list (empty at -O0).

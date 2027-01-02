@@ -320,10 +320,11 @@ def emit_rc_temp(st: EmitState, f: Func, v: int) -> None:
     emit2(st, "movq", t_stk, "%r11")
     emit(st, "\tmovq " + abi_arg_i(st, 0) + ", (%r11,%rax,8)")
     emit1(st, "incq", t_len)
-    emit(st, "\tjmp .Ltmpdone_" + asm_number(st, done, 0))
+    tmp_done: str = ".Ltmpdone_" + asm_number(st, done, 0)
+    so: list[str] = cold_begin(st, tmp_done)
     emit(st, ".Ltmpslow_" + asm_number(st, slow, 0) + ":")
     emit_machine_call(st, "pa_rc_temp")
-    emit(st, ".Ltmpdone_" + asm_number(st, done, 0) + ":")
+    cold_end(st, so, tmp_done)
 
 def emit_rc_temp_take(st: EmitState, f: Func, v: int) -> None:
     # Inline fast path for RcTempTake (top hit, rescan, spill).
@@ -1027,10 +1028,10 @@ def gen_str_encode_rt(st: EmitState, f: Func, ins: Inst) -> bool:
     emit2(st, "movl", "%eax", "-16(" + a0 + ")")
     emit(st, ret_l + ":")
     emit2(st, "movq", a0, "%rax")
-    emit1(st, "jmp", done)
+    so_e: list[str] = cold_begin(st, done)
     emit(st, slow + ":")
     emit_machine_call(st, "pa_str_encode")
-    emit(st, done + ":")
+    cold_end(st, so_e, done)
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         emit_rt_rax_result(st, f, ins)
     return True

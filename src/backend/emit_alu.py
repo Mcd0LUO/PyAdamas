@@ -16,24 +16,24 @@ def emit_dec(st: EmitState, f: Func, v: int) -> None:
     emit(st, "\tjne .Ldecslow_" + asm_number(st, slow, 0))
     rc_mem: str = rc_count_operand(a0)
     emit2(st, "movl", rc_mem, "%eax")
+    done_l: str = ".Ldecdone_" + asm_number(st, done, 0)
     if check == 1:
         emit(st, "\tcmpl $0x80000000, %eax")
-        emit(st, "\tje .Ldecdone_" + asm_number(st, done, 0))
+        emit(st, "\tje " + done_l)
         emit(st, "\tcmpl $1, %eax")
         emit(st, "\tjle .Ldecslow_" + asm_number(st, slow, 0))
         emit(st, "\tsubl $1, %eax")
         emit2(st, "movl", "%eax", rc_mem)
-        emit(st, "\tjmp .Ldecdone_" + asm_number(st, done, 0))
     else:
         emit(st, "\tsubl $1, %eax")
         emit(st, "\tjle .Ldecle1_" + asm_number(st, decle1, 0))
         emit2(st, "movl", "%eax", rc_mem)
-        emit(st, "\tjmp .Ldecdone_" + asm_number(st, done, 0))
-        emit(st, ".Ldecle1_" + asm_number(st, decle1, 0) + ":")
-        emit(st, "jo .Ldecdone_" + asm_number(st, done, 0))
+    so: list[str] = cold_begin(st, done_l)
+    if check != 1:
+        emit(st, ".Ldecle1_" + asm_number(st, decle1, 0) + ":\n\tjo " + done_l)
     emit(st, ".Ldecslow_" + asm_number(st, slow, 0) + ":")
     emit_machine_call(st, "pa_rc_dec_slow")
-    emit(st, ".Ldecdone_" + asm_number(st, done, 0) + ":")
+    cold_end(st, so, done_l)
 
 def gen_const_float(st: EmitState, f: Func, ins: Inst) -> None:
     # const.float: movabsq bit pattern -> %rax -> %xmm0 -> slot.
