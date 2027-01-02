@@ -799,19 +799,27 @@ def slot_write_clobbers(f: Func, slot: int, target: int) -> bool:
     return rt != "" and rt == rs
 
 def slot_alias_ok(st: EmitState, f: Func, ins: Inst) -> bool:
-    # On-demand scan for block first use and slot stores (single-use promoted-slot alias only).
+    # Generation-cached per-block first-use table (single-use promoted-slot alias only).
     bl: list[Inst] = st.cur_insts
+    if st.fu_built_gen != st.gen:
+        while len(st.fu_gen) < f.nv:
+            st.fu_gen.append(-1)
+            st.fu_pos.append(BIG)
+        kk0: int = 0
+        while kk0 < len(bl):
+            for u in bl[kk0].uses:
+                if u >= 0 and u < f.nv and st.fu_gen[u] != st.gen:
+                    st.fu_gen[u] = st.gen
+                    st.fu_pos[u] = kk0
+            kk0 += 1
+        st.fu_built_gen = st.gen
     us: int = BIG
-    kk: int = 0
-    while kk < len(bl):
-        for u in bl[kk].uses:
-            if u == ins.dst and kk < us:
-                us = kk
-        kk += 1
+    if ins.dst >= 0 and ins.dst < len(st.fu_gen) and st.fu_gen[ins.dst] == st.gen:
+        us = st.fu_pos[ins.dst]
     if us <= st.cur_pos or us >= len(bl):
         return False
     addressed: int = -1
-    kk = st.cur_pos + 1
+    kk: int = st.cur_pos + 1
     while kk < us:
         iu: Inst = bl[kk]
         opk: str = iu.op

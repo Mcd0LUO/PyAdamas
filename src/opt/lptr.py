@@ -946,10 +946,11 @@ def bslc_elide_function(f: IRFunc) -> int:
                 len_pos: list[int] = []
                 cnt_pos: list[int] = []
                 ld_pos: list[int] = []
+                drop_s: set[int] = set(drop)
                 last_use: int = st_i
                 p = st_i + 1
                 while p < len(insts):
-                    if dh_pos_in(drop, p) == 1:
+                    if p in drop_s:
                         p += 1
                         continue
                     x = insts[p]
@@ -1005,9 +1006,12 @@ def bslc_elide_function(f: IRFunc) -> int:
                     ps_s: int = dh_slot_of(f, sub_u)
                     if ps_s >= 0:
                         prot_slots.add(ps_s)
+                ld_s: set[int] = set(ld_pos)
+                len_s: set[int] = set(len_pos)
+                cnt_s: set[int] = set(cnt_pos)
                 mid: int = st_i + 1
                 while mid < last_use:
-                    if dh_pos_in(drop, mid) == 0 and dh_pos_in(ld_pos, mid) == 0 and dh_pos_in(len_pos, mid) == 0 and dh_pos_in(cnt_pos, mid) == 0:
+                    if mid not in drop_s and mid not in ld_s and mid not in len_s and mid not in cnt_s:
                         mx: IRInst = insts[mid]
                         if mx.op == "store.slot":
                             if lptr_slot_of(mx) in prot_slots:
@@ -1030,7 +1034,7 @@ def bslc_elide_function(f: IRFunc) -> int:
                     bi2: list[IRInst] = f.blocks[bj].insts
                     j: int = 0
                     while j < len(bi2):
-                        if bj == bi and (dh_pos_in(drop, j) == 1 or dh_pos_in(ld_pos, j) == 1):
+                        if bj == bi and (j in drop_s or j in ld_s):
                             j += 1
                             continue
                         y: IRInst = bi2[j]
@@ -1060,22 +1064,17 @@ def bslc_elide_function(f: IRFunc) -> int:
                 nv: list[int] = [ir_func_vreg_count(f)]
                 head: list[IRInst] = insts[:sl_i]
                 tail_src: list[IRInst] = insts[sl_i:]
-                dmask: list[int] = ir_zero_list(len(insts))
-                for di in drop:
-                    dmask[di] = 1
-                for di in ld_pos:
-                    dmask[di] = 1
                 rest: list[IRInst] = []
                 k: int = 0
                 while k < len(tail_src):
                     orig_i: int = sl_i + k
-                    if dmask[orig_i] == 1:
+                    if orig_i in drop_s or orig_i in ld_s:
                         k += 1
                         continue
                     cur_ins: IRInst = tail_src[k]
-                    if dh_pos_in(len_pos, orig_i) == 1:
+                    if orig_i in len_s:
                         rest.append(ir_make("load.slot", cur_ins.dst, "int", [], span_s, cur_ins.line))
-                    elif dh_pos_in(cnt_pos, orig_i) == 1:
+                    elif orig_i in cnt_s:
                         lv_c: int = lptr_alloc(nv)
                         hv_c: int = lptr_alloc(nv)
                         rest.append(ir_make("load.slot", lv_c, "int", [], clo_s, cur_ins.line))

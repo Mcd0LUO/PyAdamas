@@ -465,6 +465,7 @@ class FunctionFacts:
     def __init__(self, types: TypeContext) -> None:
         self.types: TypeContext = types
         self.names: list[str] = []
+        self.index: dict[str, int] = {}
         self.type_ids: list[int] = []
         self.annotations: list[str] = []
         self.declared_globals: list[str] = []
@@ -474,6 +475,9 @@ class FunctionFacts:
         if len(names) != len(texts):
             raise ValueError("local name/type count mismatch")
         self.names = names[:]
+        self.index = {}
+        for idx, name in enumerate(self.names):
+            self.index[name] = idx
         self.type_ids = []
         for text in texts:
             self.type_ids.append(self.types.intern(text))
@@ -481,13 +485,9 @@ class FunctionFacts:
         self.declared_globals = declared_globals[:]
 
     def type_of(self, name: str) -> str:
-        i: int = len(self.names) - 1
-        while i >= 0:
-            if self.names[i] == name:
-                if i < len(self.type_ids):
-                    return self.types.nodes[self.type_ids[i]].text
-                return ""
-            i -= 1
+        i: int = self.index.get(name, -1)
+        if i >= 0 and i < len(self.type_ids):
+            return self.types.nodes[self.type_ids[i]].text
         return ""
 
 
@@ -511,21 +511,18 @@ class BindingScope:
     # Comprehensions and match captures share lexical shadowing rules.
     def __init__(self) -> None:
         self.names: list[str] = []
+        self.index: dict[str, int] = {}
         self.types: list[str] = []
         self.slots: list[int] = []
 
     def bind(self, name: str, ty: str, slot: int) -> None:
+        self.index[name] = len(self.names)
         self.names.append(name)
         self.types.append(ty)
         self.slots.append(slot)
 
     def find(self, name: str) -> int:
-        i: int = len(self.names) - 1
-        while i >= 0:
-            if self.names[i] == name:
-                return i
-            i -= 1
-        return -1
+        return self.index.get(name, -1)
 
 
 class CDeclaration:

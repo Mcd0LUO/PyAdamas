@@ -1001,9 +1001,6 @@ def _Checker_collect_targets(self: Checker, stmts: list[Node]) -> None:
                         self.bind_scope(pnames2[pk2], t_unknown())
                         pk2 += 1
                     pj2 += 1
-        elif k == 'TRY':
-            for ste in st.elsebody:
-                self.collect_targets([ste])
         elif k == 'FUNCDEF':
             nm4: str = strip_async_name(harg(st.head))
             self.bind_scope(nm4, t_unknown())

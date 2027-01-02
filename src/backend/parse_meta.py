@@ -184,6 +184,8 @@ class Func:
         self.inlined: InlineFacts = InlineFacts()
         self.nv: int = 0
         self.vec_eh: int = -1  # computed only on the final, immutable block graph
+        self.slot_addressed: set[int] = set()
+        self.slot_addressed_ready: bool = False
         self.vtypes: list[str] = []
         # const.str vreg text and UTF-8 byte length (-1 = non-const.str).
         self.cstr_txt: list[str] = []
@@ -438,6 +440,9 @@ class EmitState:
         self.cv_gen: list[int] = []
         # Pre-formatted deferred constant immediates ("$N").
         self.cv_str: list[str] = []
+        self.fu_gen: list[int] = []
+        self.fu_pos: list[int] = []
+        self.fu_built_gen: int = -1
         # C callback trampoline signature table keyed by "chunk|arg_pos|C_sym".
         self.cb_sigs: list[str] = []
         self.cb_keys: list[str] = []

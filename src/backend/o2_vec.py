@@ -31,15 +31,14 @@ def vec_block_stores_slot(f: Func, bi: int, slot: int) -> bool:
 
 
 def vec_func_slot_addressed(f: Func, slot: int) -> bool:
-    # True if the function takes the address of the slot (prevents safe vectorization).
-    b: int = 0
-    while b < len(f.blocks):
-        insts: list[Inst] = f.blocks[b].insts
-        for item in insts:
-            if item.op == "slot.addr" and item.sidx == slot:
-                return True
-        b += 1
-    return False
+    # True if the function takes the address of the slot (cached per final block graph).
+    if not f.slot_addressed_ready:
+        for blk in f.blocks:
+            for item in blk.insts:
+                if item.op == "slot.addr":
+                    f.slot_addressed.add(item.sidx)
+        f.slot_addressed_ready = True
+    return slot in f.slot_addressed
 
 
 def vec_func_has_eh(f: Func) -> int:

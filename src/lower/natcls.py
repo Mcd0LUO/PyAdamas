@@ -148,7 +148,7 @@ def natcls_meth_row(ci: int, name: str) -> str:
         if r[0] == mod and r[1] == cls and r[2] == name:
             return NAT_METH[i]
         i += 1
-    if mod == "datetime" and cls == "datetime" or mod == "datetime" and cls == "date":
+    if mod == "datetime" and (cls == "datetime" or cls == "date"):
         i = 0
         while i < len(NAT_METH):
             r2: list[str] = natcls_row_parts(NAT_METH[i])

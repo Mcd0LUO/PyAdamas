@@ -257,17 +257,30 @@ def fwd_within_blocks(f: IRFunc, analyses: FunctionAnalyses) -> int:
                 fwd_to.append(to)
             ii += 1
         if fwd_pos:
+            fwd_map: dict[int, int] = {}
+            drop_pos: set[int] = set()
             k = 0
             while k < len(fwd_pos):
-                j: int = fwd_pos[k] + 1
-                while j < len(insts):
-                    fwd_replace_use(insts[j], fwd_from[k], fwd_to[k])
-                    j += 1
+                drop_pos.add(fwd_pos[k])
+                fwd_map[fwd_from[k]] = fwd_to[k]
                 k += 1
-            k = len(fwd_pos) - 1
-            while k >= 0:
-                insts.pop(fwd_pos[k])
-                k -= 1
+            keep: list[IRInst] = []
+            j: int = 0
+            while j < len(insts):
+                if j in drop_pos:
+                    j += 1
+                    continue
+                cur_u: IRInst = insts[j]
+                changed_u: bool = False
+                for ui, uv in enumerate(cur_u.uses):
+                    if uv in fwd_map and fwd_map[uv] != uv:
+                        cur_u.uses[ui] = fwd_map[uv]
+                        changed_u = True
+                if changed_u:
+                    ir_inst_rebuild(cur_u)
+                keep.append(cur_u)
+                j += 1
+            f.blocks[bi].insts = keep
             total_fwd += len(fwd_pos)
         bi += 1
     return total_fwd
@@ -971,17 +984,30 @@ def fwd_global_loads_function(f: IRFunc) -> int:
                     v += 1
             ii += 1
         if fwd_pos:
+            fwd_map: dict[int, int] = {}
+            drop_pos: set[int] = set()
             k = 0
             while k < len(fwd_pos):
-                j: int = fwd_pos[k] + 1
-                while j < len(insts):
-                    fwd_replace_use(insts[j], fwd_from[k], fwd_to[k])
-                    j += 1
+                drop_pos.add(fwd_pos[k])
+                fwd_map[fwd_from[k]] = fwd_to[k]
                 k += 1
-            k = len(fwd_pos) - 1
-            while k >= 0:
-                insts.pop(fwd_pos[k])
-                k -= 1
+            keep: list[IRInst] = []
+            j: int = 0
+            while j < len(insts):
+                if j in drop_pos:
+                    j += 1
+                    continue
+                cur_u: IRInst = insts[j]
+                changed_u: bool = False
+                for ui, uv in enumerate(cur_u.uses):
+                    if uv in fwd_map and fwd_map[uv] != uv:
+                        cur_u.uses[ui] = fwd_map[uv]
+                        changed_u = True
+                if changed_u:
+                    ir_inst_rebuild(cur_u)
+                keep.append(cur_u)
+                j += 1
+            f.blocks[bi].insts = keep
             total_fwd += len(fwd_pos)
         bi += 1
     return total_fwd

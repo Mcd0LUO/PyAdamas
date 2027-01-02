@@ -797,8 +797,7 @@ def infer_params_mod(m: IrMod, gty: Env) -> int:
             if m.fn_info[fi - 1].pending_yield and m.fn_names[fi - 1][0:15] == "__pyadamas$gen_":
                 synthetic = True
             if pos < len(pt) and (inf_is_hole_ty(pt[pos]) or
-                                  (synthetic and pt[pos] == "generator[unknown]") or
-                                  pt[pos] == "generator[unknown]"):
+                                  (synthetic and pt[pos] == "generator[unknown]")):
                 ty: str = m.semantic.types.nodes[row[2]].text
                 # Explicit object/dynamic elements are not bare holes; do not rewrite signatures.
                 args: list[ArgRec] = m.fn_nodes[fi - 1].args_info

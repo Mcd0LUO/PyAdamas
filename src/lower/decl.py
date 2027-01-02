@@ -869,17 +869,18 @@ def loc_hole_is_empty_list(lit: Node) -> bool:
     return False
 
 
-def loc_hole_mark_targets(tg: Node, dirty: list[str]) -> None:
+def loc_hole_mark_targets(tg: Node, dirty: list[str], dirty_s: set[str]) -> None:
     # Name/unpack targets mark dirty; subscript/attr targets do not rebind the base name.
     if is_name_expr(tg):
         nm: str = head_args(tg.head)
-        if idx_in_list(nm, dirty) < 0:
+        if nm not in dirty_s:
             dirty.append(nm)
+            dirty_s.add(nm)
         return
     if tg.kind == "SEQ" and (tg.head == "Tuple" or tg.head == "List"):
         i: int = 0
         while i < len(tg.kids):
-            loc_hole_mark_targets(tg.kids[i], dirty)
+            loc_hole_mark_targets(tg.kids[i], dirty, dirty_s)
             i += 1
 
 
@@ -911,7 +912,8 @@ def loc_hole_sub_evidence(m: IrMod, env: Env, st: Node, cand: list[str],
         j += 1
 
 
-def loc_hole_mark(stmts: list[Node], cand: list[str], dirty: list[str]) -> None:
+def loc_hole_mark(stmts: list[Node], cand: list[str], dirty: list[str],
+                  cand_s: set[str], dirty_s: set[str]) -> None:
     # Collect locals bound only to empty list literals; all other bindings mark dirty.
     i: int = 0
     while i < len(stmts):
@@ -935,37 +937,38 @@ def loc_hole_mark(stmts: list[Node], cand: list[str], dirty: list[str]) -> None:
                                 is_name_expr(tg) and
                                 loc_hole_is_empty_list(vals[0])):
                             nm: str = head_args(tg.head)
-                            if idx_in_list(nm, dirty) < 0 and idx_in_list(nm, cand) < 0:
+                            if nm not in dirty_s and nm not in cand_s:
                                 cand.append(nm)
+                                cand_s.add(nm)
                         else:
                             if (is_name_expr(tg) and
-                                    idx_in_list(head_args(tg.head), cand) >= 0):
+                                    head_args(tg.head) in cand_s):
                                 j += 1
                                 continue
-                            loc_hole_mark_targets(tg, dirty)
+                            loc_hole_mark_targets(tg, dirty, dirty_s)
                     j += 1
             else:
                 j = 0
                 while j < len(st.groups):
                     if st.groups[j].label == "target:":
-                        loc_hole_mark_targets(st.groups[j].kids[0], dirty)
+                        loc_hole_mark_targets(st.groups[j].kids[0], dirty, dirty_s)
                     j += 1
         elif k == "FOR":
-            loc_hole_mark_targets(grp(st, "target:")[0], dirty)
-            loc_hole_mark(grp(st, "body:"), cand, dirty)
+            loc_hole_mark_targets(grp(st, "target:")[0], dirty, dirty_s)
+            loc_hole_mark(grp(st, "body:"), cand, dirty, cand_s, dirty_s)
             og: list[Node] = maybe_grp(st, "orelse:")
             if og:
-                loc_hole_mark(og, cand, dirty)
+                loc_hole_mark(og, cand, dirty, cand_s, dirty_s)
         elif k in ("IF", "WHILE", "TRY", "WITH", "MATCH"):
             j2: int = 0
             while j2 < len(st.groups):
                 lab: str = st.groups[j2].label
                 if (lab == "" or lab == "body:" or lab == "orelse:" or lab.startswith("except ") or
                         lab == "finally:"):
-                    loc_hole_mark(st.groups[j2].kids, cand, dirty)
+                    loc_hole_mark(st.groups[j2].kids, cand, dirty, cand_s, dirty_s)
                 j2 += 1
             if k == "TRY":
-                loc_hole_mark(st.elsebody, cand, dirty)
+                loc_hole_mark(st.elsebody, cand, dirty, cand_s, dirty_s)
         i += 1
 
 
@@ -1150,7 +1153,9 @@ def refine_empty_locals(m: IrMod, env: Env, stmts: list[Node], skip: list[str]) 
     ann_scan_locals(stmts, env)
     cand: list[str] = []
     dirty: list[str] = []
-    loc_hole_mark(stmts, cand, dirty)
+    cand_s: set[str] = set()
+    dirty_s: set[str] = set()
+    loc_hole_mark(stmts, cand, dirty, cand_s, dirty_s)
     if not cand:
         return
     keep: list[str] = []
@@ -1158,7 +1163,7 @@ def refine_empty_locals(m: IrMod, env: Env, stmts: list[Node], skip: list[str]) 
     while i < len(cand):
         nm: str = cand[i]
         ok: bool = True
-        if idx_in_list(nm, dirty) >= 0 or idx_in_list(nm, skip) >= 0:
+        if nm in dirty_s or idx_in_list(nm, skip) >= 0:
             ok = False
         vi: int = env.find(nm)
         if vi >= 0 and env.get(nm) != "list[unknown]":
