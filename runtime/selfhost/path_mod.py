@@ -201,7 +201,7 @@ def _glob_walk(dirp: int, segs: int, nseg: int, idx: int, out: int) -> None:
         dp: int = rt.opendir(dirp)
         if dp == 0:
             return
-        st: int = rt.malloc(144)
+        st: int = rt.pa_host_stat_buf(0)
         while 1 == 1:
             e: int = rt.readdir(dp)
             if e == 0:
@@ -213,13 +213,12 @@ def _glob_walk(dirp: int, segs: int, nseg: int, idx: int, out: int) -> None:
             if rt.stat(sub, st) == 0 and (_rd32u(st + 24) & 0xF000) == 0x4000:
                 _glob_walk(sub, segs, nseg, idx, out)
             rt.free(sub)
-        rt.free(st)
         rt.closedir(dp)
         return
     dp = rt.opendir(dirp)
     if dp == 0:
         return
-    st2: int = rt.malloc(144)
+    st2: int = rt.pa_host_stat_buf(0)
     while 1 == 1:
         e = rt.readdir(dp)
         if e == 0:
@@ -236,7 +235,6 @@ def _glob_walk(dirp: int, segs: int, nseg: int, idx: int, out: int) -> None:
             if rt.stat(sub, st2) == 0 and (_rd32u(st2 + 24) & 0xF000) == 0x4000:
                 _glob_walk(sub, segs, nseg, idx + 1, out)
         rt.free(sub)
-    rt.free(st2)
     rt.closedir(dp)
 
 
@@ -249,27 +247,24 @@ def path_destroy(p: int) -> None:
 
 def pa_path_exists(p: int) -> int:
     c = _path_cstr(p)
-    st: int = rt.malloc(144)
+    st: int = rt.pa_host_stat_buf(0)
     ok = 1 if rt.stat(c, st) == 0 else 0
-    rt.free(st)
     rt.free(c)
     return ok
 
 
 def pa_path_is_file(p: int) -> int:
     c = _path_cstr(p)
-    st: int = rt.malloc(144)
+    st: int = rt.pa_host_stat_buf(0)
     ok = 1 if (rt.stat(c, st) == 0 and (_rd32u(st + 24) & 0xF000) == 0x8000) else 0
-    rt.free(st)
     rt.free(c)
     return ok
 
 
 def pa_path_is_dir(p: int) -> int:
     c = _path_cstr(p)
-    st: int = rt.malloc(144)
+    st: int = rt.pa_host_stat_buf(0)
     ok = 1 if (rt.stat(c, st) == 0 and (_rd32u(st + 24) & 0xF000) == 0x4000) else 0
-    rt.free(st)
     rt.free(c)
     return ok
 

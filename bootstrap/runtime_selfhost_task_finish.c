@@ -410,6 +410,7 @@ typedef struct {
 typedef struct {
     int64_t locked;
     PyAdamasList* waiters; /* Future* */
+    int64_t waiters_head;
 } PyAdamasLock;
 
 typedef struct {
@@ -421,7 +422,31 @@ typedef struct {
     int64_t maxsize;
     int64_t unfinished;
     int64_t kind;           /* 0 raw (float bits) / 1 heap ref */
+    int64_t items_head;
+    int64_t getters_head;
+    int64_t putters_head;
+    int64_t pvalues_head;
 } PyAdamasQueue;
+
+/* O(1) FIFO pop using a head cursor; zeroes the popped slot and compacts lazily. */
+static int64_t fifo_pop_front(PyAdamasList* q, int64_t* head) {
+    int64_t h = *head;
+    int64_t v = q->data[h];
+    q->data[h] = 0;
+    h += 1;
+    if (h >= q->len) {
+        q->len = 0;
+        *head = 0;
+    } else if (h >= 64 && h * 2 >= q->len) {
+        int64_t rem = q->len - h;
+        memmove(q->data, q->data + h, (size_t)rem * sizeof(int64_t));
+        q->len = rem;
+        *head = 0;
+    } else {
+        *head = h;
+    }
+    return v;
+}
 
 void event_destroy(void* p) {
     PyAdamasEvent* e = (PyAdamasEvent*)p;
@@ -509,10 +534,12 @@ void pa_lock_release(void* lp) {
     if (!lp) pa_raise_c("TypeError", "release() expects a Lock");
     PyAdamasLock* l = (PyAdamasLock*)lp;
     if (!l->locked) pa_raise_c("RuntimeError", "release unlocked lock");
-    if (l->waiters->len > 0) {
-        void* f = (void*)(uintptr_t)l->waiters->data[0];
+    if (l->waiters->len > l->waiters_head) {
+        void* f = (void*)(uintptr_t)fifo_pop_front(l->waiters, &l->waiters_head);
+        pa_gc_pin(f);
         pa_future_set_result(f, 1);
-        pa_list_del_index(l->waiters, 0);
+        pa_gc_unpin(f);
+        pa_rc_dec(f);
         return;  /* transfer lock ownership directly to next waiter */
     }
     l->locked = 0;
@@ -556,13 +583,15 @@ static void queue_push_item(PyAdamasQueue* q, int64_t v) {
 void* pa_queue_put(void* qp, int64_t v) {
     if (!qp) pa_raise_c("TypeError", "put() expects a Queue");
     PyAdamasQueue* q = (PyAdamasQueue*)qp;
-    if (q->getters->len > 0) {
-        void* f = (void*)(uintptr_t)q->getters->data[0];
+    if (q->getters->len > q->getters_head) {
+        void* f = (void*)(uintptr_t)fifo_pop_front(q->getters, &q->getters_head);
+        pa_gc_pin(f);
         pa_future_set_result(f, v);
-        pa_list_del_index(q->getters, 0);
+        pa_gc_unpin(f);
+        pa_rc_dec(f);
         return queue_ready_future();
     }
-    if (kernel_rt_queue_full_check(q->maxsize, q->items->len)) {
+    if (kernel_rt_queue_full_check(q->maxsize, q->items->len - q->items_head)) {
         void* f = pa_asyncio_future_new();
         pa_rc_inc(f);
         pa_list_append(q->putters, (int64_t)f, 2);
@@ -577,15 +606,17 @@ void* pa_queue_put(void* qp, int64_t v) {
 void* pa_queue_get(void* qp) {
     if (!qp) pa_raise_c("TypeError", "get() expects a Queue");
     PyAdamasQueue* q = (PyAdamasQueue*)qp;
-    if (q->items->len > 0) {
-        int64_t v = list_take_at(q->items, 0);
+    if (q->items->len > q->items_head) {
+        int64_t v = fifo_pop_front(q->items, &q->items_head);
         // Keep ref on pop; transfer ownership to Future/caller.
-        if (q->putters->len > 0) {
+        if (q->putters->len > q->putters_head) {
             // Move one blocked put value into the newly freed slot.
-            void* pf = (void*)(uintptr_t)q->putters->data[0];
-            int64_t pv = list_take_at(q->pvalues, 0);
-            pa_list_del_index(q->putters, 0);
+            void* pf = (void*)(uintptr_t)fifo_pop_front(q->putters, &q->putters_head);
+            int64_t pv = fifo_pop_front(q->pvalues, &q->pvalues_head);
+            pa_gc_pin(pf);
             pa_future_set_result(pf, 0);
+            pa_gc_unpin(pf);
+            pa_rc_dec(pf);
             queue_push_item(q, pv);  // transfer ref from pvalues to items
         }
         void* f = pa_asyncio_future_new();
@@ -602,18 +633,20 @@ void* pa_queue_get(void* qp) {
 
 int64_t pa_queue_qsize(void* qp) {
     if (!qp) return 0;
-    return ((PyAdamasQueue*)qp)->items->len;
+    PyAdamasQueue* q = (PyAdamasQueue*)qp;
+    return q->items->len - q->items_head;
 }
 
 int64_t pa_queue_empty(void* qp) {
     if (!qp) return 1;
-    return kernel_rt_queue_empty_check(((PyAdamasQueue*)qp)->items->len);
+    PyAdamasQueue* q = (PyAdamasQueue*)qp;
+    return kernel_rt_queue_empty_check(q->items->len - q->items_head);
 }
 
 int64_t pa_queue_full(void* qp) {
     if (!qp) return 0;
     PyAdamasQueue* q = (PyAdamasQueue*)qp;
-    return kernel_rt_queue_full_check(q->maxsize, q->items->len);
+    return kernel_rt_queue_full_check(q->maxsize, q->items->len - q->items_head);
 }
 
 void* pa_queue_join(void* qp) {
@@ -643,12 +676,14 @@ void pa_queue_task_done(void* qp) {
 void pa_queue_put_nowait(void* qp, int64_t v) {
     if (!qp) pa_raise_c("TypeError", "put_nowait() expects a Queue");
     PyAdamasQueue* q = (PyAdamasQueue*)qp;
-    if (kernel_rt_queue_full_check(q->maxsize, q->items->len))
+    if (kernel_rt_queue_full_check(q->maxsize, q->items->len - q->items_head))
         pa_raise_c("QueueFull", "queue is full");
-    if (q->getters->len > 0) {
-        void* f = (void*)(uintptr_t)q->getters->data[0];
+    if (q->getters->len > q->getters_head) {
+        void* f = (void*)(uintptr_t)fifo_pop_front(q->getters, &q->getters_head);
+        pa_gc_pin(f);
         pa_future_set_result(f, v);
-        pa_list_del_index(q->getters, 0);
+        pa_gc_unpin(f);
+        pa_rc_dec(f);
         return;
     }
     queue_push_item(q, v);
@@ -657,13 +692,15 @@ void pa_queue_put_nowait(void* qp, int64_t v) {
 int64_t pa_queue_get_nowait(void* qp) {
     if (!qp) pa_raise_c("TypeError", "get_nowait() expects a Queue");
     PyAdamasQueue* q = (PyAdamasQueue*)qp;
-    if (q->items->len == 0) pa_raise_c("QueueEmpty", "queue is empty");
-    int64_t v = list_take_at(q->items, 0);
-    if (q->putters->len > 0) {
-        void* pf = (void*)(uintptr_t)q->putters->data[0];
-        int64_t pv = list_take_at(q->pvalues, 0);
-        pa_list_del_index(q->putters, 0);
+    if (q->items->len <= q->items_head) pa_raise_c("QueueEmpty", "queue is empty");
+    int64_t v = fifo_pop_front(q->items, &q->items_head);
+    if (q->putters->len > q->putters_head) {
+        void* pf = (void*)(uintptr_t)fifo_pop_front(q->putters, &q->putters_head);
+        int64_t pv = fifo_pop_front(q->pvalues, &q->pvalues_head);
+        pa_gc_pin(pf);
         pa_future_set_result(pf, 0);
+        pa_gc_unpin(pf);
+        pa_rc_dec(pf);
         queue_push_item(q, pv);
     }
     return v;
@@ -729,6 +766,7 @@ void pa_taskgroup_cancel(void* gp) {
 typedef struct {
     int64_t value;
     PyAdamasList* waiters; /* Future* */
+    int64_t waiters_head;
 } PyAdamasSem;
 
 void sem_destroy(void* p) {
@@ -764,10 +802,12 @@ void* pa_sem_acquire(void* sp) {
 void pa_sem_release(void* sp) {
     if (!sp) pa_raise_c("TypeError", "release() expects a Semaphore");
     PyAdamasSem* s = (PyAdamasSem*)sp;
-    if (s->waiters->len > 0) {
-        void* f = (void*)(uintptr_t)s->waiters->data[0];
+    if (s->waiters->len > s->waiters_head) {
+        void* f = (void*)(uintptr_t)fifo_pop_front(s->waiters, &s->waiters_head);
+        pa_gc_pin(f);
         pa_future_set_result(f, 1);
-        pa_list_del_index(s->waiters, 0);
+        pa_gc_unpin(f);
+        pa_rc_dec(f);
         return; /* transfer permit directly to waiter */
     }
     ++s->value;

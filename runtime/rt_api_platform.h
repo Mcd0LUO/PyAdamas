@@ -209,6 +209,8 @@ static inline long pa_cpu_count(void) {
 #define PA_TYPE_FUNC(n) ".type " #n ",@function\n"
 #define PA_SIZE_FUNC(n) ".size " #n ", .-" #n "\n"
 #endif
+/* TLS scratch slots (0..1) for stat buffers so path/os helpers avoid malloc/free. */
+void* pa_host_stat_buf(int64_t slot);
 /* Match the setjmp/longjmp ABI used by generated code. */
 #if defined(_WIN32)
 extern int pa_win_setjmp(void* env);

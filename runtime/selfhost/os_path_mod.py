@@ -204,7 +204,9 @@ def _w_join(parts: int) -> int:
         lastc = _rd8(dbuf + dl - 1)
         if lastc != 58 and _wsep(lastc) == 0:
             unc_gap = 1
-    out: int = rt.malloc(dl + 1 + unc_gap + pl + 1)
+    out_len = dl + (1 if rc != 0 else 0) + unc_gap + pl
+    res: int = rt.str_alloc_raw(out_len)
+    out: int = _rd64(res + 24)
     k = 0
     if dl > 0:
         rt.memcpy(out, dbuf, dl)
@@ -219,8 +221,8 @@ def _w_join(parts: int) -> int:
         rt.memcpy(out + k, pbuf, pl)
         k += pl
     _wr8(out + k, 0)
-    res: int = rt.str_new_bytes(out, k)
-    rt.free(out)
+    _wr64(res + 8, k)
+    _wr64(res + 0, k)
     rt.free(dbuf)
     rt.free(pbuf)
     return res
@@ -578,9 +580,8 @@ def pa_os_path_join(parts: int) -> int:
         p = _rd64(pd + i * 8)
         total += _rd64(p + 8) + 1
         i += 1
-    out: int = rt.malloc(total)
-    if out == 0:
-        rt.panic_c("out of memory")
+    res: int = rt.str_alloc_raw(total)
+    out: int = _rd64(res + 24)
     cur = 0
     last_slash = 0
     i = 0
@@ -603,9 +604,13 @@ def pa_os_path_join(parts: int) -> int:
                 cur += pn
         last_slash = 1 if (cur > 0 and _rd8(out + cur - 1) == 47) else 0
         i += 1
+    if cur * 2 < total:
+        s2: int = rt.str_new_bytes(out, cur)
+        rt.pa_rc_dec(res)
+        return s2
     _wr8(out + cur, 0)
-    res: int = rt.str_new_bytes(out, cur)
-    rt.free(out)
+    _wr64(res + 8, cur)
+    _wr64(res + 0, cur)
     return res
 
 
@@ -623,18 +628,17 @@ def pa_os_path_abspath(s: int) -> int:
         _os_raise("getcwd", err)
         return 0
     cl: int = rt.strlen(cwd)
-    joined: int = rt.malloc(cl + 1 + sn + 1)
-    if joined == 0:
-        rt.free(cwd)
-        rt.panic_c("out of memory")
+    jlen: int = cl + 1 + sn
+    tmp: int = rt.str_alloc_raw(jlen)
+    joined: int = _rd64(tmp + 24)
     rt.memcpy(joined, cwd, cl)
     _wr8(joined + cl, 47)
     if sn > 0:
         rt.memcpy(joined + cl + 1, sd, sn)
-    _wr8(joined + cl + 1 + sn, 0)
+    _wr8(joined + jlen, 0)
+    _wr64(tmp + 8, jlen)
+    _wr64(tmp + 0, jlen)
     rt.free(cwd)
-    tmp: int = rt.str_new_bytes(joined, cl + 1 + sn)
-    rt.free(joined)
     _gc_pin(tmp)
     out: int = rt.pa_os_path_normpath(tmp)
     _gc_unpin(tmp)

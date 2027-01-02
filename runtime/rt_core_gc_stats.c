@@ -125,6 +125,13 @@ void gc_stats_dump(void) {
             gc_incr_ms, (long long)gc_incr_calls, (long long)gc_incr_objs);
 }
 
+/* TLS scratch slots (0..1) for stat buffers so os/path helpers avoid per-call malloc/free. */
+static PA_MT_TLS uint8_t pa_stat_scratch[2][256];
+
+void* pa_host_stat_buf(int64_t slot) {
+    return pa_stat_scratch[slot ? 1 : 0];
+}
+
 /* Host platform query for shared self-hosted kernels: path rules differ on Win64. */
 int pa_host_is_windows(void) {
 #if defined(_WIN32)

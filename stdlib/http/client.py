@@ -206,12 +206,16 @@ def _recv_some(fd: int, timeout_ms: int, n: int) -> bytes:
 
 
 def _send_bytes(fd: int, timeout_ms: int, data: bytes) -> None:
+    if timeout_ms < 0:
+        sent = net.send_all(fd, data)
+        if sent < len(data):
+            raise BrokenPipeError("socket connection broken")
+        return
     total = len(data)
     off = 0
     while off < total:
-        if timeout_ms >= 0:
-            if not net.wait_writable(fd, timeout_ms):
-                raise TimeoutError("timed out")
+        if not net.wait_writable(fd, timeout_ms):
+            raise TimeoutError("timed out")
         sent = net.send(fd, data[off:total])
         if sent <= 0:
             raise BrokenPipeError("socket connection broken")
@@ -502,14 +506,22 @@ class HTTPConnection:
             raise CannotSendHeader()
         raw = "\r\n".join(self._req_lines) + "\r\n\r\n"
         self._req_lines = []
-        self.send(raw.encode("latin-1"))
+        hdr_bytes = raw.encode("latin-1")
         if message_body is not None:
+            body_bytes: bytes
             if isinstance(message_body, str):
                 mb_s: str = message_body
-                self.send(mb_s.encode("utf-8"))
+                body_bytes = mb_s.encode("utf-8")
             else:
                 mb_b: bytes = message_body
-                self.send(mb_b)
+                body_bytes = mb_b
+            if len(body_bytes) <= 65536:
+                self.send(hdr_bytes + body_bytes)
+            else:
+                self.send(hdr_bytes)
+                self.send(body_bytes)
+        else:
+            self.send(hdr_bytes)
         self._state = 2
 
     def send(self, data: object) -> None:

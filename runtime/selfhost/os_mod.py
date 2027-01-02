@@ -125,11 +125,10 @@ def pa_os_remove(path: int) -> None:
 
 
 def pa_os_path_islink(path: int) -> int:
-    st: int = rt.malloc(144)
+    st: int = rt.pa_host_stat_buf(0)
     ok = 0
     if rt.lstat(_rd64(path + 24), st) == 0:
         ok = 1 if (_rd32u(st + 24) & 0xF000) == 0xA000 else 0
-    rt.free(st)
     return ok
 
 
@@ -160,20 +159,18 @@ def pa_os_path_exists(path: int) -> int:
 
 
 def pa_os_path_isdir(path: int) -> int:
-    st: int = rt.malloc(144)
+    st: int = rt.pa_host_stat_buf(0)
     ok = 0
     if rt.stat(_rd64(path + 24), st) == 0:
         ok = 1 if (_rd32u(st + 24) & 0xF000) == 0x4000 else 0
-    rt.free(st)
     return ok
 
 
 def pa_os_path_isfile(path: int) -> int:
-    st: int = rt.malloc(144)
+    st: int = rt.pa_host_stat_buf(0)
     ok = 0
     if rt.stat(_rd64(path + 24), st) == 0:
         ok = 1 if (_rd32u(st + 24) & 0xF000) == 0x8000 else 0
-    rt.free(st)
     return ok
 
 
@@ -241,38 +238,28 @@ def pa_os_makedirs(path: int, exist_ok: int) -> None:
 
 
 def pa_os_path_getsize(s: int) -> int:
-    st: int = rt.malloc(144)
+    st: int = rt.pa_host_stat_buf(0)
     if rt.stat(_rd64(s + 24), st) != 0:
-        err = _errno()
-        rt.free(st)
-        _os_raise("getsize", err)
+        _os_raise("getsize", _errno())
         return 0
-    sz = _rd64(st + 48)
-    rt.free(st)
-    return sz
+    return _rd64(st + 48)
 
 
 def pa_os_path_getmtime(s: int) -> float:
-    st: int = rt.malloc(144)
+    st: int = rt.pa_host_stat_buf(0)
     if rt.stat(_rd64(s + 24), st) != 0:
-        err = _errno()
-        rt.free(st)
-        _os_raise("getmtime", err)
+        _os_raise("getmtime", _errno())
         return 0.0
-    mt = _rd64(st + 88)
-    rt.free(st)
-    return float(mt)
+    return float(_rd64(st + 88))
 
 
 def pa_os_path_samefile(a: int, b: int) -> int:
-    sa: int = rt.malloc(144)
-    sb: int = rt.malloc(144)
+    sa: int = rt.pa_host_stat_buf(0)
+    sb: int = rt.pa_host_stat_buf(1)
     ok = 0
     if rt.stat(_rd64(a + 24), sa) == 0 and rt.stat(_rd64(b + 24), sb) == 0:
         if _rd64(sa + 0) == _rd64(sb + 0) and _rd64(sa + 8) == _rd64(sb + 8):
             ok = 1
-    rt.free(sa)
-    rt.free(sb)
     return ok
 
 

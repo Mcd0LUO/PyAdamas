@@ -545,6 +545,7 @@ def pa_os_path_abspath(s: ptr) -> ptr: pass
 def pa_os_path_basename(s: ptr) -> ptr: pass
 def pa_os_path_dirname(s: ptr) -> ptr: pass
 def pa_host_is_windows() -> int32: pass
+def pa_host_stat_buf(slot: int) -> ptr: pass
 def pa_host_urandom(buf: ptr, n: int) -> int32: pass
 def fwrite(ptr: ptr, size: int, nmemb: int, stream: ptr) -> int: pass
 def fread(ptr: ptr, size: int, nmemb: int, stream: ptr) -> int: pass

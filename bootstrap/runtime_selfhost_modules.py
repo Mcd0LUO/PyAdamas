@@ -711,7 +711,7 @@ RUNTIME_MODULES = (
 MODULE_ALLOWED_IMPORTS = {
     "_GLOBAL_OFFSET_TABLE_",
     "pa_stack_floor", "pa_recursion_guard", "pa_frame_top", "pa_host_is_windows",
-    "pa_host_urandom", "pa_snprintf_f64", "pa_snprintf_if", "pa_snprintf_pif",
+    "pa_host_stat_buf", "pa_host_urandom", "pa_snprintf_f64", "pa_snprintf_if", "pa_snprintf_pif",
     "pa_os_path_abspath", "pa_os_path_basename", "pa_os_path_dirname", "pa_os_path_join",
     "pa_raise", "pa_raise_c", "pa_raise_own", "panic_c", "pa_panic_div0", "pa_panic_overflow",
     "pa_int_from_f64_check",
