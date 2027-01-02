@@ -792,12 +792,11 @@ def infer_params_mod(m: IrMod, gty: Env) -> int:
         pos: int = row[1]
         if row[2] >= 0 and fi not in m.semantic.evidence.rejected and fi > 0 and fi <= len(m.fn_info):
             pt: list[str] = m.fn_info[fi - 1].params
-            # Only refine synthetic genexpr placeholder generator[unknown]; never alter explicit user params.
+            # Refine generator[unknown] holes (synthetic genexprs and unannotated user params).
             synthetic: bool = False
             if m.fn_info[fi - 1].pending_yield and m.fn_names[fi - 1][0:15] == "__pyadamas$gen_":
                 synthetic = True
-            if pos < len(pt) and (inf_is_hole_ty(pt[pos]) or
-                                  (synthetic and pt[pos] == "generator[unknown]")):
+            if pos < len(pt) and (inf_is_hole_ty(pt[pos]) or pt[pos] == "generator[unknown]"):
                 ty: str = m.semantic.types.nodes[row[2]].text
                 # Explicit object/dynamic elements are not bare holes; do not rewrite signatures.
                 args: list[ArgRec] = m.fn_nodes[fi - 1].args_info
