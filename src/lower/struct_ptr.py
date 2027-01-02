@@ -222,6 +222,14 @@ def struct_c_attr(table: CDeclarations, n: Node) -> str:
                 return anm
     return ""
 
+def struct_c_opaque_attr(table: CDeclarations, n: Node) -> str:
+    if is_attribute_expr(n) and len(n.kids) == 1 and is_name_expr(n.kids[0]):
+        if head_args(n.kids[0].head) in table.aliases:
+            anm: str = n.head[11:len(n.head) - 1]
+            if anm in table.opaque_structs and struct_find(table, anm) < 0:
+                return anm
+    return ""
+
 def struct_field_meta3(table: CDeclarations, n: Node, known: list[str]) -> list[str]:
     if is_name_expr(n):
         nm: str = head_args(n.head)
@@ -250,6 +258,9 @@ def struct_field_meta3(table: CDeclarations, n: Node, known: list[str]) -> list[
             pca: str = struct_c_attr(table, arg)
             if pca != "":
                 return ["ptr[" + pca + "]", "b", "ptr[" + pca + "]"]
+            oca: str = struct_c_opaque_attr(table, arg)
+            if oca != "":
+                return ["ptr[" + oca + "]", "b", "ptr[" + oca + "]"]
             ameta: list[str] = struct_field_meta3(table, arg, known)
             if ameta[0].startswith("ptr["):
                 return ["ptr[" + ameta[0] + "]", "b", "ptr[" + ameta[0] + "]"]

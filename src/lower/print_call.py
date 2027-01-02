@@ -977,3 +977,98 @@ def gen_print_seq_file(m: IrMod, f: IrFn, v: int, aty: str, is_tuple: int,
         print_const_f(m, f, ")", fslot)
     else:
         print_const_f(m, f, "]", fslot)
+
+
+def fmt_fn_for(ty: str) -> str:
+    if ty == IR_INT:
+        return "pa_fmt_i64"
+    if ty == IR_BOOL:
+        return "pa_fmt_bool"
+    if ty == IR_STR:
+        return "pa_fmt_str"
+    if ty == IR_FLOAT:
+        return "pa_fmt_f64"
+    if ty == "u64":
+        # Fixed-width u64 uses unsigned FmtU64.
+        return "pa_fmt_u64"
+    # 8/16/32-bit fixed-width ints are canonicalized in slots and format as i64;
+    # big ints use pa_big_fmt.
+    if ty in ("i8", "i16", "i32"):
+        return "pa_fmt_i64"
+    if ty in ("u8", "u16", "u32"):
+        return "pa_fmt_i64"
+    if ty == "big":
+        return "pa_big_fmt"
+    unsup("f-string format of " + ty)
+    return ""
+
+
+def template_member(ty: str, attr: str) -> list[str]:
+    if ty == "tstring.template":
+        if attr == "strings":
+            return ["pa_template_strings", "list[str]"]
+        if attr == "interpolations":
+            return ["pa_template_interps", "list[tstring.interpolation]"]
+        if attr == "values":
+            return ["pa_template_values", "list[unknown]"]
+    if ty == "tstring.interpolation":
+        if attr == "expression":
+            return ["pa_interp_expr", IR_STR]
+        if attr == "value":
+            return ["pa_interp_value", "unknown"]
+        if attr == "conversion":
+            return ["pa_interp_conv", IR_STR]
+        if attr == "format_spec":
+            return ["pa_interp_fmt", IR_STR]
+    unsup("unsupported template attribute " + attr)
+    return []
+
+
+def template_list(m: IrMod, f: IrFn, items: list[int], ty: str) -> int:
+    seq: int = e_call_rt(m, f, "pa_list_new", ty,
+                         [e_const_int(m, f, len(items)), e_const_int(m, f, 1)])
+    rc_temp_push(m, f, seq)
+    for item in items:
+        rc_inc(m, f, item)
+        e_call_rt_void(m, f, "pa_list_append", [seq, item, e_const_int(m, f, 1)])
+    return seq
+
+
+def gen_template(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    texts: list[int] = []
+    holes: list[int] = []
+    literal: str = ""
+    for part in n.kids:
+        if part.kind == "LEAF":
+            inner: str = const_inner(part.head)
+            literal += decode_str_inner(inner[1:len(inner) - 1])
+        elif part.kind == "FMT":
+            texts.append(e_const_str(m, f, intern_str(m, literal)))
+            literal = ""
+            arg: Node = grp(part, "value:")[0]
+            aty: str = expr_type(m, env, arg)
+            # The interpolation ABI borrows its value. Do not pass temporary
+            # heap results or use it to transport a raw floating point register.
+            if aty != IR_INT and aty != IR_BOOL and not (aty == IR_STR and arg.kind == "LEAF"):
+                unsup("template expression of type " + aty)
+            value: int = gen_expr(m, f, env, arg)
+            code: str = head_args(part.head)
+            number: int = int(code[code.find("=") + 1:])
+            conv: str = "" if number < 0 else chr(number)
+            fmt: int = e_const_str(m, f, intern_str(m, ""))
+            spec: list[Node] = maybe_grp(part, "format_spec:")
+            if len(spec) == 1:
+                fmt = gen_joined(m, f, env, spec[0])
+            cv: int = e_const_str(m, f, intern_str(m, conv))
+            text: int = e_const_str(m, f, intern_str(m, part.params))
+            hole: int = e_call_rt(m, f, "pa_interp_new", "tstring.interpolation", [value, text, cv, fmt])
+            rc_temp_push(m, f, hole)
+            holes.append(hole)
+        else:
+            unsup("template component")
+    texts.append(e_const_str(m, f, intern_str(m, literal)))
+    raw: int = template_list(m, f, texts, "list[str]")
+    args: int = template_list(m, f, holes, "list[tstring.interpolation]")
+    result: int = e_call_rt(m, f, "pa_template_new", "tstring.template", [raw, args])
+    rc_temp_push(m, f, result)
+    return result

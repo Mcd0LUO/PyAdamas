@@ -591,6 +591,7 @@ class CDeclarations:
         self.layout_ids: dict[str, int] = {}
         self.aliases: set[str] = set()
         self.structs: set[str] = set()
+        self.opaque_structs: set[str] = set()
         self.index: dict[str, int] = {}
         self.rows: list[CDeclaration] = []
         self.long_bits: int = 64

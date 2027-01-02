@@ -374,29 +374,46 @@ def struct_construct(m: IrMod, f: IrFn, env: Env, n: Node, nm: str) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     layout: CLayout = m.semantic.c_imports.layouts[si]
     nf: int = len(layout.fields)
-    kw: dict[int, Node] = struct_kw_map(m.semantic.c_imports, nm, n, len(args), nf)
+    struct_kw_map(m.semantic.c_imports, nm, n, len(args), nf)
     obj: int = builder_def(m, f, nm, rec_number("struct.new", str(layout.size)))
     rc_temp_push(m, f, obj)
+    ev_v: dict[int, int] = {}
+    ev_t: dict[int, str] = {}
+    pi: int = 0
+    while pi < len(args):
+        pf: CField = layout.fields[pi]
+        if pf.kind.startswith("A"):
+            unsup("cannot assign directly to fixed-size array field '" + pf.name + "'")
+        ev_t[pi] = expr_type(m, env, args[pi])
+        ev_v[pi] = gen_expr(m, f, env, args[pi])
+        pi += 1
+    for grp_n in n.groups:
+        lab: str = grp_n.label
+        if not lab.startswith("keyword "):
+            continue
+        kfi: int = struct_field_idx(m.semantic.c_imports, nm, lab[8:len(lab) - 1])
+        kf: CField = layout.fields[kfi]
+        if kf.kind.startswith("A"):
+            unsup("cannot assign directly to fixed-size array field '" + kf.name + "'")
+        ev_t[kfi] = expr_type(m, env, grp_n.kids[0])
+        ev_v[kfi] = gen_expr(m, f, env, grp_n.kids[0])
     i: int = 0
     while i < nf:
         field: CField = layout.fields[i]
         dkey: str = nm + "." + field.name
-        has_src: bool = False
-        src_n: Node = n
-        if i < len(args):
-            src_n = args[i]
-            has_src = True
-        elif i in kw:
-            src_n = kw[i]
-            has_src = True
+        has_val: bool = False
+        at: str = ""
+        av: int = -1
+        if i in ev_v:
+            at = ev_t[i]
+            av = ev_v[i]
+            has_val = True
         elif dkey in m.imports.struct_defaults:
-            src_n = m.imports.struct_defaults[dkey]
-            has_src = True
-        if has_src:
-            if field.kind.startswith("A"):
-                unsup("cannot assign directly to fixed-size array field '" + field.name + "'")
-            at: str = expr_type(m, env, src_n)
-            av: int = gen_expr(m, f, env, src_n)
+            src_n: Node = m.imports.struct_defaults[dkey]
+            at = expr_type(m, env, src_n)
+            av = gen_expr(m, f, env, src_n)
+            has_val = True
+        if has_val:
             if field.kind.startswith("T"):
                 ssi: int = struct_find(m.semantic.c_imports, field.kind[1:])
                 if ssi < 0 or struct_base_ty(m.semantic.c_imports, at) != field.kind[1:]:

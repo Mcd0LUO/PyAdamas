@@ -479,6 +479,8 @@ def cabi_decls(table: CDeclarations, name: str, alias: str, txt: str, cpyadir: s
                     sopq = False
             if not sopq and head_args(sst.head) not in table.structs:
                 table.structs.add(head_args(sst.head))
+            elif sopq and head_args(sst.head) not in table.opaque_structs:
+                table.opaque_structs.add(head_args(sst.head))
         si += 1
     # Build struct/union layouts in dependency order; defer unresolved forward refs
     # and fail closed at call sites if still incomplete.
