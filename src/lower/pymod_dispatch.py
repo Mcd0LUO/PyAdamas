@@ -703,12 +703,47 @@ def pymod_heapq_fast(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
     return -1
 
 
+def pymod_bisect_fast(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
+    if member != "bisect_left" and member != "bisect_right" and member != "bisect":
+        return -1
+    if len(maybe_grp(n, "keywords:")) != 0:
+        return -1
+    args: list[Node] = maybe_grp(n, "args:")
+    na: int = len(args)
+    if na < 2 or na > 4:
+        return -1
+    ai: int = 0
+    while ai < na:
+        if args[ai].kind == "BIN" and args[ai].head == "Starred":
+            return -1
+        ai += 1
+    if expr_type(m, env, args[0]) != "list[int]":
+        return -1
+    t1: str = expr_type(m, env, args[1])
+    if t1 != IR_INT and t1 != IR_BOOL:
+        return -1
+    t2: str = expr_type(m, env, args[2]) if na >= 3 else IR_INT
+    t3: str = expr_type(m, env, args[3]) if na >= 4 else IR_INT
+    if (t2 != IR_INT and t2 != IR_BOOL) or (t3 != IR_INT and t3 != IR_BOOL):
+        return -1
+    a0: int = gen_expr(m, f, env, args[0])
+    a1: int = coerce(m, f, gen_expr(m, f, env, args[1]), t1, IR_INT)
+    a2: int = coerce(m, f, gen_expr(m, f, env, args[2]), t2, IR_INT) if na >= 3 else e_const_int(m, f, 0)
+    a3: int = coerce(m, f, gen_expr(m, f, env, args[3]), t3, IR_INT) if na >= 4 else e_const_int(m, f, -1)
+    rt_b: str = "pa_bisect_left" if member == "bisect_left" else "pa_bisect_right"
+    return e_call_rt(m, f, rt_b, IR_INT, [a0, a1, a2, a3])
+
+
 def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
                gi_bind: int) -> int:
     if mod == "heapq" and gi_bind == -1:
         hq_r: int = pymod_heapq_fast(m, f, env, n, member)
         if hq_r >= 0:
             return hq_r
+    if mod == "bisect" and gi_bind == -1:
+        bs_r: int = pymod_bisect_fast(m, f, env, n, member)
+        if bs_r >= 0:
+            return bs_r
     fi: int = pymod_fn_row(m.imports, mod, member)
     if fi < 0:
         unsup("import " + mod + " member " + member + " (module member table not modeled)")

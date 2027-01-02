@@ -264,6 +264,8 @@ pa_big_to_i64
 pa_big_truediv
 pa_big_truth
 pa_big_xor
+pa_bisect_left
+pa_bisect_right
 pa_buffer_data
 pa_buffer_elem_kind
 pa_buffer_get_f64

@@ -61,21 +61,17 @@ def _clamp_i32(i: int) -> int:
 
 
 def _f64_to_i64_bits(v: float) -> int:
-    p: ptr[float] = rt.malloc(8)
+    p: ptr[float] = rt.pa_host_dict_buf()
     p[0] = v
     ip: ptr[int] = p
-    b: int = ip[0]
-    rt.free(p)
-    return b
+    return ip[0]
 
 
 def _i64_bits_to_f64(b: int) -> float:
-    p: ptr[int] = rt.malloc(8)
+    p: ptr[int] = rt.pa_host_dict_buf()
     p[0] = b
     fp: ptr[float] = p
-    v: float = fp[0]
-    rt.free(p)
-    return v
+    return fp[0]
 
 
 def _push_f64(l: ptr[PaList], v: float) -> None:
@@ -630,10 +626,9 @@ def pa_float_as_integer_ratio(x: float) -> ptr:
         rt.pa_raise_c("ValueError", "cannot convert NaN to integer ratio")
     if x == 0.0:
         return rt.pa_tuple_new_filled(2, 0, 0, 1, 0, 0)
-    ep: ptr[i32] = rt.malloc(4)
+    ep: ptr[i32] = rt.pa_host_dict_buf()
     mantissa = rt.frexp(rt.fabs(x), ep)
     exponent: int = ep[0]
-    rt.free(ep)
     mag: int = int(rt.ldexp(mantissa, 53))
     shift: int = 53 - exponent
     while shift > 0 and (mag & 1) == 0:
@@ -688,10 +683,9 @@ def pa_math_fma(x: float, y: float, z: float) -> float:
 
 
 def pa_math_frexp(x: float) -> ptr[PaList]:
-    ep: ptr[i32] = rt.malloc(4)
+    ep: ptr[i32] = rt.pa_host_dict_buf()
     m = rt.frexp(x, ep)
     e: int = ep[0]
-    rt.free(ep)
     l = rt.pa_list_new(2, 0)
     _push_f64(l, m)
     rt.pa_list_append(l, e, 0)
@@ -699,10 +693,9 @@ def pa_math_frexp(x: float) -> ptr[PaList]:
 
 
 def pa_math_modf(x: float) -> ptr[PaList]:
-    ip: ptr[float] = rt.malloc(8)
+    ip: ptr[float] = rt.pa_host_dict_buf()
     fp = rt.modf(x, ip)
     ipart = ip[0]
-    rt.free(ip)
     l = rt.pa_list_new(2, 0)
     _push_f64(l, fp)
     _push_f64(l, ipart)

@@ -67,49 +67,29 @@ def _u64_ge(a: int, b: int) -> int:
 
 
 def _u64_dec_digits(u: int) -> int:
-    # Threshold ladder avoids division helpers (constant-bound compares only).
+    # Binary decision tree caps comparisons at 4-5 for common 32/64-bit magnitudes.
     if u < 0:
-        # Signed value represents an unsigned u64 in [2^63, 2^64):
-        # 10^19 wraps to -8446744073709551616 (10^19 itself has 20 digits).
         if u >= -8446744073709551616:
             return 20
         return 19
-    if u < 10000:
-        if u < 10:
-            return 1
-        if u < 100:
-            return 2
-        if u < 1000:
-            return 3
-        return 4
-    if u < 100000:
-        return 5
-    if u < 1000000:
-        return 6
-    if u < 10000000:
-        return 7
     if u < 100000000:
-        return 8
-    if u < 1000000000:
-        return 9
-    if u < 10000000000:
-        return 10
-    if u < 100000000000:
-        return 11
+        if u < 10000:
+            if u < 100:
+                return 1 if u < 10 else 2
+            return 3 if u < 1000 else 4
+        if u < 1000000:
+            return 5 if u < 100000 else 6
+        return 7 if u < 10000000 else 8
     if u < 1000000000000:
-        return 12
-    if u < 10000000000000:
-        return 13
-    if u < 100000000000000:
-        return 14
-    if u < 1000000000000000:
-        return 15
+        if u < 10000000000:
+            return 9 if u < 1000000000 else 10
+        return 11 if u < 100000000000 else 12
     if u < 10000000000000000:
-        return 16
-    if u < 100000000000000000:
-        return 17
+        if u < 100000000000000:
+            return 13 if u < 10000000000000 else 14
+        return 15 if u < 1000000000000000 else 16
     if u < 1000000000000000000:
-        return 18
+        return 17 if u < 100000000000000000 else 18
     return 19
 
 
@@ -121,14 +101,14 @@ def _u64_write_dec(dst_addr: int, ln: int, mag: int) -> None:
         while u >= 100:
             q = u // 100
             r2 = u - q * 100
-            d1 = r2 // 10
+            d1 = (r2 * 205) >> 11
             d0 = r2 - d1 * 10
             pos -= 2
             dst[pos] = 48 + d1
             dst[pos + 1] = 48 + d0
             u = q
         if u >= 10:
-            d1 = u // 10
+            d1 = (u * 205) >> 11
             d0 = u - d1 * 10
             pos -= 2
             dst[pos] = 48 + d1
@@ -199,18 +179,18 @@ def pa_str_from_i64(v: int) -> int:
         out_b: ptr[u8] = sd
         pos = ln
         u = v
-        # Fast two-digit emission to halve division iterations for multi-digit ints.
+        # Fast two-digit emission using exact shift-mul (r2 in 0..99).
         while u >= 100:
             q = u // 100
             r2 = u - q * 100
-            d1 = r2 // 10
+            d1 = (r2 * 205) >> 11
             d0 = r2 - d1 * 10
             pos -= 2
             out_b[pos] = 48 + d1
             out_b[pos + 1] = 48 + d0
             u = q
         if u >= 10:
-            d1 = u // 10
+            d1 = (u * 205) >> 11
             d0 = u - d1 * 10
             pos -= 2
             out_b[pos] = 48 + d1
@@ -531,7 +511,8 @@ def format_double(buf: ptr[u8], n: int, v: float) -> None:
     if v < -1.7976931348623157e308:
         rt.snprintf_cstr(buf, n, "%s", "-inf")
         return
-    sci: ptr[u8] = rt.malloc(64)
+    sb0: int = rt.pa_host_stat_buf(0)
+    sci: ptr[u8] = sb0
     prec = 1
     slen = 0
     while prec <= 17:
@@ -544,7 +525,7 @@ def format_double(buf: ptr[u8], n: int, v: float) -> None:
     if si < slen and sci[si] == 45:
         neg = 1
         si += 1
-    digits: ptr[u8] = rt.malloc(32)
+    digits: ptr[u8] = sb0 + 64
     nd = 0
     while si < slen and sci[si] != 101:
         ch: int = sci[si]
@@ -553,11 +534,10 @@ def format_double(buf: ptr[u8], n: int, v: float) -> None:
             nd += 1
         si += 1
     e10 = _parse_e10(sci, si + 1, slen) if (si < slen and sci[si] == 101) else 0
-    rt.free(sci)
     while nd > 1 and digits[nd - 1] == 48:
         nd -= 1
     decpt = e10 + 1
-    out: ptr[u8] = rt.malloc(64)
+    out: ptr[u8] = sb0 + 96
     k = 0
     if neg != 0:
         out[k] = 45
@@ -626,21 +606,19 @@ def format_double(buf: ptr[u8], n: int, v: float) -> None:
             k += 1
             i += 1
     out[k] = 0
-    rt.free(digits)
     if k >= n:
         k = n - 1
     if k > 0:
         rt.memcpy(buf, out, k)
     buf[k] = 0
-    rt.free(out)
 
 
 def pa_str_from_f64(v: float) -> int:
-    buf: ptr[u8] = rt.malloc(64)
+    sb0: int = rt.pa_host_stat_buf(0)
+    buf: ptr[u8] = sb0 + 160
     format_double(buf, 64, v)
     n = rt.strlen(buf)
     res: int = rt.str_new(buf, n)
-    rt.free(buf)
     return res
 
 
@@ -794,28 +772,34 @@ def _sanitize_float_digits(buf: ptr[u8], ln: int) -> int:
 def pa_str_to_f64(s_addr: int) -> float:
     ln = _rd64(s_addr + 8)
     sd = _rd64(s_addr + 24)
-    buf: ptr[u8] = rt.malloc(ln + 1)
+    sb1: int = rt.pa_host_stat_buf(1)
+    end_p: ptr[int] = sb1
+    heap_buf = 0
+    buf: ptr[u8] = sb1 + 8
+    if ln + 1 > 248:
+        buf = rt.malloc(ln + 1)
+        heap_buf = 1
     if ln > 0:
         rt.memcpy(buf, sd, ln)
     ln2 = _sanitize_float_digits(buf, ln)
     if ln2 < 0:
-        rt.free(buf)
+        if heap_buf != 0:
+            rt.free(buf)
         _raise_str_conv_err("could not convert string to float: ", s_addr)
     ln = ln2
     # Reject C11 nan(payload) forms uniformly across glibc and msvcrt (CPython rejects them).
     pi = 0
     while pi < ln:
         if buf[pi] == 40 or buf[pi] == 41:
-            rt.free(buf)
+            if heap_buf != 0:
+                rt.free(buf)
             _raise_str_conv_err("could not convert string to float: ", s_addr)
         pi += 1
     buf[ln] = 0
-    end_p: ptr[int] = rt.malloc(8)
     end_p[0] = 0
     v = rt.strtod(buf, end_p)
     ba: int = buf
     ep = end_p[0]
-    rt.free(end_p)
     bad = 1 if (ep == 0 or ep == ba) else 0
     if bad == 0:
         cur = ep - ba
@@ -825,7 +809,8 @@ def pa_str_to_f64(s_addr: int) -> float:
             cur += 1
         if cur != ln:
             bad = 1
-    rt.free(buf)
+    if heap_buf != 0:
+        rt.free(buf)
     if bad != 0:
         _raise_str_conv_err("could not convert string to float: ", s_addr)
     return v

@@ -74,7 +74,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_re_compile pa_re_end pa_re_group pa_re_span pa_re_start pa_str_to_i64 pa_strmap_contains "
     "pa_strmap_get pa_timedelta_field",
     "ipii pa_file_seek pa_gen_send pa_int_from_bytes_signed pa_list_contains pa_list_count pa_strmap_get_or",
-    "ipiii pa_dict_get_scalar pa_dict_get_scalar_numeric pa_dict_pop_dynamic pa_next_default pa_path_mkdir",
+    "ipiii pa_bisect_left pa_bisect_right pa_dict_get_scalar pa_dict_get_scalar_numeric pa_dict_pop_dynamic pa_next_default pa_path_mkdir",
     "ipiiii pa_bytes_method pa_list_index pa_str_method pa_strvec_split pa_strvec_split_read",
     "ipip pa_gen_send_opt pa_gen_throw_opt pa_tuple_dynamic_get",
     "ipipi pa_re_sub_fn",

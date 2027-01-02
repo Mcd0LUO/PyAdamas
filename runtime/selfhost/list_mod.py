@@ -808,3 +808,41 @@ def pa_heapq_heapify_max(l: int) -> None:
     while i >= 0:
         _heapq_siftup_max(data, n, i)
         i -= 1
+
+
+# ── Native list[int] bisect leaf kernels (stdlib/bisect.py fast path) ────────
+
+def pa_bisect_left(l: int, x: int, lo: int, hi: int) -> int:
+    if lo < 0:
+        rt.pa_raise_c("ValueError", "lo must be non-negative")
+    n = _rd64(l + 0)
+    if hi == -1:
+        hi = n
+    data: ptr[int] = _rd64(l + 16)
+    while lo < hi:
+        mid = lo + ((hi - lo) >> 1)
+        if mid >= n:
+            rt.pa_raise_c("IndexError", "list index out of range")
+        if data[mid] < x:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def pa_bisect_right(l: int, x: int, lo: int, hi: int) -> int:
+    if lo < 0:
+        rt.pa_raise_c("ValueError", "lo must be non-negative")
+    n = _rd64(l + 0)
+    if hi == -1:
+        hi = n
+    data: ptr[int] = _rd64(l + 16)
+    while lo < hi:
+        mid = lo + ((hi - lo) >> 1)
+        if mid >= n:
+            rt.pa_raise_c("IndexError", "list index out of range")
+        if x < data[mid]:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo

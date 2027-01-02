@@ -391,6 +391,7 @@ RUNTIME_MODULES = (
             "pa_heapq_push", "pa_heapq_pop",
             "pa_heapq_push_max", "pa_heapq_pop_max",
             "pa_heapq_heapify", "pa_heapq_heapify_max",
+            "pa_bisect_left", "pa_bisect_right",
         ),
         "bss_globals": (),
     },
