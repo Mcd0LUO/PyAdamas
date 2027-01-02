@@ -764,17 +764,17 @@ def lower_frame_facts(m: IrMod) -> None:
                     su[tgt] = 1
             b += 1
         frame.unknown = su
+        # Single write point for the parallel per-vreg trait vectors; vtypes and
+        # nv grow together (IRBuilder), so both traits stay index-aligned.
         v: int = 0
         while v < len(of.vtypes):
-            frame.maybe_ptr.append(lower_ty_maybe_pointer(of.vtypes[v]))
-            v += 1
-        v = 0
-        while v < of.nv:
+            mp: int = lower_ty_maybe_pointer(of.vtypes[v])
             nn2: int = 0
             if v < len(of.vnn):
                 nn2 = of.vnn[v]
-            frame.nonnegative.append(nn2)
+            frame_record_vreg_traits(frame, mp, nn2)
             v += 1
+        check_frame_facts(frame)
         i += 1
 
 

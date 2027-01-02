@@ -152,3 +152,66 @@ def check_layout(root: Path, namespace: dict) -> None:
             raise ValueError(f"missing integer ABI constant {key}")
         probe.append(f'_Static_assert(({expr}) == {value}, "{key}");')
     _cc(root / "runtime", "-fsyntax-only", "-x", "c", "-", source="\n".join(probe))
+
+
+def check_selfhost_names(root: Path) -> None:
+    """Tie the self-hosted runtime bridges to their PyAdamas definitions.
+
+    - every ``extern ... kernel_<name>(`` in bootstrap/runtime_selfhost_*.c must
+      have a ``def <name>(`` in runtime/selfhost/*.py;
+    - every ``"pa_*"`` name referenced by the bridge ABI tables must be declared
+      by the C runtime/bridges or defined by a runtime/selfhost module.
+    """
+    kernel = re.compile(r"\bextern\b[^;\n]*\bkernel_(\w+)\s*\(")
+    definition = re.compile(r"^def\s+(\w+)\s*\(", re.MULTILINE)
+    defined: set[str] = set()
+    known: set[str] = set()
+    for path in sorted((root / "runtime/selfhost").glob("*.py")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        defined.update(definition.findall(text))
+        known.update(re.findall(r"\b(pa_\w+)\b", text))
+    known |= defined
+    kernel_refs: dict[str, str] = {}
+    for path in sorted((root / "bootstrap").glob("runtime_selfhost_*.c")):
+        if path.name in ("runtime_selfhost_probe.c", "runtime_selfhost_write_probe.c"):
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for name in kernel.findall(text):
+            kernel_refs.setdefault(name, path.name)
+    missing_kernel = sorted(name for name in kernel_refs if name not in defined)
+    if missing_kernel:
+        raise ValueError("selfhost kernel definitions missing: " + ", ".join(missing_kernel))
+    patterns = ("runtime/*.h", "runtime/*.c", "runtime/*/*.c",
+                "bootstrap/runtime_selfhost*.c")
+    for pattern in patterns:
+        for path in sorted(root.glob(pattern)):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            known.update(re.findall(r"\b(pa_\w+)\b", text))
+    # Private runtime globals are declared as ("pa_name", size) rows in the
+    # module table (their _ptr aliases are what PyAdamas code references).
+    module_text = (root / "bootstrap/runtime_selfhost_modules.py").read_text(encoding="utf-8")
+    known.update(re.findall(r'\("(pa_\w+)",\s*\d+\)', module_text))
+    missing_abi: set[str] = set()
+    for rel in ("bootstrap/runtime_selfhost.py", "bootstrap/runtime_selfhost_modules.py"):
+        text = (root / rel).read_text(encoding="utf-8")
+        for name in re.findall(r'"(pa_\w+)"', text):
+            # Trailing underscore marks a name prefix ("pa_math_" + member), not a symbol.
+            if not name.endswith("_") and name not in known:
+                missing_abi.add(name)
+    if missing_abi:
+        raise ValueError("selfhost ABI names without definition: " + ", ".join(sorted(missing_abi)))
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    root = Path(__file__).resolve().parents[1]
+    if args == ["--selfhost"]:
+        check_selfhost_names(root)
+        print("selfhost runtime names: OK")
+        return 0
+    print("usage: runtime_signatures.py --selfhost", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

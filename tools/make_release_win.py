@@ -53,15 +53,17 @@ def main() -> int:
             stdout=subprocess.DEVNULL,
         )
         archive = tmp / (name + ".zip")
-        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as stream:
-            for file in sorted(staged.rglob("*")):
-                if file.is_file():
-                    stream.write(file, arcname=f"{name}/{file.relative_to(staged).as_posix()}")
-            for extra in ("README.md", "LICENSE", "NOTICE"):
-                src = root / extra
-                if src.is_file():
-                    stream.write(src, arcname=f"{name}/{extra}")
-            stream.write(manifest, arcname=f"{name}/manifest.json")
+        items = [(file, f"{name}/{file.relative_to(staged).as_posix()}")
+                 for file in sorted(staged.rglob("*")) if file.is_file()]
+        for extra in ("README.md", "LICENSE", "NOTICE"):
+            src = root / extra
+            if src.is_file():
+                items.append((src, f"{name}/{extra}"))
+        items.append((manifest, f"{name}/manifest.json"))
+        # Deterministic archive: fixed member order, timestamps and modes.
+        sys.path.insert(0, str(root / "tools"))
+        import repro_archive
+        repro_archive.write_zip(archive, items, repro_archive.release_epoch())
         with zipfile.ZipFile(archive) as stream:
             stream.extractall(tmp)
         driver = tmp / name / "bin/pyadamas.exe"

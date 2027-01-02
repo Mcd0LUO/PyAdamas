@@ -17,7 +17,8 @@ IMPORTS = {
             "EXC_TYPE_NAMES EmissionPolicy FrameFacts InlineFacts LoweringFacts ModuleIdentity "
             "NAT_IR_TYS boxed_optional common_heap_shape extern_global_name generator_elem_ty idx_in_list "
             "source_heap_shape tuple_shape ty_elem_size ty_func_parts ty_union_domain "
-            "type_split_args type_trim typing_alias_heap u_utf8"
+            "type_split_args type_trim typing_alias_heap u_utf8 "
+            "check_frame_facts check_inline_facts"
         ),
         "parser": (
             "RELATIONS relation_ir"
@@ -39,7 +40,8 @@ IMPORTS = {
             "SP_POPEN_TY SemanticModel TYPING_ALIASES async_prim_heap boxed_optional extern_global_name "
             "generator_elem_ty idx_in_list source_heap_shape tuple_shape ty_elem_size "
             "ty_func_parts ty_union_domain ty_union_split type_split_args type_trim "
-            "typing_alias_heap u_utf8"
+            "typing_alias_heap u_utf8 "
+            "frame_record_vreg_traits check_frame_facts"
         ),
         "parser": (
             "ArgRec Group Lexer Node RELATIONS Tok add_group format_params make_arg new_node "
@@ -63,7 +65,7 @@ IMPORTS = {
     "opt": {
         "facts": (
             "RUNTIME_ABI runtime_entry "
-            "InlineFacts inl_unk_fix inline_copy_vreg type_split_args"
+            "InlineFacts inl_unk_fix inline_copy_vreg type_split_args append_inline_slot"
         ),
         "ir": (
             "AnalysisManager FlowFacts IRCallGraph ir_analysis_manager ir_function_analyses ir_dominates ir_normal_cfg "

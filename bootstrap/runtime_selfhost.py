@@ -674,6 +674,7 @@ def check_contract():
     rows["pa_bytes_concat"] = ("p", "pp")
     # The catalog checker covers pa_*; the C probe checks str_cp_encode exactly.
     signatures.check_signatures(ROOT, {k: v for k, v in rows.items() if k.startswith("pa_")})
+    signatures.check_selfhost_names(ROOT)
     for source, kernels in SOURCES.items():
         check_source(source.read_text(), rows, kernels)
 
@@ -1072,6 +1073,9 @@ def _build_bridge_one(work, source, asan, cache_prefix):
                            "-mstackrealign", "-Wno-clobbered"])
         else:
             cflags.append("-O2")
+    # Reproducible bridges: never embed the build checkout path in objects.
+    cflags.extend([f"-ffile-prefix-map={ROOT}=.", f"-fmacro-prefix-map={ROOT}=.",
+                   f"-fdebug-prefix-map={ROOT}=."])
     key_obj = {
         "source": source.name,
         "source_sha256": sh_modules._sha256_file(source),
@@ -1240,10 +1244,10 @@ def build(work, *, use_reference=True, prefix="", asan=False):
     modules = sh_modules.build_modules(work, COMPILER, run, symbols, win64=(TARGET == "win64"), tool_fn=tool)
     if TARGET == "win64":
         candidate = work / "rt_win64_full.a"
-        # `ar rcs` updates in place; start from a clean archive so stale members
-        # from an earlier build cannot linger.
+        # Deterministic `ar rcsD`: fixed member order/mtime/owner; start clean so
+        # stale members from an earlier build cannot linger.
         candidate.unlink(missing_ok=True)
-        run(tool("ar"), "rcs", candidate, *base_objects, *win64_extra_objects(),
+        run(tool("ar"), "rcsD", candidate, *base_objects, *win64_extra_objects(),
             *bridge_objs, *leaves, *modules)
     else:
         candidate = work / "rt.o"

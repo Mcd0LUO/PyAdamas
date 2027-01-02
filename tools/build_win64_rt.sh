@@ -105,4 +105,4 @@ export CC LAUNCHER SRC_DIR OBJ_DIR AR OUT
 printf '%s\0' "${sources[@]}" |
     xargs -0 -r -P "$JOBS" -n1 bash -c 'compile_one "$1"' _
 rm -f "$OUT"
-"$AR" rcs "$OUT" "${objs[@]}"
+"$AR" rcsD "$OUT" "${objs[@]}"

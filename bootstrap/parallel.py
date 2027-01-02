@@ -154,6 +154,13 @@ def win64_runtime(directory, digest):
     return seed_runtime
 
 
+def repro_cflags():
+    """Strip checkout paths from C objects so rebuilds are byte-reproducible."""
+    root = Path(__file__).resolve().parent.parent
+    return [f"-ffile-prefix-map={root}=.", f"-fmacro-prefix-map={root}=.",
+            f"-fdebug-prefix-map={root}=."]
+
+
 def link(build, record, env, cc, target="x86_64-sysv"):
     validate_objects(record["units"])
     paths = [build / "bootstrap/objects" / f"unit-{i:03}" / "code.o" for i in range(len(record["units"]))]
@@ -164,7 +171,7 @@ def link(build, record, env, cc, target="x86_64-sysv"):
         if target == "x86_64-win64":
             candidate = Path(temp) / "pyadamas.exe"
             jobs_o = build / "bootstrap/pa_jobs_win.o"
-            subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror", "-c",
+            subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror", *repro_cflags(), "-c",
                             str(Path(__file__).resolve().parent / "pa_jobs_win.c"),
                             "-o", str(jobs_o)], env=env, check=True)
             rt_lib = win64_runtime(build, record["seed_sha256"])
@@ -178,7 +185,7 @@ def link(build, record, env, cc, target="x86_64-sysv"):
             candidate.replace(build / "pyadamas.exe")
             return
         candidate = Path(temp) / "pyadamas"
-        subprocess.run([cc, "-o", candidate, *paths, build / "rt.o", "-lm", "-lpthread", "-ldl"],
-                       env=env, check=True)
+        subprocess.run([cc, "-o", candidate, *paths, build / "rt.o", "-lm", "-lpthread", "-ldl",
+                        "-Wl,--build-id=none"], env=env, check=True)
         subprocess.run([candidate, "--version"], env=env, check=True)
         candidate.replace(build / "pyadamas")

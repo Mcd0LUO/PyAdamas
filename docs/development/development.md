@@ -49,6 +49,17 @@ cmake --build build/native
   on runtime and shim headers and delegates rebuilding to its archive script.
 - Seeds, caching, partitioned self-builds, parallelism, and Windows bootstrap
   are in [bootstrap/README.md](../../bootstrap/README.md).
+- **Reproducible artifacts.** CMake targets and the self-hosted bridge
+  compiler in `bootstrap/runtime_selfhost.py` compile C with
+  `-ffile-prefix-map`/`-fmacro-prefix-map`/`-fdebug-prefix-map` mapping the
+  repository root to `.`; ELF links pass `--build-id=none` and PE links
+  `--no-insert-timestamp`; `rt_win64_full.a` is archived with `ar rcsD`
+  (fixed member order/mtime/owner). `tools/make_release.sh` and
+  `tools/make_release_win.py` write through
+  [tools/repro_archive.py](../../tools/repro_archive.py): sorted members,
+  `uid/gid = 0`, normalized modes and timestamps (`SOURCE_DATE_EPOCH`, default
+  0; zip clamps to 1980-01-01), so re-running a release produces byte-identical
+  archives. `tools/test_repro_archive.py` guards these rules.
 
 ## Tests and fast feedback
 
@@ -118,6 +129,20 @@ Follow the surrounding code; there is no formatter. Detailed conventions are in
   design document instead of recording commit history.
 - **Do not add `# R<number>:` round headers.** Design records by round number
   are not kept in the tree; describe behavior directly.
+- **Single-source metadata.** `src/opt/registry.py` holds one `PASS_SPECS`
+  table (name, declared analysis needs, CFG preservation, opt-in flag);
+  `IR_PASS_ORDER`, `OPT_IN_PASS_ORDER`, `pass_needs`, `pass_preserves_cfg` and
+  `ir_pass_registered` derive from it, and unknown names fail closed instead of
+  falling back to another pass's counters. `quick` is the honest name of the
+  fixed fold/inline/licm/ilv/bce subset (`all` stays as a legacy alias for
+  existing `--opt=all` checks). `src/shared/facts.py` owns the single writers
+  and checkers for the parallel vreg fact vectors
+  (`frame_record_vreg_traits`/`check_frame_facts`,
+  `append_inline_slot`/`append_inline_vreg`/`check_inline_facts`).
+  `python3 bootstrap/runtime_signatures.py --selfhost` (also invoked by
+  `bootstrap/runtime_selfhost.py`) ties `kernel_*` bridge externs and `pa_*`
+  ABI table names to `runtime/selfhost/*.py` definitions and C declarations.
+  New cross-module symbols must be listed in `bootstrap/interfaces.py`.
 - **No dead code.** Keep error messages consistent and give a next step when a
   capability is rejected; new predicates return `bool`, and do not turn indices,
   tri-states, ownership, or ABI flags into booleans.

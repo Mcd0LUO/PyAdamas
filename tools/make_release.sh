@@ -14,6 +14,8 @@ out=$(cd "${PYADAMAS_DIST:-dist}" && pwd)
 python3 - "$build" "$name" "$out" <<'PY'
 import hashlib, json, os, pathlib, subprocess, sys, tarfile, tempfile
 from pathlib import Path
+sys.path.insert(0, "tools")
+import repro_archive
 build, name, dest = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
 info = json.loads((build / "bootstrap/build.json").read_bytes())
 if hashlib.sha256((build/"pyadamas").read_bytes()).hexdigest() != info["binary_sha256"]:
@@ -23,11 +25,13 @@ with tempfile.TemporaryDirectory() as temp:
     staged = tmp / "pack" / name
     subprocess.run(["cmake", "--install", build, "--prefix", staged], check=True, stdout=subprocess.DEVNULL)
     archive = tmp / (name + ".tar.gz")
-    with tarfile.open(archive, "w:gz") as stream:
-        stream.add(staged, arcname=name)
-        for file in ("README.md", "LICENSE", "NOTICE"):
-            stream.add(file, arcname=f"{name}/{file}")
-        stream.add(build / "bootstrap/build.json", arcname=f"{name}/manifest.json")
+    items = [(staged, name)]
+    for file in ("README.md", "LICENSE", "NOTICE"):
+        items.append((Path(file), f"{name}/{file}"))
+    items.append((build / "bootstrap/build.json", f"{name}/manifest.json"))
+    # Deterministic archive: fixed member order, mtime, uid/gid and modes.
+    epoch = repro_archive.release_epoch()
+    repro_archive.write_tar_gz(archive, items, epoch)
     with tarfile.open(archive, "r:gz") as stream:
         stream.extractall(tmp, filter="data")
     driver = tmp / name / "bin/pyadamas"

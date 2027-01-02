@@ -198,6 +198,8 @@ class MachineFrame:
             raise ValueError("MachineFrame: root type table mismatch")
         base: int = 0
         if managed and f.plan.opt2 == 1:
+            check_frame_facts(f.frame)
+            check_inline_facts(f.inlined)
             base = len(f.frame.maybe_ptr)
         v: int = 0
         while v < len(f.vreg_slot):

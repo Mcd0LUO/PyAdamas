@@ -17,70 +17,130 @@ class OptOptions:
         self.opt2: int = 0
 
 
-IR_PASS_ORDER: list[str] = [
-    "fold", "inline", "self_unroll", "exc_direct",
-    "licm", "forward_slot_loads", "unroll_const_loops", "forward_global_loads",
-    "cse", "dict_bump", "dict_tryget", "ifconv",
-    "gpromote", "vbounds", "rotate_old", "ilv",
-    "scalar_replace",
-    "bce", "rotate_relaxed", "rc_redundant_pairs", "parity_fuse",
-    "rc_unknown_specialize", "rc_immortal_elide", "list_data_ptr", "and_chain",
-    "arg_hoist", "thread_jump_blocks", "scalar_ssa",
+class PassSpec:
+    # One row per registered IR pass. This table is the single source for the
+    # traversal order (opt_in == 0), the opt-in set (opt_in == 1), the declared
+    # analysis needs, and whether a transformation preserves CFG edges.
+    def __init__(self, name: str, needs: str, preserves_cfg: int, opt_in: int) -> None:
+        self.name: str = name
+        self.needs: str = needs
+        self.preserves_cfg: int = preserves_cfg
+        self.opt_in: int = opt_in
+
+
+# Order here is the legacy traversal order (IR_PASS_ORDER) for opt_in == 0;
+# opt-in entries stay at the end. Optimization scheduling lives in pipe.py.
+PASS_SPECS: list[PassSpec] = [
+    PassSpec("fold", "use-def", 0, 0),
+    PassSpec("inline", "resolved-calls", 0, 0),
+    PassSpec("self_unroll", "use-def", 0, 0),
+    PassSpec("exc_direct", "cfg", 0, 0),
+    PassSpec("licm", "cfg,dom,loops", 0, 0),
+    PassSpec("forward_slot_loads", "slots,cfg", 0, 0),
+    PassSpec("unroll_const_loops", "cfg,dom,loops,use-def", 0, 0),
+    PassSpec("forward_global_loads", "cfg,slots,use-def", 0, 0),
+    PassSpec("cse", "cfg,dom,slots,memory,call-effects", 0, 0),
+    PassSpec("dict_bump", "cfg,slots", 0, 0),
+    PassSpec("dict_tryget", "cfg,slots", 0, 0),
+    PassSpec("ifconv", "cfg,dom", 0, 0),
+    PassSpec("gpromote", "cfg,dom,loops,slots", 0, 0),
+    PassSpec("vbounds", "cfg,dom,loops", 0, 0),
+    PassSpec("rotate_old", "cfg,dom,loops", 0, 0),
+    PassSpec("ilv", "cfg,dom,loops,calls,shape", 0, 0),
+    PassSpec("scalar_replace", "ownership,alias,escape", 0, 0),
+    PassSpec("bce", "cfg,dom,calls,shape", 1, 0),
+    PassSpec("rotate_relaxed", "cfg,dom,loops", 0, 0),
+    PassSpec("rc_redundant_pairs", "slots,use-def,liveness", 1, 0),
+    PassSpec("parity_fuse", "cfg,dom", 0, 0),
+    PassSpec("rc_unknown_specialize", "cfg,ownership,slots", 1, 0),
+    PassSpec("rc_immortal_elide", "ownership,slots,cfg", 1, 0),
+    PassSpec("list_data_ptr", "cfg,dom,calls,shape", 1, 0),
+    PassSpec("and_chain", "cfg,use-def", 0, 0),
+    PassSpec("arg_hoist", "cfg,dom", 0, 0),
+    PassSpec("thread_jump_blocks", "cfg,use-def", 0, 0),
+    PassSpec("scalar_ssa", "cfg,dom,frontiers,slots", 0, 0),
+    PassSpec("sccp", "cfg,slots", 0, 1),
+    PassSpec("gvn", "cfg,dom,slots,memory,call-effects,ownership", 1, 1),
+    PassSpec("dse", "cfg,slots,memory,call-effects,ownership", 1, 1),
+    PassSpec("escape", "ownership", 1, 1),
 ]
+
+PASS_NEEDS_TOKENS: list[str] = [
+    "cfg", "dom", "slots", "loops", "memory", "call-effects", "ownership",
+    "resolved-calls", "use-def", "liveness", "alias", "escape", "frontiers",
+    "calls", "shape",
+]
+
+
+def pass_spec(name: str) -> PassSpec:
+    i: int = 0
+    while i < len(PASS_SPECS):
+        if PASS_SPECS[i].name == name:
+            return PASS_SPECS[i]
+        i += 1
+    raise ValueError("unregistered IR pass: " + name)
+
+
+def pass_names(opt_in: int) -> list[str]:
+    out: list[str] = []
+    for spec in PASS_SPECS:
+        if spec.opt_in == opt_in:
+            out.append(spec.name)
+    return out
+
+
+IR_PASS_ORDER: list[str] = pass_names(0)
 
 # Optional analyses/optimizations are explicitly requested by name or comma
 # chain. They stay out of IR_PASS_ORDER so the legacy pipeline traversal and
 # its four-counter return contract remain unchanged.
-OPT_IN_PASS_ORDER: list[str] = ["sccp", "gvn", "dse", "escape"]
+OPT_IN_PASS_ORDER: list[str] = pass_names(1)
+
+
+def validate_pass_registry() -> None:
+    # Fail closed on a malformed table: duplicate/empty names, unknown need
+    # tokens, or an opt_in flag outside {0, 1}.
+    seen: list[str] = []
+    for spec in PASS_SPECS:
+        if spec.name == "":
+            raise ValueError("empty IR pass name")
+        i: int = 0
+        while i < len(seen):
+            if seen[i] == spec.name:
+                raise ValueError("duplicate IR pass: " + spec.name)
+            i += 1
+        seen.append(spec.name)
+        if spec.opt_in != 0 and spec.opt_in != 1:
+            raise ValueError("pass opt_in must be 0 or 1: " + spec.name)
+        if spec.needs == "":
+            raise ValueError("pass missing analysis needs: " + spec.name)
+        for token in spec.needs.split(","):
+            tok: str = token.strip()
+            ok: int = 0
+            for allowed in PASS_NEEDS_TOKENS:
+                if tok == allowed:
+                    ok = 1
+            if ok == 0:
+                raise ValueError("pass " + spec.name + " has unknown analysis need: " + tok)
 
 
 def ir_pass_registered(name: str) -> bool:
-    if name in IR_PASS_ORDER:
-        return True
-    return name in OPT_IN_PASS_ORDER
+    i: int = 0
+    while i < len(PASS_SPECS):
+        if PASS_SPECS[i].name == name:
+            return True
+        i += 1
+    return False
 
 
 def pass_needs(name: str) -> str:
-    if name == "sccp":
-        return "cfg,slots"
-    if name == "gvn":
-        return "cfg,dom,slots,memory,call-effects,ownership"
-    if name == "dse":
-        return "cfg,slots,memory,call-effects,ownership"
-    if name == "escape":
-        return "ownership"
-    if name == "scalar_replace":
-        return "ownership,alias,escape"
-    if name == "rc_immortal_elide":
-        return "ownership,slots,cfg"
-    if name == "scalar_ssa":
-        return "cfg,dom,frontiers,slots"
-    if name == "self_unroll" or name == "fold":
-        return "use-def"
-    if name == "exc_direct":
-        return "cfg"
-    if name == "licm" or name == "vbounds":
-        return "cfg,dom,loops"
-    if name == "ilv":
-        return "cfg,dom,loops,calls,shape"
-    if name == "bce" or name == "list_data_ptr":
-        return "cfg,dom,calls,shape"
-    if name == "parity_fuse":
-        return "cfg,dom"
-    if name == "forward_slot_loads":
-        return "slots,cfg"
-    if name == "rc_redundant_pairs":
-        return "slots,use-def,liveness"
-    if name == "inline":
-        return "resolved-calls"
-    return "-"
+    return pass_spec(name).needs
 
 
 def pass_preserves_cfg(name: str) -> bool:
-    # Preserve ordinary edges only for transformations that cannot change
-    # terminators, block layout or the no-return status of a runtime call.
-    return name in ("bce", "rc_unknown_specialize", "rc_immortal_elide",
-                    "rc_redundant_pairs", "list_data_ptr", "gvn", "dse", "escape")
+    # Preserve ordinary edges only for transformations whose table row declares
+    # they cannot change terminators, block layout or the no-return status of a runtime call.
+    return pass_spec(name).preserves_cfg == 1
 
 
 class PassManager:
@@ -106,8 +166,7 @@ class PassManager:
         self.ordinal: int = 0
 
     def run(self, name: str) -> list[int]:
-        if not ir_pass_registered(name):
-            raise ValueError("unregistered IR pass: " + name)
+        spec: PassSpec = pass_spec(name)
         if self.verify and (not self.started or self.version != self.module.analysis_version):
             verify_stage_ir(self.module, "before " + name, self.roundtrip)
         if self.module.active_analyses:
@@ -150,11 +209,11 @@ class PassManager:
         if not result or result[-1] != 0 or self.version != self.module.analysis_version:
             self.module.analysis_version += 1
             self.version = self.module.analysis_version
-            keep_cfg: bool = pass_preserves_cfg(name)
+            keep_cfg: bool = spec.preserves_cfg == 1
             self.analyses.invalidate(keep_cfg)
             kept = "cfg" if keep_cfg else "none"
         if self.trace:
-            self.module.stats.analysis_log.append("analysis pass=" + name + " needs=" + pass_needs(name) +
+            self.module.stats.analysis_log.append("analysis pass=" + name + " needs=" + spec.needs +
                 " preserved=" + kept + " builds=" + str(self.analyses.meter.builds - builds) +
                 " hits=" + str(self.analyses.meter.hits - hits))
         return result
@@ -259,7 +318,9 @@ def opt_run_module(m: IRModule, name: str, strict: bool, report: bool) -> bool:
         opt_run_chain(m, name)
         return True
     manager: PassManager = PassManager(m)
-    if name == "all":
+    # Honest name: "quick" is the fixed 5-pass subset. "all" remains a legacy
+    # alias because older checks (--opt=all) compared against these five passes.
+    if name == "quick" or name == "all":
         for pass_name in ("fold", "inline", "licm", "ilv", "bce"):
             manager.run(pass_name)
         return True
@@ -300,7 +361,7 @@ def opt_chain_text(text: str, spec: str) -> str:
 
 
 def opt_pipeline_text(text: str) -> str:
-    return opt_apply(text, "all", OptOptions())
+    return opt_apply(text, "quick", OptOptions())
 
 
 def scalar_report(stats: OptStats) -> str:
@@ -360,7 +421,7 @@ def opt_pass_report(name: str, stats: OptStats) -> str:
         return opt_selfun_report(stats)
     if name == "exc_direct":
         return opt_exc_report(stats)
-    if name == "all":
+    if name == "quick" or name == "all":
         return (ir_stats_text("fold", stats.fold) + chr(10) + opt_inline_report(stats) +
                 chr(10) + opt_licm_report(stats) + chr(10) + opt_ilv_report(stats) +
                 chr(10) + opt_bce_report(stats))
@@ -398,4 +459,7 @@ def opt_pass_report(name: str, stats: OptStats) -> str:
         return opt_jump_report(stats)
     if name == "pipe" or name == "pipe3":
         return opt_pipe_report(stats, name)
-    return ir_stats_text(name, stats.fold)
+    if name == "fold":
+        return ir_stats_text("fold", stats.fold)
+    # Never fall back to another pass's counters: an unformatted pass is a bug.
+    raise ValueError("no report formatter for IR pass: " + name)

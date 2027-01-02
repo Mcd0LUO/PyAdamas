@@ -240,13 +240,15 @@ def serial(build, source_seed, env, expected, target="x86_64-sysv", cc="cc"):
             obj = Path(tmp) / "compiler.o"
             jobs_o = Path(tmp) / "pa_jobs_win.o"
             subprocess.run([seed, "build", "--target=win64", "-O0", "-c", "-o", obj, source], cwd=ROOT, env=env, check=True)
-            subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror", "-c",
+            subprocess.run([cc, "-O2", "-Wall", "-Wextra", "-Werror",
+                            f"-ffile-prefix-map={ROOT}=.", f"-fmacro-prefix-map={ROOT}=.",
+                            f"-fdebug-prefix-map={ROOT}=.", "-c",
                             BOOT / "pa_jobs_win.c", "-o", jobs_o], cwd=ROOT, env=env, check=True)
             import parallel
             rt_lib = parallel.win64_runtime(build, got_sha)
             subprocess.run([cc, "-o", candidate, obj, jobs_o, "-u", "pa_win32_init",
                             rt_lib, "-lws2_32", "-ladvapi32",
-                            "-Wl,--stack,16777216"], cwd=ROOT, env=env, check=True)
+                            "-Wl,--stack,16777216,--no-insert-timestamp"], cwd=ROOT, env=env, check=True)
             if os.name == "nt":
                 subprocess.run([candidate, "--version"], cwd=ROOT, env=env, check=True)
         else:

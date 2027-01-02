@@ -53,6 +53,37 @@ class InlineFacts:
         self.nonnegative: list[int] = []
 
 
+def append_inline_slot(dst: InlineFacts, owned: int, unknown: int) -> None:
+    # Single write point for the slot-aligned inline fact vectors.
+    dst.owned.append(owned)
+    dst.unknown.append(unknown)
+
+
+def append_inline_vreg(dst: InlineFacts, target: int, maybe_ptr: int, nonnegative: int) -> None:
+    # Single write point for the vreg-aligned inline fact vectors.
+    dst.vregs.append(target)
+    dst.maybe_ptr.append(maybe_ptr)
+    dst.nonnegative.append(nonnegative)
+
+
+def check_inline_facts(dst: InlineFacts) -> None:
+    if len(dst.owned) != len(dst.unknown):
+        raise ValueError("InlineFacts: owned/unknown length mismatch")
+    if len(dst.vregs) != len(dst.maybe_ptr) or len(dst.vregs) != len(dst.nonnegative):
+        raise ValueError("InlineFacts: vregs/maybe_ptr/nonnegative length mismatch")
+
+
+def frame_record_vreg_traits(frame: FrameFacts, maybe_ptr: int, nonnegative: int) -> None:
+    # Single write point for the vreg-aligned FrameFacts trait vectors.
+    frame.maybe_ptr.append(maybe_ptr)
+    frame.nonnegative.append(nonnegative)
+
+
+def check_frame_facts(frame: FrameFacts) -> None:
+    if len(frame.maybe_ptr) != len(frame.nonnegative):
+        raise ValueError("FrameFacts: maybe_ptr/nonnegative length mismatch")
+
+
 def inline_copy_vreg(dst: InlineFacts, target: int, src: InlineFacts, base: FrameFacts, v: int) -> None:
     # A cloned callee may itself contain an earlier inline expansion.
     ptr: int = base.maybe_ptr[v] if v < len(base.maybe_ptr) else 0
@@ -63,9 +94,7 @@ def inline_copy_vreg(dst: InlineFacts, target: int, src: InlineFacts, base: Fram
             if src.nonnegative[i] == 1:
                 nn = 1
             break
-    dst.vregs.append(target)
-    dst.maybe_ptr.append(ptr)
-    dst.nonnegative.append(nn)
+    append_inline_vreg(dst, target, ptr, nn)
 
 
 class EmissionPolicy:

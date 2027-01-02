@@ -5,6 +5,17 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Reproducible artifacts: strip checkout paths and ELF build-ids so identical
+# sources produce identical bytes from any directory or host.
+set(PYADAMAS_REPRO_FLAGS
+  "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=."
+  "-fmacro-prefix-map=${CMAKE_SOURCE_DIR}=."
+  "-fdebug-prefix-map=${CMAKE_SOURCE_DIR}=.")
+add_compile_options(${PYADAMAS_REPRO_FLAGS})
+if(NOT WIN32 AND NOT APPLE)
+  add_link_options(-Wl,--build-id=none)
+endif()
+
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
   message(FATAL_ERROR "Use an out-of-source build directory")
 endif()
@@ -88,6 +99,7 @@ function(pa_runtime_object compiler src obj)
     OUTPUT "${obj}"
     JOB_POOL pyadamas_runtime
     COMMAND ${PYADAMAS_RT_LAUNCHER} "${compiler}" ${ARGN}
+            ${PYADAMAS_REPRO_FLAGS}
             -ffp-contract=off -ffunction-sections -fdata-sections
             ${PYADAMAS_RUNTIME_WARNINGS}
             -I "${CMAKE_SOURCE_DIR}/runtime"
@@ -156,7 +168,7 @@ if(PYADAMAS_ARM64_CC)
   set(_pa_arm64_rt "${CMAKE_BINARY_DIR}/rt_arm64.o")
   add_custom_command(
     OUTPUT "${_pa_arm64_rt}"
-    COMMAND "${PYADAMAS_ARM64_CC}" -std=c11 -O2 ${PYADAMAS_RUNTIME_WARNINGS}
+    COMMAND "${PYADAMAS_ARM64_CC}" -std=c11 -O2 ${PYADAMAS_REPRO_FLAGS} ${PYADAMAS_RUNTIME_WARNINGS}
             -c "${CMAKE_SOURCE_DIR}/runtime/arm64/scalar.c" -o "${_pa_arm64_rt}"
     DEPENDS "${CMAKE_SOURCE_DIR}/runtime/arm64/scalar.c"
     VERBATIM)
@@ -176,6 +188,7 @@ if(PYADAMAS_WIN64_CC)
     OUTPUT "${PYADAMAS_RT_WIN_MIN_OBJ}"
     JOB_POOL pyadamas_runtime
     COMMAND ${PYADAMAS_RT_LAUNCHER} "${PYADAMAS_WIN64_CC}" -std=c11 -O2 -ffp-contract=off
+            ${PYADAMAS_REPRO_FLAGS}
             ${PYADAMAS_RUNTIME_WARNINGS}
             -c "${CMAKE_SOURCE_DIR}/runtime/win_min/rt_win_min.c"
             -o "${PYADAMAS_RT_WIN_MIN_OBJ}"

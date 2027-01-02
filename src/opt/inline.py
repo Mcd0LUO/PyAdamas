@@ -541,8 +541,7 @@ class InlCtx:
             uk: int = work.unknown[cidx][s]
             work.owned[fi].append(ow)
             work.unknown[fi].append(uk)
-            f.inlined.owned.append(ow)
-            f.inlined.unknown.append(uk)
+            append_inline_slot(f.inlined, ow, uk)
             if ow == 1 and (inl_ty_heap(sty) == 1 or inl_ty_unk(sty) == 1):
                 new_owned.append(dst_slot)
             s += 1
@@ -554,8 +553,7 @@ class InlCtx:
             f.slot_tys.append(self.cty)
             work.owned[fi].append(0)
             work.unknown[fi].append(0)
-            f.inlined.owned.append(0)
-            f.inlined.unknown.append(0)
+            append_inline_slot(f.inlined, 0, 0)
         base: int = work.nv[fi]
         vmap: list[int] = []
         v: int = 0
