@@ -19,9 +19,9 @@ if sys.platform == "win32":
     print(osp.relpath(P + "a" + B + "b" + B + "c", P + "a" + B + "d") == ".." + B + "b" + B + "c")
     try:
         osp.relpath("D:/a", "C:/a")
-        print("no error")
+        print(False)
     except ValueError:
-        print("ValueError")
+        print(True)
 else:
     print(osp.normpath("/a/../b") == "/b", osp.normpath("/a/..") == "/")
     print(osp.isabs("/a"), not osp.isabs("a"), True, True)
@@ -29,11 +29,8 @@ else:
     print(osp.basename("/") == "", osp.dirname("/") == "/", osp.join("/a", "b") == "/a/b")
     print(osp.join("/a", "/b") == "/b", osp.join("/a", "b") == "/a/b", osp.join("/a", "c") == "/a/c")
     print(osp.relpath("/a/b/c", "/a/d") == "../b/c")
-    try:
-        osp.relpath("/a/b", "/x")
-        print("no error")
-    except ValueError:
-        print("ValueError")
+    # POSIX has no drive letters; relpath succeeds across top-level directories.
+    print(osp.relpath("/a/b", "/x") == "../a/b")
 
 # --- expect ---
 # True True
@@ -42,4 +39,4 @@ else:
 # True True True
 # True True True
 # True
-# ValueError
+# True

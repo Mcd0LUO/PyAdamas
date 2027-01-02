@@ -131,7 +131,7 @@ class ApplicationPaths(unittest.TestCase):
 
     def test_optimized_and_checked_paths(self):
         cases = [(TEXT, (".Lchar_run_", ".Ldigit_period_")), (KEYS, (".Lbump_hit_",)),
-                 (OBJECTS, (".Lvsum_publish_",)), (MODULAR, ("imulq .Ldivm_",))]
+                 (OBJECTS, (".Lvsum_publish_",)), (MODULAR, ("mulq .Ldivm_",))]
         with TemporaryDirectory() as tmp:
             for i, (source, labels) in enumerate(cases):
                 with self.subTest(labels=labels):

@@ -285,3 +285,16 @@ int64_t pa_strvec_split_read(PyAdamasStr* s, int64_t op, int64_t a0, int64_t a1,
 void pa_list_fill(PyAdamasList* l, int64_t v, int64_t n, int64_t heap);
 void pa_strmap_bump(PyAdamasDict* d, int64_t k, int64_t fallback, int64_t delta);
 void pa_strmap_set(PyAdamasDict* d, int64_t k, int64_t v);
+
+void pa_heapq_push(PyAdamasList* l, int64_t item);
+int64_t pa_heapq_pop(PyAdamasList* l);
+void pa_heapq_push_max(PyAdamasList* l, int64_t item);
+int64_t pa_heapq_pop_max(PyAdamasList* l);
+void pa_heapq_heapify(PyAdamasList* l);
+void pa_heapq_heapify_max(PyAdamasList* l);
+int64_t pa_heapq_pushpop(PyAdamasList* l, int64_t item);
+int64_t pa_heapq_replace(PyAdamasList* l, int64_t item);
+int64_t pa_heapq_pushpop_max(PyAdamasList* l, int64_t item);
+int64_t pa_heapq_replace_max(PyAdamasList* l, int64_t item);
+int64_t pa_bisect_left(PyAdamasList* l, int64_t x, int64_t lo, int64_t hi);
+int64_t pa_bisect_right(PyAdamasList* l, int64_t x, int64_t lo, int64_t hi);
