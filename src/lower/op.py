@@ -242,6 +242,14 @@ def gen_dict_literal(m: IrMod, f: IrFn, env: Env, n: Node, want: str) -> int:
     mark_dict_typed(m, f, d, ty)
     # Dict lowering uses push_temp (not def_heap): slot stores retain rather than take.
     rc_temp_push_borrowed(m, f, d)
+    n_lit_keys: int = 0
+    ri: int = 0
+    while ri < len(n.groups):
+        if n.groups[ri].label == "key:":
+            n_lit_keys += 1
+        ri += 1
+    if n_lit_keys >= 6:
+        e_call_rt_void(m, f, "pa_dict_reserve", [d, e_const_int(m, f, n_lit_keys)])
     gi: int = 0
     while gi < len(n.groups):
         lab: str = n.groups[gi].label

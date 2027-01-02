@@ -406,6 +406,7 @@ pa_dict_pop_dynamic
 pa_dict_pop_last
 pa_dict_popitem
 pa_dict_remove
+pa_dict_reserve
 pa_dict_set
 pa_dict_set_default_factory
 pa_dict_set_str

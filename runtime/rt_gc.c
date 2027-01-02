@@ -326,6 +326,21 @@ void gc_scan_object(PyAdamasRc* h) {
                 for (int64_t i = 0; i < c[1]; ++i) gc_mark_direct((uintptr_t)c[2 + i]);
                 break;
             }
+            /* Precise instance pointer bitmap emitted at (vt - 12): [magic, mask]. */
+            if (h->kind == PYADAMAS_RC_INSTANCE && h->size >= 8 && !gc_conservative) {
+                uintptr_t vtp = 0;
+                memcpy(&vtp, p, sizeof vtp);
+                if (vtp >= 65536) {
+                    const uint64_t* meta = (const uint64_t*)vtp - 12;
+                    if (meta[0] == 0x5041424d30303031ULL) {
+                        int64_t words = h->size / (int64_t)sizeof(uintptr_t);
+                        if (words > 0 && words <= 63) {
+                            gc_scan_masked(p, &meta[1], words);
+                            break;
+                        }
+                    }
+                }
+            }
             int64_t off0 = (h->kind == PYADAMAS_RC_INSTANCE) ? (int64_t)sizeof(uintptr_t) : 0;
             for (int64_t off = off0; off + (int64_t)sizeof(uintptr_t) <= h->size;
                  off += (int64_t)sizeof(uintptr_t)) {

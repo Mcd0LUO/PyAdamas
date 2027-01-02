@@ -175,6 +175,7 @@ def list_buf_grow(l: ptr[PaList], new_cap: int) -> None: pass
 def list_value_eq(kind: int, a: int, b: int) -> int: pass
 def pa_list_extend(dst: ptr[PaList], src: ptr[PaList]) -> None: pass
 def pa_dict_new(key_kind: int, key_own: int, val_own: int, hash_slot: int, eq_slot: int) -> ptr[PaDict]: pass
+def pa_dict_reserve(d: ptr[PaDict], n: int) -> None: pass
 def pa_dict_get_or(d: ptr[PaDict], k: int, dflt: int) -> int: pass
 def pa_dict_try_get(d: ptr[PaDict], k: int, out: ptr[int]) -> int: pass
 def pa_any_int_box_value(v: int, out: ptr[int]) -> int32: pass
@@ -546,6 +547,7 @@ def pa_os_path_basename(s: ptr) -> ptr: pass
 def pa_os_path_dirname(s: ptr) -> ptr: pass
 def pa_host_is_windows() -> int32: pass
 def pa_host_stat_buf(slot: int) -> ptr: pass
+def pa_host_dict_buf() -> ptr: pass
 def pa_host_urandom(buf: ptr, n: int) -> int32: pass
 def fwrite(ptr: ptr, size: int, nmemb: int, stream: ptr) -> int: pass
 def fread(ptr: ptr, size: int, nmemb: int, stream: ptr) -> int: pass

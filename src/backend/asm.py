@@ -442,6 +442,28 @@ def emit_class_meta(m: Module, st: EmitState) -> None:
     while i < len(m.cls_names):
         emit_class_ext_meta(m, st, i)
         emit(st, "\t.align 8")
+        # Preceding 2 words before .Lvtmeta (vt - 12, vt - 11): GC pointer bitmap.
+        # Keeps (vt - 10)[0..9] ABI completely unchanged.
+        nf_bm: int = len(m.cls_field_heap[i])
+        dict_w: int = m.cls_dict_off[i] // 8 if m.cls_dict_off[i] > 0 else 0
+        max_w: int = nf_bm
+        if dict_w > max_w:
+            max_w = dict_w
+        if max_w < 63:
+            mask_bm: int = 0
+            fh_bm: list[int] = m.cls_field_heap[i]
+            fi_bm: int = 0
+            while fi_bm < nf_bm:
+                if fh_bm[fi_bm] != 0:
+                    mask_bm = mask_bm | (1 << (fi_bm + 1))
+                fi_bm += 1
+            if dict_w > 0:
+                mask_bm = mask_bm | (1 << dict_w)
+            emit(st, "\t.quad 0x5041424d30303031")
+            emit(st, "\t.quad " + str(mask_bm))
+        else:
+            emit(st, "\t.quad 0")
+            emit(st, "\t.quad 0")
         emit(st, ".Lvtmeta" + str(i) + ":")
         emit(st, q(".Lvtmro" + str(i)))
         emit(st, q(str(i)))

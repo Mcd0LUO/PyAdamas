@@ -368,24 +368,20 @@ def dict_hash_value(kind: int, v: int) -> int:
             hv = _instance_hash(v)
             return hv if hv != 0 else 1
         if rt.rc_index_off == 0 and rt.pa_any_intlike_box_value(v, 0) != 0:
-            ivp: int = rt.malloc(8)
+            ivp: int = rt.pa_host_dict_buf()
             _key_int_value(v, ivp)
             iv = _rd64(ivp)
-            rt.free(ivp)
             h = mix64(iv)
             return h if h != 0 else 1
         if _key_is_kind(v, 9) != 0:
-            ivp: int = rt.malloc(8)
+            ivp: int = rt.pa_host_dict_buf()
             if _big_fits_i64(v, ivp) != 0:
                 iv = _rd64(ivp)
-                rt.free(ivp)
                 h = mix64(iv)
                 return h if h != 0 else 1
             if rt.pa_big_exact_f64(v, ivp) != 0:
                 fb = _rd64(ivp)
-                rt.free(ivp)
                 return _float_hash_bits(fb)
-            rt.free(ivp)
             h = _big_hash(v)
             return h if h != 0 else 1
         h = mix64(v)
@@ -393,10 +389,9 @@ def dict_hash_value(kind: int, v: int) -> int:
     if rt.rc_index_off != 0 or _is_heap_val(v) == 0 or rt.pa_any_intlike_box_value(v, 0) == 0:
         h = mix64(v)
         return h if h != 0 else 1
-    ivp = rt.malloc(8)
+    ivp = rt.pa_host_dict_buf()
     if _key_int_value(v, ivp) != 0:
         v = _rd64(ivp)
-    rt.free(ivp)
     h = mix64(v)
     return h if h != 0 else 1
 
@@ -619,10 +614,9 @@ def _strmap_eq(d: int, idx: int, key: int, h: int, info_a: int) -> int:
 
 
 def _strmap_probe(d: int, key: int, h: int) -> int:
-    info: int = rt.malloc(24)
+    info: int = rt.pa_host_dict_buf()
     prev = _rd32(d + 52)
     if prev >= 0 and _strmap_eq(d, prev, key, h, info) != 0:
-        rt.free(info)
         return prev
     icap = _rd32(d + 36)
     index = _rd64(d + 16)
@@ -631,14 +625,12 @@ def _strmap_probe(d: int, key: int, h: int) -> int:
     while 1 == 1:
         slot = _rd32(index + i * 4)
         if slot == 0:
-            rt.free(info)
             return -1 - i
         if _idx_tag_eq(slot, h) != 0:
             e = _idx_entry(slot)
             if e != prev and _strmap_eq(d, e, key, h, info) != 0:
                 if rt.pa_probe_reuse_on != 0:
                     _wr32(d + 52, e)
-                rt.free(info)
                 return e
         i = (i + 1) & mask
     return -1
@@ -974,6 +966,12 @@ def dict_take(d: int, key: int, val_out: int) -> int:
 
 
 # ── Public dict/set API exports ──────────────────────────────────────────────
+
+def pa_dict_reserve(d: int, n: int) -> None:
+    if d == 0 or n <= 0 or _rd32(d + 100) != 0:
+        return
+    _reserve(d, n)
+
 
 def pa_dict_mark_flags(v: int, bits: int) -> None:
     if v == 0:

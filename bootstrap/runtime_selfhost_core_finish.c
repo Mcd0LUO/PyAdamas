@@ -2620,8 +2620,10 @@ static int64_t dict_set_fast_i64(PyAdamasDict* dp, int64_t key, int64_t val) {
     int32_t kk = dp->key_kind;
     if (dp->hash_slot >= 0 || dp->eq_slot >= 0 || dp->packed_keys != 0) return -1;
     int pure_int_kv = (kk == 0 && dp->key_own == 0 && dp->val_own == 0);
+    int pure_int_key = (kk == 0 && dp->key_own == 0);
     if (!pure_int_kv) {
-        if (key < 0 || key >= 65536 || val < 0 || !(kk == 0 || kk == 3)) return -1;
+        if ((!pure_int_key && (key < 0 || key >= 65536)) || val < 0 || !(kk == 0 || kk == 3))
+            return -1;
         if (val >= 65536) {
             int32_t vo0 = dp->val_own;
             if (!(vo0 == 0 || (vo0 == 2 && !pa_unknown_is_heap(val)))) return -1;

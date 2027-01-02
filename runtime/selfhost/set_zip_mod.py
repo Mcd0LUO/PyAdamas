@@ -171,19 +171,23 @@ def pa_set_intersection(a: ptr[PaDict], b: ptr[PaDict]) -> ptr[PaDict]:
     out = rt.pa_dict_new(kk, ko, 0, hs, es)
     rt.pa_rc_inc(out)
     rt.pa_rc_temp(out)
-    ks = rt.pa_dict_keys(a)
-    rt.pa_rc_inc(ks)
-    rt.pa_rc_temp(ks)
-    kd: ptr[int] = ks.data
+    small = a
+    big = b
+    if (b.len < a.len and b.key_kind == kk and b.key_own == ko and
+            b.hash_slot == hs and b.eq_slot == es):
+        small = b
+        big = a
+    sln = small.len
+    if sln > 5:
+        rsv = sln if sln <= 65536 else 65536
+        rt.pa_dict_reserve(out, rsv)
     i = 0
-    while i < ks.len:
-        k = kd[i]
-        if rt.pa_dict_contains(b, k) != 0:
+    while i < sln:
+        k = rt.pa_dict_key_at(small, i)
+        if rt.pa_dict_contains(big, k) != 0:
             _own_inc(ko, k)
             rt.pa_dict_set(out, k, 0)
         i += 1
-    rt.pa_rc_temp_take(ks)
-    rt.pa_rc_dec(ks)
     rt.pa_rc_temp_take(out)
     rt.pa_rc_dec(out)
     return out

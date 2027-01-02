@@ -188,6 +188,7 @@ void dict_gc_release(void* p);
 PyAdamasDict* pa_dict_new(int64_t key_kind, int64_t key_own, int64_t val_own,
                         int64_t hash_slot, int64_t eq_slot);
 void pa_dict_mark_flags(void* v, int64_t bits);
+void pa_dict_reserve(PyAdamasDict* d, int64_t n);
 void pa_dict_set(PyAdamasDict* d, int64_t key, int64_t val);
 int64_t pa_dict_get(PyAdamasDict* d, int64_t key);
 void pa_dict_set_default_factory(PyAdamasDict* d, int64_t factory);

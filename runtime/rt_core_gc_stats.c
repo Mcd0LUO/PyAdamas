@@ -127,9 +127,14 @@ void gc_stats_dump(void) {
 
 /* TLS scratch slots (0..1) for stat buffers so os/path helpers avoid per-call malloc/free. */
 static PA_MT_TLS uint8_t pa_stat_scratch[2][256];
+static PA_MT_TLS uint8_t pa_dict_scratch[32];
 
 void* pa_host_stat_buf(int64_t slot) {
     return pa_stat_scratch[slot ? 1 : 0];
+}
+
+void* pa_host_dict_buf(void) {
+    return pa_dict_scratch;
 }
 
 /* Host platform query for shared self-hosted kernels: path rules differ on Win64. */

@@ -211,6 +211,8 @@ static inline long pa_cpu_count(void) {
 #endif
 /* TLS scratch slots (0..1) for stat buffers so path/os helpers avoid malloc/free. */
 void* pa_host_stat_buf(int64_t slot);
+/* TLS 32B scratch for leaf dict hash/strmap probe helpers. */
+void* pa_host_dict_buf(void);
 /* Match the setjmp/longjmp ABI used by generated code. */
 #if defined(_WIN32)
 extern int pa_win_setjmp(void* env);
