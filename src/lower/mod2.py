@@ -839,9 +839,10 @@ def analyze_module(mod: Node, srcpath: str, program_tags: int, links: list[str],
     # lang_gaps trigger check must precede prescan (dc_expand) and mod_scan.
     dynbig_scan_stmts(m, body)
     lg_setup(m, body, srcpath, program_tags)
-    # Build value-struct layout tables before annotations/constructs/sizeof.
-    struct_prescan(m.semantic.c_imports, body)
+    # Load C declarations first so value structs can reference c.Struct types.
     cabi_scan_into(m.semantic.c_imports, options, body, srcpath, links)
+    struct_prescan(m.semantic.c_imports, m.imports.struct_defaults, body)
+    struct_hoist_methods(m.semantic.c_imports, m.imports.struct_methods, body)
     m.facts.has_callback = m.semantic.c_imports.has_callback
     mod_scan_imports(m.imports, body)
     pymod_scan_imports(m.imports, body, srcpath)

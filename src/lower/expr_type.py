@@ -413,6 +413,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 argsa: list[Node] = maybe_grp(n, "args:")
                 if len(argsa) != 1:
                     return "unknown"
+                af_t: str = struct_field_addr_target(m, env, argsa[0])
+                if af_t != "":
+                    return af_t
                 ta: str = expr_type(m, env, argsa[0])
                 ct_a: str = ptr_addr_container_ty(ta)
                 if ct_a != "":
@@ -433,6 +436,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             sattr0: str = c_struct_attr_name(m, fn0)
             if sattr0 != "" and struct_find(m.semantic.c_imports, sattr0) >= 0:
                 return sattr0
+            sm_ret: str = struct_method_ret_ty(m, env, fn0)
+            if sm_ret != "":
+                return sm_ret
             attr0: str = method_attr_name(fn0)
             pcc0: int = pymodcls_expr_class(m.imports, fn0.kids[0])
             if pcc0 >= 0:

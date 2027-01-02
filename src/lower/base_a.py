@@ -519,6 +519,8 @@ def coerce(m: IrMod, f: IrFn, v: int, from_ty: str, to_ty: str) -> int:
     # always copies the payload (even for identical structs); the copy is a new heap
     # value entering the temp stack and taken by the slot store.
     if struct_find(m.semantic.c_imports, from_ty) >= 0 and struct_find(m.semantic.c_imports, to_ty) >= 0:
+        if from_ty != to_ty:
+            unsup("cannot convert struct '" + from_ty + "' to '" + to_ty + "'")
         copy_op: Rec = rec_unary("struct.copy", v)
         copy_op.operands.immediate = str(struct_size(m.semantic.c_imports, to_ty))
         cp: int = builder_def(m, f, to_ty, copy_op)

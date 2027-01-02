@@ -109,15 +109,19 @@ def struct_base_ty(table: CDeclarations, t: str) -> str:
             return inner
     return ""
 
-def struct_prescan_stmts(table: CDeclarations, stmts: list[Node], known: list[str], nested: int = 0) -> int:
+def struct_prescan_stmts(table: CDeclarations, defaults: dict[str, Node], stmts: list[Node],
+                         known: list[str], nested: int = 0) -> int:
     added: int = 0
     for st in stmts:
         if st.kind == "STRUCTDEF":
             nm: str = head_args(st.head)
             if nested != 0:
                 unsup("struct definition must be at module scope: " + nm)
+            if nm in table.structs:
+                unsup("duplicate struct definition " + nm)
             if struct_find(table, nm) >= 0:
                 continue
+            flags: list[int] = struct_decorators_flags(st)
             fnames: list[str] = []
             ftys: list[str] = []
             fkinds: list[str] = []
@@ -125,6 +129,9 @@ def struct_prescan_stmts(table: CDeclarations, stmts: list[Node], known: list[st
             for g_n in st.groups:
                 lab: str = g_n.label
                 if lab.startswith("field ") and lab[len(lab) - 1:len(lab)] == ":":
+                    fnm: str = lab[6:len(lab) - 1]
+                    if fnm in fnames:
+                        unsup("duplicate field '" + fnm + "' in struct '" + nm + "'")
                     if len(g_n.kids) != 1:
                         ok = False
                     else:
@@ -132,25 +139,30 @@ def struct_prescan_stmts(table: CDeclarations, stmts: list[Node], known: list[st
                         if meta[0] == "" or meta[1] == "":
                             ok = False
                         else:
-                            fnames.append(lab[6:len(lab) - 1])
+                            fnames.append(fnm)
                             ftys.append(meta[0])
                             fkinds.append(meta[1])
-            if ok and struct_define(table, nm, fnames, ftys, fkinds) >= 0:
-                added += 1
+            if ok:
+                local_defs: dict[str, Node] = {}
+                struct_collect_defaults(st, nm, fnames, fkinds, flags[0], local_defs)
+                if struct_define_flags(table, nm, fnames, ftys, fkinds, flags[0], flags[1]) >= 0:
+                    for dk in local_defs:
+                        defaults[dk] = local_defs[dk]
+                    added += 1
         else:
             sub_nested: int = nested
             if st.kind == "FUNCDEF" or st.kind == "ASYNCFUNCDEF" or st.kind == "CLASSDEF":
                 sub_nested = 1
             for g2 in st.groups:
-                added += struct_prescan_stmts(table, g2.kids, known, sub_nested)
-            added += struct_prescan_stmts(table, st.kids, known, sub_nested)
-            added += struct_prescan_stmts(table, st.elsebody, known, sub_nested)
+                added += struct_prescan_stmts(table, defaults, g2.kids, known, sub_nested)
+            added += struct_prescan_stmts(table, defaults, st.kids, known, sub_nested)
+            added += struct_prescan_stmts(table, defaults, st.elsebody, known, sub_nested)
     return added
 
-def struct_prescan(table: CDeclarations, body: list[Node]) -> None:
+def struct_prescan(table: CDeclarations, defaults: dict[str, Node], body: list[Node]) -> None:
     known: list[str] = []
     struct_collect_names(body, known)
-    while struct_prescan_stmts(table, body, known, 0) > 0:
+    while struct_prescan_stmts(table, defaults, body, known, 0) > 0:
         pass
 
 def c_type_size(options: LowerOptions, nm: str) -> int:
@@ -219,6 +231,15 @@ def addr_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     if len(args) != 1 or call_has_keywords(n) == 1:
         unsup("addr() takes exactly one positional argument")
+    apty: str = struct_field_addr_target(m, env, args[0])
+    if apty != "":
+        rbt: str = expr_type(m, env, args[0].kids[0])
+        afld: CField = struct_field(m.semantic.c_imports, struct_base_ty(m.semantic.c_imports, rbt),
+                                    args[0].head[11:len(args[0].head) - 1])
+        abase: int = gen_expr(m, f, env, args[0].kids[0])
+        if ty_opt_inner(rbt) != "":
+            abase = ptr_none_guard(m, f, abase)
+        return builder_def(m, f, apty, rec_field("field.addr", abase, afld.offset, -1))
     t: str = expr_type(m, env, args[0])
     coff: int = ptr_addr_container_off(t)
     if coff >= 0:
@@ -350,33 +371,44 @@ def struct_construct(m: IrMod, f: IrFn, env: Env, n: Node, nm: str) -> int:
     si: int = struct_find(m.semantic.c_imports, nm)
     if si < 0:
         unsup("unknown struct " + nm)
-    if call_has_keywords(n) == 1:
-        unsup("struct constructor keyword argument")
     args: list[Node] = maybe_grp(n, "args:")
     layout: CLayout = m.semantic.c_imports.layouts[si]
+    nf: int = len(layout.fields)
+    kw: dict[int, Node] = struct_kw_map(m.semantic.c_imports, nm, n, len(args), nf)
     obj: int = builder_def(m, f, nm, rec_number("struct.new", str(layout.size)))
     rc_temp_push(m, f, obj)
-    nf: int = len(layout.fields)
     i: int = 0
-    while i < len(args) and i < nf:
+    while i < nf:
         field: CField = layout.fields[i]
-        at: str = expr_type(m, env, args[i])
-        av: int = gen_expr(m, f, env, args[i])
-        if field.kind.startswith("T"):
-            ssi: int = struct_find(m.semantic.c_imports, field.kind[1:])
-            if ssi < 0 or struct_base_ty(m.semantic.c_imports, at) != field.kind[1:]:
-                unsup("struct field '" + field.name + "' expects " + field.ty)
-            df0: int = builder_def(m, f, field.ty, rec_field("field.addr", obj, field.offset, -1))
-            struct_copy_into(m, f, df0, av, m.semantic.c_imports.layouts[ssi])
-        else:
-            if field.kind == "b":
-                av = ptr_unwrap_none(m, f, av, at)
+        dkey: str = nm + "." + field.name
+        has_src: bool = False
+        src_n: Node = n
+        if i < len(args):
+            src_n = args[i]
+            has_src = True
+        elif i in kw:
+            src_n = kw[i]
+            has_src = True
+        elif dkey in m.imports.struct_defaults:
+            src_n = m.imports.struct_defaults[dkey]
+            has_src = True
+        if has_src:
+            if field.kind.startswith("A"):
+                unsup("cannot assign directly to fixed-size array field '" + field.name + "'")
+            at: str = expr_type(m, env, src_n)
+            av: int = gen_expr(m, f, env, src_n)
+            if field.kind.startswith("T"):
+                ssi: int = struct_find(m.semantic.c_imports, field.kind[1:])
+                if ssi < 0 or struct_base_ty(m.semantic.c_imports, at) != field.kind[1:]:
+                    unsup("struct field '" + field.name + "' expects " + field.ty)
+                df0: int = builder_def(m, f, field.ty, rec_field("field.addr", obj, field.offset, -1))
+                struct_copy_into(m, f, df0, av, m.semantic.c_imports.layouts[ssi])
             else:
-                av = coerce(m, f, av, at, field.ty)
-            e_struct_field_set(m, f, obj, field.offset, field.size, av, field.kind)
-        i += 1
-    while i < len(args):
-        gen_expr(m, f, env, args[i])
+                if field.kind == "b":
+                    av = ptr_unwrap_none(m, f, av, at)
+                else:
+                    av = coerce(m, f, av, at, field.ty)
+                e_struct_field_set(m, f, obj, field.offset, field.size, av, field.kind)
         i += 1
     return obj
 

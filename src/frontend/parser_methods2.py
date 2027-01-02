@@ -907,6 +907,53 @@ def quote_bytes(s: str) -> str:
     pieces.append(dq())
     return ''.join(pieces)
 
+def _Parser_looks_like_struct_def(self: Parser) -> bool:
+    if self.cur().kind != 'NAME' or self.cur().text != 'struct':
+        return False
+    return self.pk(1).kind == 'NAME' and self.pk(2).kind == ':' and self.pk(3).kind == 'NEWLINE' and self.pk(4).kind == 'INDENT'
+
+
+def _Parser_parse_structdef(self: Parser, decorators: list[Node]) -> Node:
+    self.adv()
+    sname: str = self.expect('NAME').text
+    self.expect(':')
+    self.expect('NEWLINE')
+    if not self.at('INDENT'):
+        raise ValueError('expected an indented block')
+    self.adv()
+    self.skip_newlines()
+    n: Node = new_node('STRUCTDEF', 'StructDef(' + sname + ')')
+    n.dec_exprs = decorators
+    n.decorators = decorators
+    while not self.at('DEDENT') and not self.at('END'):
+        if self.at('def'):
+            one_group(n, 'method:', self.parse_funcdef([], False))
+            self.skip_newlines()
+            continue
+        if self.at('@'):
+            one_group(n, 'method:', self.parse_decorated())
+            self.skip_newlines()
+            continue
+        if self.at('async') and self.pk(1).kind == 'def':
+            self.adv()
+            one_group(n, 'method:', self.parse_funcdef([], True))
+            self.skip_newlines()
+            continue
+        fname: str = self.expect('NAME').text
+        self.expect(':')
+        ftype: Node = self.parse_namedexpr()
+        one_group(n, 'field ' + fname + ':', ftype)
+        if self.eat('='):
+            fdef: Node = self.parse_namedexpr()
+            one_group(n, 'default ' + fname + ':', fdef)
+        if self.at('NEWLINE') or self.at(';'):
+            self.adv()
+        self.skip_newlines()
+    if self.at('DEDENT'):
+        self.adv()
+    return n
+
+
 def _Parser_is_compound_stmt(k: str) -> bool:
     return k == 'IF' or k == 'WHILE' or k == 'FOR' or k == 'FUNCDEF' or k == 'CLASSDEF' or k == 'TRY' or k == 'WITH' or k == 'MATCH' or k == 'STRUCTDEF'
 

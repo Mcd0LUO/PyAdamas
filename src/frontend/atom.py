@@ -155,6 +155,11 @@ def _Parser_parse_decorated(self: Parser) -> Node:
         dcn: Node = self.parse_classdef(decorators)
         dcn.line = dl1
         return dcn
+    if not is_async and self.at('NAME') and self.cur().text == 'struct' and self.looks_like_struct_def():
+        dl2: int = self.cur().line
+        dsn: Node = self.parse_structdef(decorators)
+        dsn.line = dl2
+        return dsn
     raise ValueError('expected def/class after decorator')
 
 
@@ -573,29 +578,6 @@ def _Parser_parse_classdef(self: Parser, decorators: list[Node]) -> Node:
     return n
 
 
-def _Parser_parse_structdef(self: Parser) -> Node:
-    self.adv()
-    sname: str = self.expect('NAME').text
-    self.expect(':')
-    self.expect('NEWLINE')
-    if not self.at('INDENT'):
-        raise ValueError('expected an indented block')
-    self.adv()
-    self.skip_newlines()
-    n: Node = new_node('STRUCTDEF', 'StructDef(' + sname + ')')
-    while not self.at('DEDENT') and not self.at('END'):
-        fname: str = self.expect('NAME').text
-        self.expect(':')
-        ftype: Node = self.parse_namedexpr()
-        one_group(n, 'field ' + fname + ':', ftype)
-        if self.at('NEWLINE') or self.at(';'):
-            self.adv()
-        self.skip_newlines()
-    if self.at('DEDENT'):
-        self.adv()
-    return n
-
-
 def _Parser_looks_like_match_stmt(self: Parser) -> bool:
     depth: int = 0
     i: int = self.pos + 1
@@ -667,12 +649,6 @@ def _Parser_parse_match(self: Parser) -> Node:
     else:
         raise ValueError('expected dedent after match')
     return n
-
-
-def _Parser_looks_like_struct_def(self: Parser) -> bool:
-    if self.cur().kind != 'NAME' or self.cur().text != 'struct':
-        return False
-    return self.pk(1).kind == 'NAME' and self.pk(2).kind == ':' and self.pk(3).kind == 'NEWLINE' and self.pk(4).kind == 'INDENT'
 
 
 def _Parser_parse_simple_statement(self: Parser) -> Node:
@@ -748,7 +724,7 @@ def _Parser_parse_simple_statement(self: Parser) -> Node:
     if k == 'from':
         return self.parse_import_from()
     if k == 'NAME' and self.cur().text == 'struct' and self.looks_like_struct_def():
-        return self.parse_structdef()
+        return self.parse_structdef([])
     w3: int = self.walrus_ok
     self.walrus_ok = 0
     first: Node = self.parse_expr_list()

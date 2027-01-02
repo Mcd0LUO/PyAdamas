@@ -98,8 +98,8 @@ class Parser:
     def parse_classdef(self, decorators: list[Node]) -> Node:
         return _Parser_parse_classdef(self, decorators)
 
-    def parse_structdef(self) -> Node:
-        return _Parser_parse_structdef(self)
+    def parse_structdef(self, decorators: list[Node]) -> Node:
+        return _Parser_parse_structdef(self, decorators)
 
     def looks_like_match_stmt(self) -> bool:
         return _Parser_looks_like_match_stmt(self)

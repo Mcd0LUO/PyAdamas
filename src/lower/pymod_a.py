@@ -278,6 +278,8 @@ class PyImportContext:
         self.constants: list[PyModuleConstant] = []
         self.const_index: dict[str, int] = {}
         self.declared_returns: dict[str, int] = {}
+        self.struct_defaults: dict[str, Node] = {}
+        self.struct_methods: dict[str, str] = {}
 
 
 PY_UNBOUND: PySymbolBinding = PySymbolBinding("", "", "", 0, "")

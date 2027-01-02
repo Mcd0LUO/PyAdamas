@@ -827,7 +827,7 @@ match value:
 
 ## Value-type struct
 
-At module top level, `struct` defines a value type whose fields are fixed scalars only: `int`, `float`, `bool`. `struct` is a soft keyword; only `struct NAME:` followed by an indented block is a definition, so the names remain usable for variables and modules.
+At module top level, `struct` defines a value type (optional `@packed` and/or `@union` decorators are supported). `struct` is a soft keyword; only `struct NAME:` followed by an indented block is a definition, so the names remain usable for variables and modules.
 
 ```python
 struct Point:
@@ -839,19 +839,21 @@ print(p.x, sizeof(Point))    # 1.0 16
 p.x += 0.5
 ```
 
-Layout matches C: fields in declaration order with natural alignment and tail padding. Value `struct` fields accept `int` (`int64_t`/`i64`), `u64` (`uint64_t`), `i32`/`u32`/`i16`/`u16`/`i8`/`u8` (plus `int32`/`uint32`/`int16`/`uint16`/`int8`/`uint8`/`short`/`ushort`/`char`/`uchar`), `float` (`double`/`f64`), `f32`/`float32` (stored as 4 bytes, read as `float`), `bool` (`_Bool`), `ptr`/`ptr[T]` (including self-referential `ptr[Self]`), and nested value `struct`s (forward declarations supported). The `Point` above therefore has the same layout as C's `struct Point { double x; double y; }`, and `addr(p)` can be passed to C directly.
+Layout matches C: fields in declaration order with natural alignment and tail padding (`@packed` removes padding; `@union` overlays all fields at offset 0). Value `struct` fields accept `int` (`int64_t`/`i64`), `u64` (`uint64_t`), `i32`/`u32`/`i16`/`u16`/`i8`/`u8` (plus `int32`/`uint32`/`int16`/`uint16`/`int8`/`uint8`/`short`/`ushort`/`char`/`uchar`), `float` (`double`/`f64`), `f32`/`float32` (stored as 4 bytes, read as `float`), `bool` (`_Bool`), `ptr`/`ptr[T]` (including self-referential `ptr[Self]`, `ptr[c.Struct]`, and `ptr[ptr[T]]`), nested value `struct`s (forward declarations supported), `cimport` structs (`c.Struct`), and fixed-size inline arrays (`T[N]` for `N > 0`, returning a `ptr[T]` view on access). The `Point` above therefore has the same layout as C's `struct Point { double x; double y; }`, and `addr(p)` can be passed to C directly.
 
-- `Point(...)` constructs in field order; argument count and types must match (nested struct fields copy by value).
+- `Point(...)` supports positional arguments, keyword arguments, and field default values (`x: float = 0.0`; non-default non-array fields cannot follow defaulted fields in non-union structs). Nested struct fields copy by value; omitted fields with no default are zero-initialized; direct construction/assignment to fixed-size array fields is rejected.
 - `sizeof(T)` / `sizeof(v)` and `offsetof(Struct, "field")` are compile-time byte constants.
-- `addr(x)` yields `ptr[Struct]` for value structs, `ptr[T]` for local scalar variables (`int`/`float`/`bool`/fixed-width; module-global scalars are unsupported), and the contiguous buffer pointer for `list[int]`/`list[float]`/`buffer[int]`/`buffer[i32]`/`buffer[float]`/`buffer[f32]`/`bytes`/`str` (`ptr[u8]` for `bytes`/`str`; do not mutate interned strings/bytes). Field reads and writes dereference automatically.
+- `addr(x)` yields `ptr[Struct]` for value structs, `ptr[T]` for struct fields (`addr(s.f)`, preserving storage width such as `ptr[f32]`, `ptr[i32]`, `ptr[u8]`, `ptr[ptr[T]]`, `ptr[Inner]`, and `ptr[elem]` for inline arrays), `ptr[T]` for local scalar variables (`int`/`float`/`bool`/fixed-width; module-global scalars are unsupported), and the contiguous buffer pointer for `list[int]`/`list[float]`/`buffer[int]`/`buffer[i32]`/`buffer[float]`/`buffer[f32]`/`bytes`/`str` (`ptr[u8]` for `bytes`/`str`; do not mutate interned strings/bytes). Field reads and writes dereference automatically.
 - `p[i]` / `p[i] = v` dereferences `ptr[T]` across `i8`/`u8`/`i16`/`u16`/`i32`/`u32`/`f32`/`int`/`float`/`bool`; for `ptr[Struct]`, `p[i]` yields `ptr[Struct]` (enabling `p[i].field`) and `p[i] = s` copies the struct value into slot `i`. Non-`Optional` `ptr[T]` skips null guards; `ptr[T] | None` checks for `None`.
 - `p + i`, `i + p`, `p - i`, `p += i`, `p -= i`, and `p - q` perform element-width pointer arithmetic.
 - Annotated assignment (`b: ptr[u8] = p`), `cast(ptr[U], x)`, `cast(int, p)` / `cast(u64, p)`, and `int(p)` reinterpret pointers and integer addresses at zero runtime cost.
 - **Value semantics**: assignment, argument passing, and return copy the whole block; modifying a copy does not affect the original. Storing in `list`/`dict` and similar containers still stores by reference (same as class instances).
+- **Static methods (Go-style)**: plain `def` functions inside a `struct` body compile to top-level static functions called as `Struct.m(...)`; when a method's first parameter matches the receiver type (`S` or `ptr[S]`), `s.m(...)` forwards the receiver as argument 0 without hidden addressing or vtables. `async def`, decorated methods, and method/field name collisions are rejected.
+- **Equality**: `==` and `!=` compare non-`union` structs field by field (recursing into nested structs and fixed-size inline arrays, ignoring padding bytes, and using IEEE-754 float comparison so `-0.0 == 0.0` and `NaN != NaN`). Distinct struct types and `None` compare unequal; `@union` equality is rejected.
 - Field reads and writes use compile-time fixed offsets; a `bool` field occupies 1 byte.
 - Raw pointers carry no memory-safety or internal-object-header stability guarantees; O2 preserves aliasing for `ptr.store*` writes.
 
-Restrictions: methods, inheritance, `str` fields, and fixed-size arrays in value `struct`s are not supported; `print(p)` is a direct error - print the fields instead.
+Restrictions: inheritance, vtables, dynamic dispatch, and RC-managed fields (`str`/`bytes`/`list`/`dict`/`class`) in value `struct`s are not supported; `print(p)` is a direct error - print the fields instead.
 
 ## C interoperability (cimport)
 

@@ -61,6 +61,9 @@ def _gen_call_special(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
         sattr0: str = c_struct_attr_name(m, fn0)
         if sattr0 != "" and struct_find(m.semantic.c_imports, sattr0) >= 0:
             return struct_construct(m, f, env, n, sattr0)
+        sm_res: list[str] = struct_method_resolve(m, env, fn0)
+        if sm_res[0] != "":
+            return struct_method_call(m, f, env, n, fn0, sm_res)
         cf_c: int = cabi_member(m, fn0, env, 1)
         if cf_c >= 0:
             return cabi_call(m, f, env, n, cf_c)

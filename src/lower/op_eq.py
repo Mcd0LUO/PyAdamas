@@ -837,6 +837,9 @@ def gen_eq_ne(m: IrMod, f: IrFn, env: Env, n: Node, kind: str) -> int:
         cdl: int = e_const_int(m, f, any_cmp_desc(m.imports, lt))
         cdr: int = e_const_int(m, f, any_cmp_desc(m.imports, rt))
         return e_call_rt(m, f, "pa_any_cmp", IR_BOOL, [c1, va, vb, cdl, cdr])
+    sqv: int = struct_eq_ne(m, f, lt, rt, va, vb, ne)
+    if sqv >= 0:
+        return sqv
     if lt == IR_NONE or rt == IR_NONE:
         # Bare None is distinct from int 0: non-Optional values vs None fold to
         # constant False/True; Optional[int] checks pa_dyn_none() singleton box.

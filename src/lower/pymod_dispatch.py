@@ -5,7 +5,7 @@ def pymod_extract(imports_ctx: PyImportContext, mod: str, stmts: list[Node], src
     pymodcls_load_bases(imports_ctx, mod, stmts, srcpath)
     pymod_ann_scope_push(imports_ctx, srcpath, stmts)
     # Register module struct layouts into the current compilation unit.
-    struct_prescan(imports_ctx.semantic.c_imports, stmts)
+    struct_prescan(imports_ctx.semantic.c_imports, imports_ctx.struct_defaults, stmts)
     # Register class names and literal defaults before extracting functions/constants.
     if pymod_const_idx(imports_ctx, mod, "__name__") < 0:
         pymod_add_const(imports_ctx, mod, "__name__", IR_STR)
