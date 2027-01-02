@@ -16,6 +16,53 @@ recorded individually.
 <!-- Entries for 0.559-0.632 were lost in a file rollback on 2026-11-26 and were
 not recovered; see `git log --oneline 0.559..0.632`. -->
 
+## [0.956.0.20270102] - 2027-01-02
+
+- **Compiler, optimizer & backend (Waves 12–18, 25–26, 28)**:
+  - **Shared facts & loop hoisting**: centralized indexable container
+    descriptors (`src/shared/facts.py`), propagated `mov` nonnegativity
+    (`src/backend/nn.py`), and fixed sibling-loop hoisting in both
+    `bptr_function` and `lptr_function` (`src/opt/lptr.py`), eliminating
+    per-iteration buffer checks in sequential loops.
+  - **Code generation & ABI**: enabled Win64 callee-saved `XMM10-15`, `u64`
+    constant globals, immediate shifts, dominator `bytes_at` CSE, Win64
+    `count_batches`, out-of-line cold paths for RC/append/str_index/encode and
+    buffer/bytes checks, generalized multi-accumulator `ifconv` (preserving
+    `escape4` matching), and intra-block `%rsp` spill-forwarding peephole with
+    GPR copy-alias tracking (`src/backend/function_body.py`).
+  - **Correctness fixes**: fixed `gen_buffer_rt` unsound `elem_kind` caching
+    in `st.buf_ok` (`src/backend/emit.py`, preventing 8B `movsd` overwrites on
+    `buffer_f32`), fixed `pa_str_partition` RC double-free
+    (`runtime/selfhost/str_util_mod.py`), and added exact `int64` overflow
+    checks in `math_mod.py` (`factorial` `n > 20`, `comb`, `perm`, and `prod`
+    including `0` short-circuit and `INT64_MIN`).
+- **Runtime & memory (Waves 19–20, 22–24, 26–30)**:
+  - **Concurrency & networking**: O(1) `vthread` run-queue head cursor
+    (`runtime/rt_vthread.c`), O(1) async `Lock`/`Queue`/`Semaphore` waiter FIFO
+    (`bootstrap/runtime_selfhost_task_finish.c`), and Win64 stream recv/send
+    buffering (`runtime/rt_net_win.c`).
+  - **GC & scratch reuse**: precise `INSTANCE` pointer bitmaps
+    (`src/backend/asm.py`, `runtime/rt_gc.c`), dict/set capacity reservation
+    and smaller-side `set.intersection`, full-`i64` `dict_set_fast_i64` when
+    pure int keys, and TLS scratch reuse across `dict_mod`, `os_mod`,
+    `path_mod`, `str_methods_mod`, `buffer_mod`, `json_mod`, `str_numconv_mod`,
+    `math_mod`, and `re_match_mod`.
+  - **Strings, JSON & native stdlib leaf kernels**: hybrid `_sb_copy` memcpy
+    (`k >= 16`), `memchr`/`memmem` short-needle dispatch, single-alloc
+    `os.path.join`/`abspath`, 2-digit shift-mul `i64` formatting and binary
+    digit-count tree, single-pass JSON string escaping with direct float
+    formatting, and native `list[int]` leaf kernels for `heapq`
+    (`heappush`, `heappop`, `heappush_max`, `heappop_max`, `heapify`,
+    `heapify_max`, `heappushpop`, `heapreplace`, `heappushpop_max`,
+    `heapreplace_max`) and `bisect` (`bisect_left`, `bisect_right`, `bisect`).
+- **Stdlib & tooling (Waves 21–22, infrastructure)**:
+  - Eliminated O(n^2) concatenation and repeated parsing in `logging`,
+    `hashlib`, `configparser`, and `argparse`; coalesced `http.client` sends;
+    added Win64 `PROCESS_MEMORY_COUNTERS` Peak RSS to `bench/pinbench.py`;
+    fingerprinted gate reports with commit/seed/shard digests and unified pass
+    registry / `vreg` facts; fixed Win64 UTF-8 argv/env, `lstat`/`unlink`/
+    `EISDIR`, and Linux→Win64 cross-compile CI (actions cache v6).
+
 ## [0.955.0.20270102] - 2027-01-02
 
 - **Compiler & optimizer generalization (Waves 1–11)**:
