@@ -536,17 +536,40 @@ static void pa_linux_stat_fill(void* buf, const struct _stat64* w) {
     o->st_ctime_sec = (int64_t)w->st_ctime;
 }
 
-// Real file identity for os.path.samefile(): volume serial + 64-bit file index.
-static void pa_win_file_identity(const wchar_t* wp, uint64_t* dev, uint64_t* ino) {
+static void pa_win_ft_to_timespec(const FILETIME* ft, int64_t* sec, int64_t* nsec) {
+    ULARGE_INTEGER u;
+    u.LowPart = ft->dwLowDateTime;
+    u.HighPart = ft->dwHighDateTime;
+    if (u.QuadPart < 116444736000000000ULL) {
+        *sec = 0;
+        *nsec = 0;
+        return;
+    }
+    uint64_t v = u.QuadPart - 116444736000000000ULL;
+    *sec = (int64_t)(v / 10000000ULL);
+    *nsec = (int64_t)((v % 10000000ULL) * 100ULL);
+}
+
+// Fill file identity and UTC FILETIME timestamps (avoiding CRT _wstat64 TZ bugs).
+static void pa_win_fill_handle_info(HANDLE h, PaLinuxStat* o) {
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(h, &info)) return;
+    uint64_t vino = ((uint64_t)info.nFileIndexHigh << 32) | (uint64_t)info.nFileIndexLow;
+    if (vino != 0) {
+        o->st_dev = (uint64_t)info.dwVolumeSerialNumber;
+        o->st_ino = vino;
+    }
+    pa_win_ft_to_timespec(&info.ftLastAccessTime, &o->st_atime_sec, &o->st_atime_nsec);
+    pa_win_ft_to_timespec(&info.ftLastWriteTime, &o->st_mtime_sec, &o->st_mtime_nsec);
+    pa_win_ft_to_timespec(&info.ftCreationTime, &o->st_ctime_sec, &o->st_ctime_nsec);
+}
+
+static void pa_win_fill_file_info(const wchar_t* wp, PaLinuxStat* o) {
     HANDLE h = CreateFileW(wp, FILE_READ_ATTRIBUTES,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (h == INVALID_HANDLE_VALUE) return;
-    BY_HANDLE_FILE_INFORMATION info;
-    if (GetFileInformationByHandle(h, &info)) {
-        *dev = (uint64_t)info.dwVolumeSerialNumber;
-        *ino = ((uint64_t)info.nFileIndexHigh << 32) | (uint64_t)info.nFileIndexLow;
-    }
+    pa_win_fill_handle_info(h, o);
     CloseHandle(h);
 }
 
@@ -561,25 +584,17 @@ int pa_linux_stat(const char* path, void* buf) {
     if (!wp) return -1;
     struct _stat64 w;
     int rc = _wstat64(wp, &w);
-    uint64_t vdev = 0, vino = 0;
-    if (rc == 0) pa_win_file_identity(wp, &vdev, &vino);
-    free(wp);
-    if (rc != 0) return -1;
+    if (rc != 0) { free(wp); return -1; }
     pa_linux_stat_fill(buf, &w);
-    if (vino != 0) {
-        PaLinuxStat* o = (PaLinuxStat*)buf;
-        o->st_dev = vdev;
-        o->st_ino = vino;
-    }
+    pa_win_fill_file_info(wp, (PaLinuxStat*)buf);
+    free(wp);
     return 0;
 }
 
 static int64_t pa_win_ft_to_sec(const FILETIME* ft) {
-    ULARGE_INTEGER u;
-    u.LowPart = ft->dwLowDateTime;
-    u.HighPart = ft->dwHighDateTime;
-    if (u.QuadPart < 116444736000000000ULL) return 0;
-    return (int64_t)((u.QuadPart - 116444736000000000ULL) / 10000000ULL);
+    int64_t sec = 0, nsec = 0;
+    pa_win_ft_to_timespec(ft, &sec, &nsec);
+    return sec;
 }
 
 int pa_linux_lstat(const char* path, void* buf) __asm__("lstat");
@@ -642,14 +657,7 @@ int pa_linux_fstat(int fd, void* buf) {
     if (_fstat64(fd, &w) != 0) return -1;
     pa_linux_stat_fill(buf, &w);
     intptr_t h = _get_osfhandle(fd);
-    if (h != -1) {
-        BY_HANDLE_FILE_INFORMATION info;
-        if (GetFileInformationByHandle((HANDLE)h, &info)) {
-            PaLinuxStat* o = (PaLinuxStat*)buf;
-            o->st_dev = (uint64_t)info.dwVolumeSerialNumber;
-            o->st_ino = ((uint64_t)info.nFileIndexHigh << 32) | (uint64_t)info.nFileIndexLow;
-        }
-    }
+    if (h != -1) pa_win_fill_handle_info((HANDLE)h, (PaLinuxStat*)buf);
     return 0;
 }
 
@@ -664,6 +672,48 @@ static int pa_crt_open_flags(int lf) {
     return f;
 }
 
+static int pa_win_parent_is_file(const wchar_t* wp) {
+    size_t len = wcslen(wp);
+    wchar_t* copy = (wchar_t*)malloc((len + 1) * sizeof(wchar_t));
+    if (!copy) return 0;
+    memcpy(copy, wp, (len + 1) * sizeof(wchar_t));
+    size_t min_len = 0;
+    if (len >= 6 && copy[0] == L'\\' && copy[1] == L'\\' && copy[2] == L'?' && copy[3] == L'\\' &&
+        copy[5] == L':')
+        min_len = 7;
+    else if (len >= 2 && copy[1] == L':')
+        min_len = 3;
+    int found = 0;
+    while (len > min_len) {
+        while (len > min_len && (copy[len - 1] == L'/' || copy[len - 1] == L'\\')) len--;
+        while (len > min_len && copy[len - 1] != L'/' && copy[len - 1] != L'\\') len--;
+        if (len <= min_len) break;
+        size_t cut = len;
+        while (cut > min_len && (copy[cut - 1] == L'/' || copy[cut - 1] == L'\\')) cut--;
+        if (cut == 0) break;
+        copy[cut] = L'\0';
+        DWORD attrs = GetFileAttributesW(copy);
+        if (attrs != INVALID_FILE_ATTRIBUTES) {
+            if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) found = 1;
+            break;
+        }
+        len = cut;
+    }
+    free(copy);
+    return found;
+}
+
+static void pa_win_fix_open_errno(const wchar_t* wp) {
+    if (errno == EACCES) {
+        DWORD attrs = GetFileAttributesW(wp);
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY))
+            errno = EISDIR;
+    } else if (errno == ENOENT) {
+        if (pa_win_parent_is_file(wp))
+            errno = ENOTDIR;
+    }
+}
+
 int open(const char* path, int flags, ...) {
     if (!path) { errno = EINVAL; return -1; }
     int mode = 0;
@@ -676,11 +726,7 @@ int open(const char* path, int flags, ...) {
     wchar_t* wp = pa_win_path(path);
     if (!wp) return -1;
     int fd = _wopen(wp, pa_crt_open_flags(flags), mode);
-    if (fd < 0 && errno == EACCES) {
-        DWORD attrs = GetFileAttributesW(wp);
-        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY))
-            errno = EISDIR;
-    }
+    if (fd < 0) pa_win_fix_open_errno(wp);
     free(wp);
     return fd;
 }
@@ -709,11 +755,7 @@ FILE* fopen(const char* path, const char* mode) {
     wchar_t* wp = pa_win_path(path);
     if (!wp) return NULL;
     FILE* fp = _wfopen(wp, wm);
-    if (!fp && errno == EACCES) {
-        DWORD attrs = GetFileAttributesW(wp);
-        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY))
-            errno = EISDIR;
-    }
+    if (!fp) pa_win_fix_open_errno(wp);
     free(wp);
     return fp;
 }
