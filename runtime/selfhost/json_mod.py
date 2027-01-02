@@ -111,21 +111,17 @@ def _read_f64(addr: int) -> float:
 
 
 def _i64_to_f64(bits: int) -> float:
-    p: ptr[int] = rt.malloc(8)
+    p: ptr[int] = rt.pa_host_dict_buf()
     p[0] = bits
     fp: ptr[float] = p
-    d = fp[0]
-    rt.free(p)
-    return d
+    return fp[0]
 
 
 def _f64_to_i64(d: float) -> int:
-    fp: ptr[float] = rt.malloc(8)
+    fp: ptr[float] = rt.pa_host_dict_buf()
     fp[0] = d
     ip: ptr[int] = fp
-    res = ip[0]
-    rt.free(fp)
-    return res
+    return ip[0]
 
 
 def _gc_pin(p: int) -> None:
@@ -503,13 +499,20 @@ def _jw_str(jw: ptr[int], s: ptr[PaStr]) -> None:
             src_addr = sd
     src: ptr[u8] = src_addr
     ea = jw[5]
+    ln = jw[1]
+    if ln + n + 3 > jw[2]:
+        _jw_grow(jw, ln + n + 3)
+    out_p: ptr[u8] = jw[0] + ln
+    wrote = _rt_json_escape(src, n, ea, out_p, jw[2] - ln - 1)
+    if wrote >= 0:
+        jw[1] = ln + wrote
+        return
     need = _rt_json_escape(src, n, ea, 0, -1)
     if need < 2:
         rt.panic_c("invalid json escape length")
-    ln = jw[1]
     if ln + need + 1 > jw[2]:
         _jw_grow(jw, ln + need + 1)
-    out_p: ptr[u8] = jw[0] + ln
+    out_p = jw[0] + ln
     wrote = _rt_json_escape(src, n, ea, out_p, need)
     if wrote != need:
         rt.panic_c("invalid json escape output")
@@ -530,23 +533,25 @@ def _jw_i64(jw: ptr[int], v: int) -> None:
     if v < 0:
         neg = 1
         u = -v
-    tmp: ptr[u8] = rt.malloc(24)
-    p = 24
+    cnt = 0
     while True:
-        p -= 1
-        tmp[p] = 48 + (u % 10)
-        u = u // 10
+        q = u // 10
+        dst[cnt] = 48 + (u - q * 10)
+        u = q
+        cnt += 1
         if u == 0:
             break
     if neg != 0:
-        p -= 1
-        tmp[p] = 45
-    cnt = 24 - p
-    i = 0
-    while i < cnt:
-        dst[i] = tmp[p + i]
-        i += 1
-    rt.free(tmp)
+        dst[cnt] = 45
+        cnt += 1
+    lo = 0
+    hi = cnt - 1
+    while lo < hi:
+        t = dst[lo]
+        dst[lo] = dst[hi]
+        dst[hi] = t
+        lo += 1
+        hi -= 1
     jw[1] = ln + cnt
 
 
@@ -566,12 +571,13 @@ def _jw_f64(jw: ptr[int], v: float) -> None:
             rt.pa_raise_c("ValueError", "Out of range float values are not JSON compliant: -inf")
         _jw_lit_inf(jw, 1)
         return
-    buf: ptr[u8] = rt.malloc(64)
-    rt.format_double(buf, 64, v)
-    n = rt.strlen(buf)
-    buf_addr: int = buf
-    _jw_raw(jw, buf_addr, n)
-    rt.free(buf)
+    ln = jw[1]
+    if ln + 65 > jw[2]:
+        _jw_grow(jw, ln + 65)
+    dst: ptr[u8] = jw[0] + ln
+    rt.format_double(dst, 64, v)
+    n = rt.strlen(dst)
+    jw[1] = ln + n
 
 
 def _jw_nl(jw: ptr[int], depth: int) -> None:
@@ -764,11 +770,10 @@ def _jw_any_value(jw: ptr[int], v: int, depth: int) -> None:
                 _jw_f64(jw, _i64_to_f64(kv))
                 _jw_ch(jw, 34)
             else:
-                ik_p: ptr[int] = rt.malloc(8)
+                ik_p: ptr[int] = rt.pa_host_stat_buf(1)
                 ik_p[0] = 0
                 has_box = rt.pa_any_int_box_value(kv, ik_p)
                 ik = ik_p[0]
-                rt.free(ik_p)
                 if has_box != 0:
                     kv = ik
                 _jw_ch(jw, 34)
@@ -1434,16 +1439,14 @@ def _jp_string(jp: ptr[int], key_ctx: int) -> int:
         if pos < total and _jp_other_value_start(s[pos]) != 0:
             _jp_fail_type(jp, "expected string")
         _jp_fail_at(jp, pos, "Expecting value")
-    info: ptr[int] = rt.malloc(24)
+    info: ptr[int] = rt.pa_host_dict_buf()
     ok = _rt_jp_str_measure(s, total, pos, info)
     if ok == 0:
-        rt.free(info)
         jp[1] = pos + 1
         _jp_string_fail(jp, strstart)
     close_pos = info[0]
     dlen = info[1]
     flags = info[2]
-    rt.free(info)
     body_start = pos + 1
     jp[1] = close_pos + 1
     if (flags & 1) == 0:
@@ -1453,13 +1456,19 @@ def _jp_string(jp: ptr[int], key_ctx: int) -> int:
         res_a: int = rt.str_new_ascii(jp[0] + body_start, dlen)
         return res_a
     alloc_n = dlen if dlen > 0 else 1
-    buf: ptr[u8] = rt.malloc(alloc_n)
+    heap_buf = 0
+    buf: ptr[u8] = rt.pa_host_stat_buf(0)
+    if alloc_n > 256:
+        buf = rt.malloc(alloc_n)
+        heap_buf = 1
     wrote = _rt_jp_str_unescape(s, body_start, close_pos, buf, dlen)
     if wrote != dlen:
-        rt.free(buf)
+        if heap_buf != 0:
+            rt.free(buf)
         rt.panic_c("invalid json unescape output")
     out: int = rt.str_new(buf, wrote)
-    rt.free(buf)
+    if heap_buf != 0:
+        rt.free(buf)
     return out
 
 
@@ -1531,11 +1540,16 @@ def _jp_float(jp: ptr[int]) -> float:
         if _jp_nonnum_value_start(jp) != 0:
             _jp_fail_type(jp, "expected float")
         _jp_fail_at(jp, pos, "Expecting value")
-    tok: ptr[u8] = rt.malloc(n + 1)
+    heap_tok = 0
+    tok: ptr[u8] = rt.pa_host_stat_buf(0)
+    if n + 1 > 256:
+        tok = rt.malloc(n + 1)
+        heap_tok = 1
     rt.memcpy(tok, jp[0] + pos, n)
     tok[n] = 0
     v = rt.strtod(tok, 0)
-    rt.free(tok)
+    if heap_tok != 0:
+        rt.free(tok)
     jp[1] = pos + n
     return v
 
@@ -1820,11 +1834,16 @@ def _jp_dyn_number(jp: ptr[int]) -> int:
         _jp_fail_at(jp, start, "Expecting value")
     if isfloat == 0:
         return _jp_parse_i64(jp, start, n)
-    tok: ptr[u8] = rt.malloc(n + 1)
+    heap_tok = 0
+    tok: ptr[u8] = rt.pa_host_stat_buf(0)
+    if n + 1 > 256:
+        tok = rt.malloc(n + 1)
+        heap_tok = 1
     rt.memcpy(tok, jp[0] + start, n)
     tok[n] = 0
     d = rt.strtod(tok, 0)
-    rt.free(tok)
+    if heap_tok != 0:
+        rt.free(tok)
     jp[1] = start + n
     return rt.pa_any_from_f64(d)
 
@@ -1900,11 +1919,11 @@ def _json_type_error(fname: str, what: str) -> None:
 
 
 def _json_get_value(v: int, key: int, found: ptr[int], has_def: int) -> int:
-    kb_p: ptr[int] = rt.malloc(8)
+    sb1: int = rt.pa_host_stat_buf(1)
+    kb_p: ptr[int] = sb1
     kb_p[0] = 0
     has_box = rt.pa_any_int_box_value(key, kb_p)
     kbox = kb_p[0]
-    rt.free(kb_p)
     if has_box != 0:
         key = kbox
     jc = _json_classify(v)
@@ -1924,11 +1943,10 @@ def _json_get_value(v: int, key: int, found: ptr[int], has_def: int) -> int:
                     found[0] = 0
                     return 0
                 _json_type_error("get", "object keys are ints")
-        out_p: ptr[int] = rt.malloc(8)
+        out_p: ptr[int] = sb1 + 8
         out_p[0] = 0
         hit = rt.pa_dict_try_get(d, key, out_p)
         out_v = out_p[0]
-        rt.free(out_p)
         if hit != 0:
             found[0] = 1
             rt.pa_rc_inc_unknown(out_v)
@@ -1973,11 +1991,11 @@ def _json_get_value(v: int, key: int, found: ptr[int], has_def: int) -> int:
 
 
 def _json_get_op(v: int, key: int, has_def: int, def_v: int, fname_kind: int) -> int:
-    found: ptr[int] = rt.malloc(8)
+    sb1: int = rt.pa_host_stat_buf(1)
+    found: ptr[int] = sb1 + 16
     found[0] = 0
     r = _json_get_value(v, key, found, has_def)
     hit = found[0]
-    rt.free(found)
     if hit != 0:
         return r
     if has_def != 0:
@@ -2142,17 +2160,16 @@ def pa_json_op(op: int, a: int, b: int, c: int) -> int:
         klen = keys.len
         cur = a
         owned = 0
-        found: ptr[int] = rt.malloc(8)
+        sb1: int = rt.pa_host_stat_buf(1)
+        found: ptr[int] = sb1 + 16
         i = 0
         while i < klen:
             key = kdata[i]
             if _json_classify(key) != 3:
-                rt.free(found)
                 _json_type_error("path", "path must be a list of str")
             found[0] = 0
             nxt = _json_get_value(cur, key, found, 0)
             if found[0] == 0:
-                rt.free(found)
                 if owned != 0:
                     rt.pa_rc_dec_unknown(cur)
                 rt.pa_raise_c("KeyError", "json.path(): key not found")
@@ -2161,7 +2178,6 @@ def pa_json_op(op: int, a: int, b: int, c: int) -> int:
             cur = nxt
             owned = 1
             i += 1
-        rt.free(found)
         if owned == 0:
             rt.pa_rc_inc_unknown(cur)
         return cur

@@ -106,8 +106,8 @@ def pa_math_isclose(a: float, b: float, rel_tol: float, abs_tol: float) -> int:
 def pa_math_factorial(n: int) -> int:
     if n < 0:
         rt.pa_raise_c("ValueError", "factorial() not defined for negative values")
-    if n >= 66:
-        return 0
+    if n > 20:
+        rt.pa_raise_c("OverflowError", "factorial() result out of int64 range")
     product = 1
     i = 2
     while i <= n:
@@ -460,6 +460,7 @@ def pa_math_comb(n: int, k: int) -> int:
         return 0
     if k > n - k:
         k = n - k
+    max_i64 = 9223372036854775807
     r = 1
     i = 1
     while i <= k:
@@ -471,6 +472,8 @@ def pa_math_comb(n: int, k: int) -> int:
         g2 = _gcd_u(r, den)
         r = r // g2
         den = den // g2
+        if num != 0 and r > max_i64 // num:
+            rt.pa_raise_c("OverflowError", "comb() result out of int64 range")
         r = r * num
         i += 1
     return r
@@ -481,10 +484,16 @@ def pa_math_perm(n: int, k: int) -> int:
         rt.pa_raise_c("ValueError", "perm() arguments must be nonnegative")
     if k > n:
         return 0
+    max_i64 = 9223372036854775807
     r = 1
     i = 0
     while i < k:
-        r = r * (n - i)
+        factor = n - i
+        if factor == 0:
+            return 0
+        if r > max_i64 // factor:
+            rt.pa_raise_c("OverflowError", "perm() result out of int64 range")
+        r = r * factor
         i += 1
     return r
 
@@ -494,12 +503,56 @@ def pa_math_prod(l: ptr[PaList]) -> int:
         return 1
     data: ptr[int] = l.data
     n = l.len
+    max_i64 = 9223372036854775807
+    min_i64 = -9223372036854775807 - 1
+    neg = 0
+    at_min = 0
     r = 1
     i = 0
     while i < n:
-        r = r * data[i]
+        v = data[i]
+        if v == 0:
+            return 0
+        if v == 1:
+            i += 1
+            continue
+        if v == -1:
+            neg = 1 - neg
+            i += 1
+            continue
+        mag = 0
+        if v == min_i64:
+            # INT64_MIN only fits if multiplied by +/-1 (all remaining non-1 values overflow or zero out).
+            if r != 1 or at_min != 0:
+                j = i + 1
+                while j < n:
+                    if data[j] == 0:
+                        return 0
+                    j += 1
+                rt.pa_raise_c("OverflowError", "prod() result out of int64 range")
+            at_min = 1
+            neg = 1 - neg
+            i += 1
+            continue
+        if v < 0:
+            neg = 1 - neg
+            mag = -v
+        else:
+            mag = v
+        if at_min != 0 or r > max_i64 // mag:
+            j = i + 1
+            while j < n:
+                if data[j] == 0:
+                    return 0
+                j += 1
+            rt.pa_raise_c("OverflowError", "prod() result out of int64 range")
+        r = r * mag
         i += 1
-    return r
+    if at_min != 0:
+        if neg != 0:
+            return min_i64
+        rt.pa_raise_c("OverflowError", "prod() result out of int64 range")
+    return -r if neg != 0 else r
 
 
 def pa_math_sumprod(a: ptr[PaList], b: ptr[PaList]) -> int:
