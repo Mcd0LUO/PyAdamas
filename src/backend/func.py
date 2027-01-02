@@ -802,15 +802,16 @@ def slot_alias_ok(st: EmitState, f: Func, ins: Inst) -> bool:
     # Generation-cached per-block first-use table (single-use promoted-slot alias only).
     bl: list[Inst] = st.cur_insts
     if st.fu_built_gen != st.gen:
-        while len(st.fu_gen) < f.nv:
-            st.fu_gen.append(-1)
-            st.fu_pos.append(BIG)
         kk0: int = 0
         while kk0 < len(bl):
             for u in bl[kk0].uses:
-                if u >= 0 and u < f.nv and st.fu_gen[u] != st.gen:
-                    st.fu_gen[u] = st.gen
-                    st.fu_pos[u] = kk0
+                if u >= 0:
+                    while len(st.fu_gen) <= u:
+                        st.fu_gen.append(-1)
+                        st.fu_pos.append(BIG)
+                    if st.fu_gen[u] != st.gen:
+                        st.fu_gen[u] = st.gen
+                        st.fu_pos[u] = kk0
             kk0 += 1
         st.fu_built_gen = st.gen
     us: int = BIG
