@@ -240,7 +240,12 @@ def struct_field_meta(table: CDeclarations, n: Node, known: list[str]) -> list[s
 def struct_collect_names(stmts: list[Node], out: list[str]) -> None:
     for st in stmts:
         if st.kind == "STRUCTDEF":
-            out.append(head_args(st.head))
+            nm: str = head_args(st.head)
+            if nm in out:
+                unsup("duplicate struct definition " + nm)
+            out.append(nm)
+        elif st.kind == "FUNCDEF" or st.kind == "ASYNCFUNCDEF" or st.kind == "CLASSDEF":
+            continue
         else:
             for grp_n in st.groups:
                 struct_collect_names(grp_n.kids, out)

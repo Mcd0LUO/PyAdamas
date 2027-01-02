@@ -109,11 +109,13 @@ def struct_base_ty(table: CDeclarations, t: str) -> str:
             return inner
     return ""
 
-def struct_prescan_stmts(table: CDeclarations, stmts: list[Node], known: list[str]) -> int:
+def struct_prescan_stmts(table: CDeclarations, stmts: list[Node], known: list[str], nested: int = 0) -> int:
     added: int = 0
     for st in stmts:
         if st.kind == "STRUCTDEF":
             nm: str = head_args(st.head)
+            if nested != 0:
+                unsup("struct definition must be at module scope: " + nm)
             if struct_find(table, nm) >= 0:
                 continue
             fnames: list[str] = []
@@ -136,16 +138,19 @@ def struct_prescan_stmts(table: CDeclarations, stmts: list[Node], known: list[st
             if ok and struct_define(table, nm, fnames, ftys, fkinds) >= 0:
                 added += 1
         else:
+            sub_nested: int = nested
+            if st.kind == "FUNCDEF" or st.kind == "ASYNCFUNCDEF" or st.kind == "CLASSDEF":
+                sub_nested = 1
             for g2 in st.groups:
-                added += struct_prescan_stmts(table, g2.kids, known)
-            added += struct_prescan_stmts(table, st.kids, known)
-            added += struct_prescan_stmts(table, st.elsebody, known)
+                added += struct_prescan_stmts(table, g2.kids, known, sub_nested)
+            added += struct_prescan_stmts(table, st.kids, known, sub_nested)
+            added += struct_prescan_stmts(table, st.elsebody, known, sub_nested)
     return added
 
 def struct_prescan(table: CDeclarations, body: list[Node]) -> None:
     known: list[str] = []
     struct_collect_names(body, known)
-    while struct_prescan_stmts(table, body, known) > 0:
+    while struct_prescan_stmts(table, body, known, 0) > 0:
         pass
 
 def c_type_size(options: LowerOptions, nm: str) -> int:
