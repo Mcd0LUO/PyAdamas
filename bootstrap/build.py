@@ -69,7 +69,6 @@ def download_seed(url, expected, name, cache_dir=None):
                 return target
         except (OSError, lzma.LZMAError):
             pass
-        target.unlink(missing_ok=True)
     if os.environ.get("PYADAMAS_OFFLINE") == "1":
         raise SystemExit(
             f"bootstrap seed missing offline: {target} (expected {expected}); "
@@ -88,8 +87,21 @@ def download_seed(url, expected, name, cache_dir=None):
                         tf.write(block)
             if not verify_seed_archive(tmp, expected, compressed):
                 raise SystemExit("bootstrap seed digest mismatch; refusing to execute")
-            os.replace(tmp, target)
-            return target
+            for rep_try in range(5):
+                try:
+                    os.replace(tmp, target)
+                    return target
+                except PermissionError as exc:
+                    if target.is_file():
+                        try:
+                            if verify_seed_archive(target, expected, compressed):
+                                tmp.unlink(missing_ok=True)
+                                return target
+                        except (OSError, lzma.LZMAError):
+                            pass
+                    if rep_try == 4:
+                        raise exc
+                    time.sleep(0.2 * (rep_try + 1))
         except SystemExit:
             if tmp and tmp.exists():
                 tmp.unlink()

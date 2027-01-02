@@ -287,7 +287,7 @@ static void net_win_leave_nb(SOCKET s, int entered) {
 
 typedef struct {
     SRWLOCK lock;
-    _Atomic int refs;
+    int refs;
     int dead;
     char* data;
     int cap;
