@@ -252,7 +252,15 @@ def pa_find_bytes(base: ptr[u8], n: int, pat: ptr[u8], m: int, from_idx: int) ->
     last = n - m
     if from_idx > last:
         return -1
-    if m >= 256:
+    if m == 1:
+        baddr1: int = base
+        p01: int = pat[0]
+        hit1 = rt.memchr(baddr1 + from_idx, p01, n - from_idx)
+        if hit1 == 0:
+            return -1
+        haddr1: int = hit1
+        return haddr1 - baddr1
+    if m >= 256 or (n - from_idx) >= 64:
         baddr: int = base
         p0: int = pat[0]
         first = rt.memchr(baddr + from_idx, p0, last - from_idx + 1)
@@ -276,7 +284,7 @@ def pa_str_partition(s: ptr[PaStr], sep: ptr[PaStr], from_right: int) -> ptr[PaL
     if from_right != 0:
         at = _find_bytes_rev(sdata, s.len, sep.data, sep.len)
     else:
-        at = _find_bytes_fwd(sdata, s.len, sep.data, sep.len, 0)
+        at = pa_find_bytes(sdata, s.len, sep.data, sep.len, 0)
     a: ptr[PaStr] = 0
     b: ptr[PaStr] = 0
     c: ptr[PaStr] = 0
@@ -284,25 +292,22 @@ def pa_str_partition(s: ptr[PaStr], sep: ptr[PaStr], from_right: int) -> ptr[PaL
         if from_right != 0:
             a = rt.str_new_c("", 0)
             b = rt.str_new_c("", 0)
+            rt.pa_rc_inc(s)
             c = s
         else:
+            rt.pa_rc_inc(s)
             a = s
             b = rt.str_new_c("", 0)
             c = rt.str_new_c("", 0)
     else:
         a = rt.str_new(sdata, at)
+        rt.pa_rc_inc(sep)
         b = sep
         c = rt.str_new(saddr + at + sep.len, s.len - at - sep.len)
-    rt.pa_rc_inc(a)
-    rt.pa_rc_inc(b)
-    rt.pa_rc_inc(c)
     ai: int = a
     bi: int = b
     ci: int = c
     out: ptr[PaList] = rt.pa_tuple_new_filled(3, 1, ai, bi, ci, 0)
-    rt.pa_rc_dec(a)
-    rt.pa_rc_dec(b)
-    rt.pa_rc_dec(c)
     return out
 
 

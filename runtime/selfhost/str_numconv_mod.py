@@ -118,13 +118,24 @@ def _u64_write_dec(dst_addr: int, ln: int, mag: int) -> None:
     pos = ln
     u = mag
     if u >= 0:
-        while True:
-            q = u // 10
-            pos -= 1
-            dst[pos] = 48 + (u - q * 10)
+        while u >= 100:
+            q = u // 100
+            r2 = u - q * 100
+            d1 = r2 // 10
+            d0 = r2 - d1 * 10
+            pos -= 2
+            dst[pos] = 48 + d1
+            dst[pos + 1] = 48 + d0
             u = q
-            if u == 0:
-                break
+        if u >= 10:
+            d1 = u // 10
+            d0 = u - d1 * 10
+            pos -= 2
+            dst[pos] = 48 + d1
+            dst[pos + 1] = 48 + d0
+        else:
+            pos -= 1
+            dst[pos] = 48 + u
         return
     while True:
         r = _u64_rem(u, 10)
@@ -265,13 +276,24 @@ def pa_str_concat_i64(prefix_addr: int, v: int) -> int:
         out_b: ptr[u8] = sd + plen
         pos = digits
         u = v
-        while True:
-            q = u // 10
-            pos -= 1
-            out_b[pos] = 48 + (u - q * 10)
+        while u >= 100:
+            q = u // 100
+            r2 = u - q * 100
+            d1 = r2 // 10
+            d0 = r2 - d1 * 10
+            pos -= 2
+            out_b[pos] = 48 + d1
+            out_b[pos + 1] = 48 + d0
             u = q
-            if u == 0:
-                break
+        if u >= 10:
+            d1 = u // 10
+            d0 = u - d1 * 10
+            pos -= 2
+            out_b[pos] = 48 + d1
+            out_b[pos + 1] = 48 + d0
+        else:
+            pos -= 1
+            out_b[pos] = 48 + u
     else:
         _u64_write_dec(sd + plen, digits, mag)
         p: ptr[u8] = sd + plen

@@ -40,7 +40,12 @@ def pa_str_contains(hay: ptr[PaStr], needle: ptr[PaStr]) -> int:
         return 1
     if needle.len > hay.len:
         return 0
-    if needle.len >= 256:
+    if needle.len == 1:
+        haddr1: int = hay.data
+        np1: ptr[u8] = needle.data
+        p01: int = np1[0]
+        return 1 if rt.memchr(haddr1, p01, hay.len) != 0 else 0
+    if needle.len >= 256 or hay.len >= 64:
         haddr: int = hay.data
         np: ptr[u8] = needle.data
         p0: int = np[0]
@@ -179,10 +184,17 @@ def _sb_ensure(sb: ptr[PaList], need_bytes: int) -> None:
 
 
 def _sb_copy(src: ptr[u8], n: int, off: int, dst: ptr[u8], cap: int) -> int:
-    i = 0
-    while i < n and off + i < cap:
-        dst[off + i] = src[i]
-        i += 1
+    if n > 0 and off < cap:
+        k = n if off + n <= cap else cap - off
+        if k >= 16:
+            sa: int = src
+            da: int = dst
+            rt.memcpy(da + off, sa, k)
+        else:
+            i = 0
+            while i < k:
+                dst[off + i] = src[i]
+                i += 1
     return off + n
 
 

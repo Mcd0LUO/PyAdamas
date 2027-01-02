@@ -1571,11 +1571,10 @@ def pa_str_slice(src: int, start: int, stop: int, step: int) -> int:
                 ch: int = rt.pa_char_str(b)
                 return ch
         off = str_cp_to_byte(src, lo)
-        lenp: ptr[i32] = rt.malloc(4)
+        lenp: ptr[i32] = rt.pa_host_dict_buf()
         lenp[0] = 0
         cp = _cp_at(src, off, lenp)
         n: int = lenp[0]
-        rt.free(lenp)
         if cp < 128:
             ch: int = rt.pa_char_str(cp)
             return ch
