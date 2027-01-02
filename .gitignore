@@ -28,6 +28,13 @@ __pycache__/
 
 # 临时审计/草稿（不进版本库；文件留在本地）
 docs/tmp/
+docs/audit/
+
+# 探索脚本的生成物（exe/错误日志/汇编/临时输出目录）
+docs/opt-explore/scripts/**/*.exe
+docs/opt-explore/scripts/**/*.err
+docs/opt-explore/scripts/**/*.asm
+docs/opt-explore/scripts/**/out/
 
 # 本地参考源码树 / 工具链（体积大，各人路径不同；原只写在 .git/info/exclude，
 # 那份是本机配置不进仓库，别人 clone 后不继承 —— 一律 . 前缀，见 docs/testing.md）

@@ -283,9 +283,20 @@ def shard_digest():
     return digest.hexdigest()
 
 
+_READ_CACHE: dict[str, tuple[int, int, str]] = {}
+
+
 def read_text(path):
+    # Shard text is re-read by every group/pipeline entry; cache by stat so a
+    # rewritten file is still observed while repeated builds stop re-reading.
+    st = os.stat(path)
+    hit = _READ_CACHE.get(path)
+    if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2]
     with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
-        return f.read()
+        text = f.read()
+    _READ_CACHE[path] = (st.st_mtime_ns, st.st_size, text)
+    return text
 
 
 def write_text(path, text):

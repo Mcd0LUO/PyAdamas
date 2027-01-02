@@ -32,6 +32,9 @@ for path in sorted(actual):
     if lines > 1200:
         raise SystemExit(f"{path}: {lines} > 1200")
 print(f"compiler layout: {len(actual)} declared sources, all <= 1200 lines")
+legacy = sorted(str(p) for p in Path("tests").rglob("f[0-9]*.py"))
+if legacy:
+    raise SystemExit("test names must not use f<number> prefixes: " + ", ".join(legacy[:5]))
 
 # The Linux runtime list is also consumed by the standalone TSan builder.
 prefix = "set(PYADAMAS_RT_PARTS "

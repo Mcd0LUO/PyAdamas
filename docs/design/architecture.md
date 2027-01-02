@@ -39,11 +39,13 @@ library lives in `stdlib/`, and bootstrap and acceptance scripts live in
 
 ## Source layout
 
-- **Physical shards are not standalone modules.** `src/` contains 198 `.py`
-  shards concatenated into one namespace by
+- **Physical shards are not standalone modules.** `src/` contains 205 `.py`
+  files: 204 shards concatenated into one namespace by
   [tools/selfhost_manifest.py](../../tools/selfhost_manifest.py) using an
-  explicit manifest; adjacent shards may split a function or class body and
-  cannot be imported individually. The mapping from physical names to logical
+  explicit manifest, plus the standalone `src/frontend/frontend.py` AST-dump
+  entry used by the lint/probe tools. Shards cannot be imported individually;
+  shard boundaries fall on top-level statements only (no function or class
+  body is split across files). The mapping from physical names to logical
   shard IDs is in [tools/compiler_layout.py](../../tools/compiler_layout.py).
 - **1200-line hard limit.** [tests/check_size.sh](../../tests/check_size.sh)
   verifies that the manifest covers all `src/**/*.py`, that every file stays at
