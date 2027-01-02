@@ -163,6 +163,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_set_intersect_update pa_set_symdiff_update pa_str_iadd_slot",
     "vppi pa_attr_set pa_dyn_set_attr pa_exc_leave pa_method_register pa_set_convert_keys",
     "vppiii pa_list_copy_range",
+    "vppiiii pa_dict_bump_bytes_range",
     "vppip pa_list_sort_by_inplace",
     "vppp pa_file_config",
 ]
@@ -269,6 +270,11 @@ RT_SPECIAL: list[RuntimeEntry] = [
     RuntimeEntry("pa_dyn_from_optional_t", "dii", "", "unknown", True, "throw", "native"),
     RuntimeEntry("pa_timeout_new", "pf", "", "unknown", True, "throw", ""),
     RuntimeEntry("pa_asyncio_wait_for", "ppf", "", "unknown", True, "throw", ""),
+    RuntimeEntry("pa_buffer_get_f64_h", "fpiii", "", "scalar", True, "throw", "bufh"),
+    RuntimeEntry("pa_buffer_set_f64_h", "vpifii", "", "void", True, "throw", "bufh"),
+    RuntimeEntry("pa_buffer_get_i64_h", "ipiii", "", "scalar", True, "throw", "bufh"),
+    RuntimeEntry("pa_buffer_set_i64_h", "vpiiii", "", "void", True, "throw", "bufh"),
+    RuntimeEntry("pa_bytes_at_h", "ipiii", "", "scalar", True, "throw", "bufh"),
 ]
 
 

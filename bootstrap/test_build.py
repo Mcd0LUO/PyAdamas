@@ -1734,6 +1734,11 @@ class ReentrantLowerTests(unittest.TestCase):
             self.assertFalse(set(entry.inputs) - set("rwct?"), name)
             if entry.protocol == "tagged":
                 self.assertEqual(catalog.index[name + "_t"].signature[0], "d")
+            if entry.protocol == "bufh":
+                # Compiler-internal hoisted fast-path pseudo-ops lowered inline;
+                # cold fallback calls the base runtime symbol instead.
+                self.assertTrue(name.endswith("_h") and name[:-2] in catalog.index, name)
+                continue
             rows[name] = entry.signature[0], entry.signature[1:]
         probe.check_layout(build.ROOT, ns)
         actual = probe.extract_signatures(build.ROOT)

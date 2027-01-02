@@ -1,0 +1,180 @@
+; globals: 6
+global g0 bump : func(dict[str, int], str, int) -> int
+global g1 main : func() -> None
+global g2 __name__ : str
+global g3 __file__ : str
+global g4 __package__ : str | None
+global g5 __spec__ : None
+string #0 = "__main__" (pub 8)
+string #1 = "D:\\code\\py\\PyAdamas\\docs\\opt-explore\\scripts\\18\\04_dict.py" (pub 58)
+string #2 = "x" (pub 1)
+
+func f0 __pa_main() -> int {
+  slots:
+bb0 (entry):
+  %0 = call.rt pa_rc_mark()  ; int
+  %1 = const.str #0  ; str
+  _ = call.rt pa_rc_inc(%1)
+  %2 = load.global g2  ; str
+  store.global g2, %1
+  _ = call.rt pa_rc_dec(%2)
+  %3 = const.str #1  ; str
+  %4 = call.rt pa_os_path_abspath(%3)  ; str
+  _ = call.rt pa_rc_temp(%4)
+  _ = call.rt pa_rc_inc(%4)
+  %5 = load.global g3  ; str
+  store.global g3, %4
+  _ = call.rt pa_rc_dec(%5)
+  %6 = const.none  ; None
+  _ = call.rt pa_rc_inc(%6)
+  %7 = load.global g4  ; str | None
+  store.global g4, %6
+  _ = call.rt pa_rc_dec(%7)
+  %8 = const.none  ; None
+  store.global g5, %8
+  %10 = func.addr f1  ; func(dict[str, int], str, int) -> int @6
+  _ = call.rt pa_rc_inc(%10)  ; @6
+  %11 = load.global g0  ; func(dict[str, int], str, int) -> int @6
+  store.global g0, %10  ; @6
+  _ = call.rt pa_rc_dec(%11)  ; @6
+  %13 = func.addr f2  ; func() -> None @11
+  _ = call.rt pa_rc_inc(%13)  ; @11
+  %14 = load.global g1  ; func() -> None @11
+  store.global g1, %13  ; @11
+  _ = call.rt pa_rc_dec(%14)  ; @11
+  %15 = const.int 0  ; int @11
+  _ = call.rt pa_rc_cleanup(%0)  ; @11
+  _ = call.rt pa_vt_shutdown()  ; @11
+  %16 = load.global g0  ; func(dict[str, int], str, int) -> int @11
+  _ = call.rt pa_rc_dec(%16)  ; @11
+  %17 = load.global g1  ; func() -> None @11
+  _ = call.rt pa_rc_dec(%17)  ; @11
+  %18 = load.global g2  ; str @11
+  _ = call.rt pa_rc_dec(%18)  ; @11
+  %19 = load.global g3  ; str @11
+  _ = call.rt pa_rc_dec(%19)  ; @11
+  %20 = load.global g4  ; str | None @11
+  _ = call.rt pa_rc_dec(%20)  ; @11
+  _ = call.rt pa_gc_shutdown()  ; @11
+  _ = call.rt pa_rc_shutdown()  ; @11
+  return %15  ; @11
+}
+
+func f1 bump_1(s0:dict[str, int], s1:str, s2:int) -> int {
+  slots: s0=dict[str, int] s1=str s2=int s3=int
+bb0 (entry):
+  %3 = load.slot s0  ; dict[str, int] @1
+  %4 = const.int 6  ; int @1
+  %5 = const.int 4  ; int @1
+  %6 = const.int 5  ; int @1
+  %7 = const.int 2  ; int @1
+  _ = call.rt pa_dyn_check_dict(%3, %4, %5, %6, %7)  ; @1
+  %9 = const.int 0  ; int @2
+  store.slot s3, %9  ; @2
+  %13 = load.slot s2  ; int @3
+  %18 = const.int 0  ; int @4
+  %20 = const.int 1  ; int @4
+  %26 = const.int 1  ; int @5
+  jump bb1
+bb1 (while.cond):
+  %12 = load.slot s3  ; int @3
+  %14 = cmp.lt %12, %13  ; bool @3
+  branch %14, bb2, bb4  ; @3
+bb2 (while.body):
+  %16 = load.slot s0  ; dict[str, int] @4
+  %17 = load.slot s1  ; str @4
+  %22 = load.slot s0  ; dict[str, int] @4
+  %23 = load.slot s1  ; str @4
+  _ = call.rt pa_dict_bump(%22, %23, %18, %20)
+  %25 = load.slot s3  ; int @5
+  %27 = bin.add %25, %26  ; int @5
+  store.slot s3, %27  ; @5
+  jump bb3  ; @5
+bb3 (rot.latch):
+  %35 = load.slot s3  ; int @3
+  %36 = cmp.lt %35, %13  ; bool @3
+  branch %36, bb2, bb4  ; @3
+bb4 (while.end):
+  %29 = load.slot s0  ; dict[str, int] @6
+  %30 = load.slot s1  ; str @6
+  %31 = call.rt pa_dict_get(%29, %30)  ; int @6
+  return %31  ; @6
+bb5 (licm.pre):
+}
+
+func f2 main_2() -> None {
+  slots: s0=dict[str, int] s1=int s2=int
+bb0 (entry):
+  %0 = call.rt pa_rc_mark()  ; int @9
+  %1 = call.rt pa_rc_mark()  ; int @10
+  %2 = const.int 1  ; int @10
+  %3 = const.int 1  ; int @10
+  %4 = const.int 0  ; int @10
+  %5 = const.int -1  ; int @10
+  %6 = const.int -1  ; int @10
+  %7 = call.rt pa_dict_new(%2, %3, %4, %5, %6)  ; dict[str, int] @10
+  _ = call.rt pa_rc_temp(%7)  ; @10
+  _ = call.rt pa_rc_inc(%7)  ; @10
+  %8 = load.slot s0  ; dict[str, int] @10
+  store.slot s0, %7  ; @10
+  _ = call.rt pa_rc_dec(%8)  ; @10
+  _ = call.rt pa_rc_cleanup(%1)  ; @10
+  %11 = load.slot s0  ; dict[str, int] @11
+  %12 = const.str #2  ; str @11
+  %13 = const.int 10  ; int @11
+  %25 = const.int 6  ; int @1
+  %26 = const.int 4  ; int @1
+  %27 = const.int 5  ; int @1
+  %28 = const.int 2  ; int @1
+  _ = call.rt pa_dyn_check_dict(%11, %25, %26, %27, %28)  ; @1
+  %30 = const.int 0  ; int @2
+  store.slot s2, %30  ; @2
+  %39 = const.int 0  ; int @4
+  %41 = const.int 1  ; int @4
+  %47 = const.int 1  ; int @5
+  jump bb2
+bb1 (inline.entry):
+bb2 (inline.while.cond):
+  %33 = load.slot s2  ; int @3
+  %35 = cmp.lt %33, %13  ; bool @3
+  branch %35, bb3, bb5  ; @3
+bb3 (inline.while.body):
+  %40 = call.rt pa_dict_get_or(%11, %12, %39)  ; int @4
+  %42 = bin.add %40, %41  ; int @4
+  _ = call.rt pa_rc_inc(%12)  ; @4
+  _ = call.rt pa_dict_set(%11, %12, %42)  ; @4
+  %46 = load.slot s2  ; int @5
+  %48 = bin.add %46, %47  ; int @5
+  store.slot s2, %48  ; @5
+  jump bb4  ; @5
+bb4 (rot.latch):
+  %56 = load.slot s2  ; int @3
+  %57 = cmp.lt %56, %13  ; bool @3
+  branch %57, bb3, bb5  ; @3
+bb5 (inline.while.end):
+  %52 = call.rt pa_dict_get(%11, %12)  ; int @6
+  %14 = mov %52  ; int
+  _ = call.rt pa_print_lock()  ; @11
+  %15 = const.int 1  ; int @11
+  store.slot s1, %15  ; @11
+  %16 = load.slot s1  ; int @11
+  branch %16, bb8, bb7  ; @11
+bb6 (inline.cont):
+bb7 (print.sep):
+  _ = call.rt pa_print_sep()  ; @11
+  jump bb8  ; @11
+bb8 (print.item):
+  _ = call.rt pa_print_i64(%14)  ; @11
+  %17 = const.int 0  ; int @11
+  store.slot s1, %17  ; @11
+  _ = call.rt pa_print_end()  ; @11
+  _ = call.rt pa_print_unlock()  ; @11
+  _ = call.rt pa_rc_cleanup(%0)  ; @11
+  %19 = load.slot s0  ; dict[str, int] @11
+  _ = call.rt pa_rc_dec(%19)  ; @11
+  %20 = const.int 0  ; int @11
+  store.slot s0, %20  ; @11
+  return none  ; @11
+bb9 (licm.pre):
+}
+

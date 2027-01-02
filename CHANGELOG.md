@@ -16,7 +16,47 @@ recorded individually.
 <!-- Entries for 0.559-0.632 were lost in a file rollback on 2026-11-26 and were
 not recovered; see `git log --oneline 0.559..0.632`. -->
 
-## Unreleased
+## [0.955.0.20270102] - 2027-01-02
+
+- **Compiler & optimizer generalization (Waves 1–11)**:
+  - **Register allocation & Win64 ABI**: enabled 8 callee-saved GPRs on Win64
+    (adding `%rsi`/`%rdi` in `src/backend/abi.py`, `analysis.py`, `o2_ra2.py`,
+    `machine_frame.py`, `emit.py`, with safe fallbacks in `o2_append.py`) and
+    added dominator-based loop-depth weighting to `o2_ra2.py`.
+  - **Loop hoisting & zero-copy bytes**: hoisted loop-invariant
+    `PaBuffer`/`bytes` `(data, len)` pairs with guarded preheaders and inline
+    `-O2` `_h` fast paths (`src/opt/lptr.py`, `src/backend/emit.py`,
+    `src/backend/o2_idx_tail.py`, `src/backend/nn.py`); elided
+    `pa_bytes_slice` allocations when slices are used solely for `len()` or
+    `bytes.count()`; added borrowed bytes-slice dict bump
+    (`pa_dict_bump_bytes_range`, `src/opt/dict.py`).
+  - **RC & object allocation**: added leaf scalar instance allocation
+    (`pa_obj_new_leaf` in `class_mod.py` / `gen_obj_new`, tracking lazily
+    allocated `__dict__` and dynamic heap fields); added module-analyzed
+    read-only borrowed parameter field RC elision (`src/opt/rc.py`, handling
+    indirect calls safely, intra-block fresh `obj.new` initialization writes,
+    and both 3- and 5-instruction field assignment forms); raised inlining
+    budgets in `src/opt/inline.py`.
+  - **Backend & runtime fast paths**: added inline `-O2` `gen_buffer_rt`,
+    `gen_bytes_rt` (reusing `buf_ok` across `bkey` kinds), and ASCII
+    `gen_str_encode_rt`; lowered `for c in bytes` via `pa_bytes_at`
+    (`src/lower/for_cls.py`); added `dict[int, int]` leaf alloc, inline
+    `pa_dict_pop`, radix sort, `pa_dict_bump_str` inline probe, inlined
+    `pa_bytes_slice` bound normalization, 1-byte `memchr` in `bytes.count`,
+    branchless `pa_bytes_from_list`, 2-digit `pa_str_from_i64` / fast
+    `pa_str_to_i64`, direct `pa_os_read`, `PaChan` O(1) ring buffer, and
+    open-addressed non-blocking socket tracking in `runtime/rt_net_win.c`
+    (`PYADAMAS_NET_WIN_FASTIO=0` restores legacy mode).
+  - **Runtime & contract fixes**: routed `dict_pool_put`/`inst_pool_put`
+    through `rc_leaf_free` and registered `gc_leaf_mode` objects in
+    `rc_index_put_leaf` (`bootstrap/runtime_selfhost_core_finish.c`), fixing
+    `0xC0000374` slab-pointer frees on Win64; refactored `opt_cli_parse` in
+    `src/opt/pipe.py` to `match` + `opt_cli_set_preset`; updated
+    `bootstrap/test_build.py` to validate and skip compiler-internal `bufh`
+    `_h` pseudo-symbols during C export checks.
+  - **Bootstrap seeds**: promoted verified Wave 11 stage2 seeds for Linux and
+    Win64 x86-64 in GitHub Release `bootstrap-seeds-20270102` (both passing
+    3-generation cold 22-unit fixed points).
 
 - **Win64 self-hosted runtime restored**: the `pyadamas_rt_win64` target now builds
   `rt_win64_full.a` from the same sources as Linux `rt.o` (13 shared C parts,

@@ -208,6 +208,7 @@ int64_t pa_dict_try_get_str(PyAdamasDict* d, int64_t key, int64_t* out);
 int64_t pa_dict_get_or_str(PyAdamasDict* d, int64_t key, int64_t def);
 int64_t pa_dict_get_opt_str(PyAdamasDict* d, int64_t key);
 void pa_dict_bump_str(PyAdamasDict* d, int64_t key, int64_t def, int64_t delta);
+void pa_dict_bump_bytes_range(PyAdamasDict* d, PyAdamasStr* s, int64_t lo, int64_t hi, int64_t def, int64_t delta);
 /* Fused d[k] = d.get(k, def) + delta helper (defined in rt_dict.c). */
 void pa_dict_bump(PyAdamasDict* d, int64_t key, int64_t def, int64_t delta);
 int64_t pa_dict_key_at(PyAdamasDict* d, int64_t i);

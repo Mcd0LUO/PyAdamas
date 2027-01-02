@@ -339,7 +339,7 @@ def key_kind_of(t: str) -> int:
     # Hash/compare kind: 0 int/bool, 1 str, 2 float, 3 other (machine word).
     if t == IR_INT or t == IR_BOOL or t == IR_NONE or is_fixed_wide_ty(t):
         return 0
-    if t == IR_STR:
+    if t == IR_STR or t == "bytes":
         return 1
     if t == IR_FLOAT:
         return 2

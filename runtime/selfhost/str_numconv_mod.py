@@ -67,22 +67,50 @@ def _u64_ge(a: int, b: int) -> int:
 
 
 def _u64_dec_digits(u: int) -> int:
-    n = 1
-    if _u64_ge(u, 10000000000) != 0:
-        u = _u64_div(u, 10000000000)
-        n += 10
-    if _u64_ge(u, 100000) != 0:
-        u = _u64_div(u, 100000)
-        n += 5
-    if _u64_ge(u, 1000) != 0:
-        u = _u64_div(u, 1000)
-        n += 3
-    if _u64_ge(u, 100) != 0:
-        u = _u64_div(u, 100)
-        n += 2
-    if _u64_ge(u, 10) != 0:
-        n += 1
-    return n
+    # Threshold ladder avoids division helpers (constant-bound compares only).
+    if u < 0:
+        # Signed value represents an unsigned u64 in [2^63, 2^64):
+        # 10^19 wraps to -8446744073709551616 (10^19 itself has 20 digits).
+        if u >= -8446744073709551616:
+            return 20
+        return 19
+    if u < 10000:
+        if u < 10:
+            return 1
+        if u < 100:
+            return 2
+        if u < 1000:
+            return 3
+        return 4
+    if u < 100000:
+        return 5
+    if u < 1000000:
+        return 6
+    if u < 10000000:
+        return 7
+    if u < 100000000:
+        return 8
+    if u < 1000000000:
+        return 9
+    if u < 10000000000:
+        return 10
+    if u < 100000000000:
+        return 11
+    if u < 1000000000000:
+        return 12
+    if u < 10000000000000:
+        return 13
+    if u < 100000000000000:
+        return 14
+    if u < 1000000000000000:
+        return 15
+    if u < 10000000000000000:
+        return 16
+    if u < 100000000000000000:
+        return 17
+    if u < 1000000000000000000:
+        return 18
+    return 19
 
 
 def _u64_write_dec(dst_addr: int, ln: int, mag: int) -> None:
@@ -156,8 +184,31 @@ def pa_str_from_i64(v: int) -> int:
     ln = _u64_dec_digits(mag) + neg
     s: int = rt.str_alloc_raw(ln)
     sd = _rd64(s + 24)
-    _u64_write_dec(sd, ln, mag)
-    if neg != 0:
+    if neg == 0:
+        out_b: ptr[u8] = sd
+        pos = ln
+        u = v
+        # Fast two-digit emission to halve division iterations for multi-digit ints.
+        while u >= 100:
+            q = u // 100
+            r2 = u - q * 100
+            d1 = r2 // 10
+            d0 = r2 - d1 * 10
+            pos -= 2
+            out_b[pos] = 48 + d1
+            out_b[pos + 1] = 48 + d0
+            u = q
+        if u >= 10:
+            d1 = u // 10
+            d0 = u - d1 * 10
+            pos -= 2
+            out_b[pos] = 48 + d1
+            out_b[pos + 1] = 48 + d0
+        elif u > 0:
+            pos -= 1
+            out_b[pos] = 48 + u
+    else:
+        _u64_write_dec(sd, ln, mag)
         p: ptr[u8] = sd
         p[0] = 45
     _wr64(s, ln)
@@ -174,7 +225,20 @@ def pa_str_from_u64(v: int) -> int:
         return res
     ln = _u64_dec_digits(v)
     s: int = rt.str_alloc_raw(ln)
-    _u64_write_dec(_rd64(s + 24), ln, v)
+    sd = _rd64(s + 24)
+    if v >= 0:
+        out_b: ptr[u8] = sd
+        pos = ln
+        u = v
+        while True:
+            q = u // 10
+            pos -= 1
+            out_b[pos] = 48 + (u - q * 10)
+            u = q
+            if u == 0:
+                break
+    else:
+        _u64_write_dec(sd, ln, v)
     _wr64(s, ln)
     return s
 
@@ -197,8 +261,19 @@ def pa_str_concat_i64(prefix_addr: int, v: int) -> int:
         dp[0] = sp[0]
     elif plen > 0:
         rt.memcpy(sd, _rd64(prefix_addr + 24), plen)
-    _u64_write_dec(sd + plen, digits, mag)
-    if neg != 0:
+    if neg == 0:
+        out_b: ptr[u8] = sd + plen
+        pos = digits
+        u = v
+        while True:
+            q = u // 10
+            pos -= 1
+            out_b[pos] = 48 + (u - q * 10)
+            u = q
+            if u == 0:
+                break
+    else:
+        _u64_write_dec(sd + plen, digits, mag)
         p: ptr[u8] = sd + plen
         p[0] = 45
     _wr64(s, ppub + digits)
@@ -223,21 +298,53 @@ def pa_i64_concat_str(v: int, suffix_addr: int) -> int:
     neg = 1 if v < 0 else 0
     mag = (-(v + 1)) + 1 if neg != 0 else v
     digits = 1
-    if v >= 0 and v < 10000:
-        if v >= 1000:
+    if v >= 0:
+        if v >= 10000:
+            # Inline threshold ladder removes division helpers for large non-negative values.
+            if v < 100000:
+                digits = 5
+            elif v < 1000000:
+                digits = 6
+            elif v < 10000000:
+                digits = 7
+            elif v < 100000000:
+                digits = 8
+            elif v < 1000000000:
+                digits = 9
+            elif v < 10000000000:
+                digits = 10
+            elif v < 100000000000:
+                digits = 11
+            elif v < 1000000000000:
+                digits = 12
+            elif v < 10000000000000:
+                digits = 13
+            elif v < 100000000000000:
+                digits = 14
+            elif v < 1000000000000000:
+                digits = 15
+            elif v < 10000000000000000:
+                digits = 16
+            elif v < 100000000000000000:
+                digits = 17
+            elif v < 1000000000000000000:
+                digits = 18
+            else:
+                digits = 19
+        elif v >= 1000:
             digits = 4
         elif v >= 100:
             digits = 3
         elif v >= 10:
             digits = 2
     else:
-        digits = _u64_dec_digits(mag) + neg
+        digits = _u64_dec_digits(mag) + 1
     if slen > 9223372036854775807 - digits:
         rt.panic_c("string too large")
     s: int = rt.str_alloc_raw(digits + slen)
     ow: ptr[int] = s
     sd: int = ow[3]
-    if v >= 0 and v < 10000:
+    if v >= 0:
         out_b: ptr[u8] = sd
         pos = digits
         u = v
@@ -250,9 +357,8 @@ def pa_i64_concat_str(v: int, suffix_addr: int) -> int:
                 break
     else:
         _u64_write_dec(sd, digits, mag)
-        if neg != 0:
-            p: ptr[u8] = sd
-            p[0] = 45
+        p: ptr[u8] = sd
+        p[0] = 45
     if slen == 1:
         dp: ptr[u8] = sd + digits
         sp: ptr[u8] = sw[3]
@@ -568,6 +674,19 @@ def pa_str_to_i64(s_addr: int, base: int) -> int:
         rt.pa_raise_c("ValueError", "int() base must be >= 2 and <= 36")
     ln = _rd64(s_addr + 8)
     p: ptr[u8] = _rd64(s_addr + 24)
+    # Fast path: pure ASCII decimal strings of 1..18 digits cannot overflow int64.
+    if (base == 0 or base == 10) and ln > 0 and ln <= 18:
+        fi = 0
+        facc = 0
+        while fi < ln:
+            fc: int = p[fi]
+            fd = fc - 48
+            if fd < 0 or fd > 9:
+                break
+            facc = facc * 10 + fd
+            fi += 1
+        if fi == ln:
+            return facc
     i = 0
     while i < ln and _is_space(p[i]) != 0:
         i += 1

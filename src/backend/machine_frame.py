@@ -67,7 +67,7 @@ class MachineFrame:
             raise ValueError("MachineFrame: outgoing area misaligned")
         if self.saved != f.n_saved:
             raise ValueError("MachineFrame: saved register count mismatch")
-        if f.n_saved < 0 or f.n_saved > MAX_SLOT_REGS:
+        if f.n_saved < 0 or f.n_saved > abi.max_slot_regs:
             raise ValueError("MachineFrame: invalid saved register count")
         if len(f.saved_regs) != f.n_saved:
             raise ValueError("MachineFrame: saved register list mismatch")
@@ -82,7 +82,7 @@ class MachineFrame:
         else:
             i: int = 0
             while i < f.n_saved:
-                if f.saved_regs[i] != SLOT_REGS[i]:
+                if f.saved_regs[i] != abi.slot_regs[i]:
                     raise ValueError("MachineFrame: illegal saved register " + f.saved_regs[i])
                 i += 1
         if f.is_gen_wrapper == 1:

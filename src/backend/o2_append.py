@@ -279,6 +279,8 @@ def emit_str_bump(st: EmitState) -> None:
 # the ordinary list, but append complete periods using consecutive entries
 # in the character table. Never pass the current allocated capacity.
 def try_digit_period(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> bool:
+    if st.abi.win64 == 1 and ("%rsi" in f.saved_regs or "%rdi" in f.saved_regs):
+        return False
     a: list[Inst] = b.insts
     if len(a) != 9 or a[2].op != "bin.mod" or a[3].op != "convert" or a[8].op != "jump":
         return False
@@ -350,13 +352,43 @@ def try_digit_period(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> bo
     return True
 
 
+def reserve_word_load(x: Inst, slot: int, gidx: int, ty: str) -> bool:
+    if slot >= 0:
+        return word_load(x, slot, ty)
+    return gidx >= 0 and x.op == "load.global" and x.gidx == gidx and x.typ == ty and x.dst >= 0
+
+
 # A bounded capacity hint only. The list starts empty; it can still grow.
 def text_reserve_hint(f: Func, st: EmitState, ins: Inst) -> int:
-    if f.plan.opt2 == 0 or ins.typ != "list[str]" or len(ins.uses) != 0 or ins.dst < 0:
+    if f.plan.opt2 == 0 or len(ins.typ) < 6 or ins.typ[0:5] != "list[" or len(ins.uses) != 0 or ins.dst < 0:
         return len(ins.uses)
+    list_ty: str = ins.typ
     i: int = st.cur_pos + 1
     body: list[Inst] = st.cur_insts
-    if i >= len(body) or body[i].op != "store.slot" or not word_store(body[i], body[i].sidx, ins.dst):
+    if i >= len(body):
+        return 0
+    obj_slot: int = -1
+    obj_g: int = -1
+    if body[i].op == "store.slot" and word_store(body[i], body[i].sidx, ins.dst):
+        obj_slot = body[i].sidx
+        i += 1
+    elif (body[i].op == "load.slot" and body[i].sidx >= 0 and body[i].typ == list_ty and
+            i + 1 < len(body) and body[i+1].op == "store.slot" and
+            body[i+1].sidx == body[i].sidx and len(body[i+1].uses) == 1 and
+            body[i+1].uses[0] == ins.dst):
+        obj_slot = body[i].sidx
+        i += 2
+    elif (body[i].op == "load.global" and body[i].gidx >= 0 and body[i].typ == list_ty and
+            i + 1 < len(body) and body[i+1].op == "store.global" and
+            body[i+1].gidx == body[i].gidx and len(body[i+1].uses) == 1 and
+            body[i+1].uses[0] == ins.dst):
+        obj_g = body[i].gidx
+        i += 2
+    elif (body[i].op == "store.global" and body[i].gidx >= 0 and
+            len(body[i].uses) == 1 and body[i].uses[0] == ins.dst):
+        obj_g = body[i].gidx
+        i += 1
+    else:
         return 0
     last: Inst = body[len(body)-1]
     if last.op != "jump":
@@ -371,16 +403,20 @@ def text_reserve_hint(f: Func, st: EmitState, ins: Inst) -> int:
         call: Inst = items[at]
         if call.op == "call.rt" and call.rt == "pa_list_append" and len(call.uses) == 3:
             for q in range(at):
-                if word_load(items[q], body[i].sidx, "list[str]") and items[q].dst == call.uses[0]:
+                if reserve_word_load(items[q], obj_slot, obj_g, list_ty) and items[q].dst == call.uses[0]:
                     size: int = f.cdef_val[head[1]]
                     if f.def_count[head[1]] == 1 and 8 < size and size <= 1024:
                         return size
-    if len(items) == 7 and items[2].op == "index.get" and items[2].typ == "str" and items[6].op == "branch":
+    if list_ty == "list[str]" and len(items) == 7 and items[2].op == "index.get" and items[2].typ == "str" and items[6].op == "branch":
         arm: int = items[6].tgt
         if arm >= 0 and arm < len(f.blocks):
             hit: list[Inst] = f.blocks[arm].insts
-            if len(hit) >= 3 and hit[0].sidx == body[i].sidx and hit[1].rt == "pa_list_append":
-                return 64
+            if len(hit) >= 3 and hit[1].rt == "pa_list_append":
+                if obj_slot >= 0:
+                    if hit[0].sidx == obj_slot:
+                        return 64
+                elif reserve_word_load(hit[0], obj_slot, obj_g, list_ty):
+                    return 64
     return 0
 
 
@@ -458,6 +494,8 @@ def char_run(st: EmitState, f: Func, b: Block, hit: list[Inst], key: int, litera
 # a constant. Keep the ordinary get/compare/append blocks as the only miss
 # path, including UTF-8 decoding, negative indices, GC barriers and growth.
 def try_ascii_append(st: EmitState, m: Module, f: Func, b: Block) -> bool:
+    if st.abi.win64 == 1 and ("%rsi" in f.saved_regs or "%rdi" in f.saved_regs):
+        return False
     a: list[Inst] = b.insts
     if len(a) != 7 or a[2].op != "index.get" or a[2].typ != "str" or a[5].op not in ["cmp.eq", "cmp.ne"]:
         return False

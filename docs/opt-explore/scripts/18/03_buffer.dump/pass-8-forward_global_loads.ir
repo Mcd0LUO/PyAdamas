@@ -1,0 +1,182 @@
+; globals: 6
+global g0 inc_buffer : func(int) -> int
+global g1 main : func() -> None
+global g2 __name__ : str
+global g3 __file__ : str
+global g4 __package__ : str | None
+global g5 __spec__ : None
+string #0 = "__main__" (pub 8)
+string #1 = "D:\\code\\py\\PyAdamas\\docs\\opt-explore\\scripts\\18\\03_buffer.py" (pub 60)
+
+func f0 __pa_main() -> int {
+  slots:
+bb0 (entry):
+  %0 = call.rt pa_rc_mark()  ; int
+  %1 = const.str #0  ; str
+  _ = call.rt pa_rc_inc(%1)
+  %2 = load.global g2  ; str
+  store.global g2, %1
+  _ = call.rt pa_rc_dec(%2)
+  %3 = const.str #1  ; str
+  %4 = call.rt pa_os_path_abspath(%3)  ; str
+  _ = call.rt pa_rc_temp(%4)
+  _ = call.rt pa_rc_inc(%4)
+  %5 = load.global g3  ; str
+  store.global g3, %4
+  _ = call.rt pa_rc_dec(%5)
+  %6 = const.none  ; None
+  _ = call.rt pa_rc_inc(%6)
+  %7 = load.global g4  ; str | None
+  store.global g4, %6
+  _ = call.rt pa_rc_dec(%7)
+  %8 = const.none  ; None
+  store.global g5, %8
+  %10 = func.addr f1  ; func(int) -> int @7
+  _ = call.rt pa_rc_inc(%10)  ; @7
+  %11 = load.global g0  ; func(int) -> int @7
+  store.global g0, %10  ; @7
+  _ = call.rt pa_rc_dec(%11)  ; @7
+  %13 = func.addr f2  ; func() -> None @11
+  _ = call.rt pa_rc_inc(%13)  ; @11
+  %14 = load.global g1  ; func() -> None @11
+  store.global g1, %13  ; @11
+  _ = call.rt pa_rc_dec(%14)  ; @11
+  %15 = const.int 0  ; int @11
+  _ = call.rt pa_rc_cleanup(%0)  ; @11
+  _ = call.rt pa_vt_shutdown()  ; @11
+  %16 = load.global g0  ; func(int) -> int @11
+  _ = call.rt pa_rc_dec(%16)  ; @11
+  %17 = load.global g1  ; func() -> None @11
+  _ = call.rt pa_rc_dec(%17)  ; @11
+  %18 = load.global g2  ; str @11
+  _ = call.rt pa_rc_dec(%18)  ; @11
+  %19 = load.global g3  ; str @11
+  _ = call.rt pa_rc_dec(%19)  ; @11
+  %20 = load.global g4  ; str | None @11
+  _ = call.rt pa_rc_dec(%20)  ; @11
+  _ = call.rt pa_gc_shutdown()  ; @11
+  _ = call.rt pa_rc_shutdown()  ; @11
+  return %15  ; @11
+}
+
+func f1 inc_buffer_1(s0:int) -> int {
+  slots: s0=int s1=buffer[int] s2=int
+bb0 (entry):
+  %2 = load.slot s0  ; int @2
+  %3 = const.int 1  ; int @2
+  %4 = call.rt pa_buffer_new(%2, %3)  ; buffer[int] @2
+  _ = call.rt pa_rc_temp(%4)  ; @2
+  _ = call.rt pa_rc_temp_take(%4)  ; @2
+  %5 = load.slot s1  ; buffer[int] @2
+  store.slot s1, %4  ; @2
+  _ = call.rt pa_rc_dec(%5)  ; @2
+  %7 = const.int 0  ; int @3
+  store.slot s2, %7  ; @3
+  jump bb4  ; @4
+bb1 (while.cond):
+  %10 = load.slot s2  ; int @4
+  %12 = cmp.lt %10, %11  ; bool @4
+  branch %12, bb2, bb3  ; @4
+bb2 (while.body):
+  %14 = load.slot s1  ; buffer[int] @5
+  %15 = load.slot s2  ; int @5
+  %16 = call.rt pa_buffer_get_i64(%14, %15)  ; int @5
+  %18 = bin.add %16, %17  ; int @5
+  %19 = load.slot s1  ; buffer[int] @5
+  %20 = load.slot s2  ; int @5
+  _ = call.rt pa_buffer_set_i64(%19, %20, %18)  ; @5
+  %22 = load.slot s2  ; int @6
+  %24 = bin.add %22, %23  ; int @6
+  store.slot s2, %24  ; @6
+  jump bb1  ; @6
+bb3 (while.end):
+  %26 = load.slot s1  ; buffer[int] @7
+  %27 = load.slot s0  ; int @7
+  %28 = const.int 1  ; int @7
+  %29 = bin.sub %27, %28  ; int @7
+  %30 = call.rt pa_buffer_get_i64(%26, %29)  ; int @7
+  %31 = load.slot s1  ; buffer[int] @7
+  _ = call.rt pa_rc_dec(%31)  ; @7
+  %32 = const.int 0  ; int @7
+  store.slot s1, %32  ; @7
+  return %30  ; @7
+bb4 (licm.pre):
+  %11 = load.slot s0  ; int @4
+  %17 = const.int 1  ; int @5
+  %23 = const.int 1  ; int @6
+  jump bb1
+}
+
+func f2 main_2() -> None {
+  slots: s0=int s1=buffer[int] s2=int
+bb0 (entry):
+  %3 = const.int 16  ; int @11
+  %42 = const.int 0  ; int
+  %43 = load.slot s1  ; buffer[int]
+  _ = call.rt pa_rc_dec(%43)
+  store.slot s1, %42
+  jump bb1
+bb1 (inline.entry):
+  %12 = const.int 1  ; int @2
+  %13 = call.rt pa_buffer_new(%3, %12)  ; buffer[int] @2
+  _ = call.rt pa_rc_temp(%13)  ; @2
+  _ = call.rt pa_rc_temp_take(%13)  ; @2
+  %14 = load.slot s1  ; buffer[int] @2
+  store.slot s1, %13  ; @2
+  _ = call.rt pa_rc_dec(%14)  ; @2
+  %16 = const.int 0  ; int @3
+  store.slot s2, %16  ; @3
+  jump bb8  ; @4
+bb2 (inline.while.cond):
+  %19 = load.slot s2  ; int @4
+  %21 = cmp.lt %19, %3  ; bool @4
+  branch %21, bb3, bb4  ; @4
+bb3 (inline.while.body):
+  %23 = load.slot s1  ; buffer[int] @5
+  %24 = load.slot s2  ; int @5
+  %25 = call.rt pa_buffer_get_i64(%23, %24)  ; int @5
+  %27 = bin.add %25, %26  ; int @5
+  %28 = load.slot s1  ; buffer[int] @5
+  %29 = load.slot s2  ; int @5
+  _ = call.rt pa_buffer_set_i64(%28, %29, %27)  ; @5
+  %31 = load.slot s2  ; int @6
+  %33 = bin.add %31, %32  ; int @6
+  store.slot s2, %33  ; @6
+  jump bb2  ; @6
+bb4 (inline.while.end):
+  %35 = load.slot s1  ; buffer[int] @7
+  %37 = const.int 1  ; int @7
+  %38 = bin.sub %3, %37  ; int @7
+  %39 = call.rt pa_buffer_get_i64(%35, %38)  ; int @7
+  %40 = load.slot s1  ; buffer[int] @7
+  _ = call.rt pa_rc_dec(%40)  ; @7
+  %41 = const.int 0  ; int @7
+  store.slot s1, %41  ; @7
+  %4 = mov %39  ; int
+  jump bb5
+bb5 (inline.cont):
+  _ = call.rt pa_print_lock()  ; @11
+  %5 = const.int 1  ; int @11
+  store.slot s0, %5  ; @11
+  %6 = load.slot s0  ; int @11
+  branch %6, bb7, bb6  ; @11
+bb6 (print.sep):
+  _ = call.rt pa_print_sep()  ; @11
+  jump bb7  ; @11
+bb7 (print.item):
+  _ = call.rt pa_print_i64(%4)  ; @11
+  %7 = const.int 0  ; int @11
+  store.slot s0, %7  ; @11
+  _ = call.rt pa_print_end()  ; @11
+  _ = call.rt pa_print_unlock()  ; @11
+  %44 = load.slot s1  ; buffer[int]
+  _ = call.rt pa_rc_dec(%44)
+  %45 = const.int 0  ; int
+  store.slot s1, %45
+  return none  ; @11
+bb8 (licm.pre):
+  %26 = const.int 1  ; int @5
+  %32 = const.int 1  ; int @6
+  jump bb2
+}
+

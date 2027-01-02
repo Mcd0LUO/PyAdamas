@@ -1172,7 +1172,9 @@ def build(work, *, use_reference=True, prefix="", asan=False):
                      "pa_vt_gc_preempt_enabled",
                      "popen_destroy", "proc_destroy",
                      "vt_destroy"})
-    allowed = required | {"memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
+    allowed = required | {"pa_any_stats_on", "pa_nanbox_on", "pa_rc_temp", "pa_rc_temp_take",
+                          "pa_list_new", "list_destroy",
+                          "memcpy", "memmove", "memcmp", "memset", "malloc", "calloc", "realloc", "free", "getenv",
                           "pthread_mutex_init", "pthread_mutexattr_destroy",
                           "pthread_mutexattr_init", "pthread_mutexattr_settype", "pthread_once",
                           "poll",
@@ -1229,6 +1231,14 @@ def build(work, *, use_reference=True, prefix="", asan=False):
     private.append("pa_call_fn1")
     private.append("pa_call_fn2")
     private.append("pa_call_fn3")
+    private.append("dict_set_slow")
+    private.append("dict_try_get_slow")
+    private.append("dict_bump_slow")
+    private.append("list_copy_range_slow")
+    private.append("list_new_slow")
+    private.append("list_destroy_slow")
+    private.append("list_sort_slow")
+    private.append("pa_str_join_fast")
     private.extend(("pa_any_arith_t_v", "pa_any_neg_t_v",
                     "pa_any_big_binary_t_v", "pa_any_invert_t_v"))
     private.append("pilot_big_divmod_multi")

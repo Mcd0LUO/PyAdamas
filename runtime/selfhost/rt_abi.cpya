@@ -227,6 +227,7 @@ def pa_path_cmp(a: int, b: int) -> int: pass
 def pa_instance_dunder_fn(obj: ptr, which: int) -> ptr: pass
 def list_destroy(l: ptr) -> None: pass
 def pa_dict_set(d: ptr[PaDict], k: int, v: int) -> None: pass
+def pa_dict_bump(d: ptr[PaDict], k: int, default_v: int, delta: int) -> None: pass
 def pa_dict_key_at(d: ptr[PaDict], i: int) -> int: pass
 def pa_dict_val_at(d: ptr[PaDict], i: int) -> int: pass
 def pa_dict_keys(d: ptr[PaDict]) -> ptr[PaList]: pass
@@ -260,6 +261,7 @@ pa_strvec_enabled: int32
 pa_str_int_cache_limit: int
 def pa_str_from_f64(d: float) -> ptr[PaStr]: pass
 def pa_str_from_i64(v: int) -> ptr[PaStr]: pass
+def pa_str_join_fast(s_a: int, parts: int) -> int: pass
 def pa_str_from_bool(v: int) -> ptr[PaStr]: pass
 def pa_str_from_none() -> ptr[PaStr]: pass
 def pa_repr_str(s: ptr[PaStr]) -> ptr[PaStr]: pass
@@ -292,6 +294,7 @@ def pa_list_new(cap: int, elem_kind: int) -> ptr[PaList]: pass
 def pa_list_append(l: ptr[PaList], v: int, heap: int) -> None: pass
 def pa_list_copy(l: ptr[PaList]) -> ptr[PaList]: pass
 def pa_list_drop_bits(l: ptr[PaList]) -> None: pass
+def pa_list_sort(l_addr: int, kind: int, desc_addr: int) -> None: pass
 def dict_hash_value(kind: int, value: int) -> int: pass
 
 # ── Closures & BigInt cross-module entry points ──────────────────────────────

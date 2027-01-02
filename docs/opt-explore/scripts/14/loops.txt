@@ -1,0 +1,42 @@
+
+########## __pa_main (.Lf0 lines 172-721)
+
+########## a1_mix_1 (.Lf1 lines 725-950)
+ -- loop region .Lf1_b2..L875: 29 asm, 24 IR-ops, stackmov=1 indexedmem=0 calls=0
+    IR: {'load.slot': 9, 'bin.add': 4, 'bin.and': 4, 'bin.mul': 1, 'cmp.eq': 1, 'bin.shr': 1, 'bin.xor': 1, 'convert': 1, 'bin.div': 1, 'cmp.lt': 1}
+ -- loop region .Lf1_b4..L926: 39 asm, 21 IR-ops, stackmov=1 indexedmem=0 calls=0
+    IR: {'load.slot': 9, 'bin.add': 5, 'bin.and': 2, 'convert': 2, 'bin.div': 1, 'cmp.lt': 1, 'cmp.eq': 1}
+ -- loop region .Lf1_b4..L947: 50 asm, 27 IR-ops, stackmov=1 indexedmem=0 calls=0
+    IR: {'load.slot': 11, 'bin.add': 6, 'bin.and': 4, 'convert': 2, 'bin.div': 1, 'cmp.lt': 1, 'cmp.eq': 1, 'bin.mul': 1}
+
+########## a2_fp_2 (.Lf2 lines 954-1058)
+ -- loop region .Lf2_b2..L1045: 21 asm, 13 IR-ops, stackmov=4 indexedmem=0 calls=0
+    IR: {'load.slot': 6, 'bin.add': 3, 'convert': 1, 'call.rt': 1, 'bin.div': 1, 'cmp.le': 1}
+
+########## b8_utf8_3 (.Lf3 lines 1062-1607)
+ -- loop region .Lf3_b5..L1182: 16 asm, 14 IR-ops, stackmov=7 indexedmem=0 calls=0
+    IR: {'load.slot': 8, 'bin.add': 3, 'cmp.lt': 2, 'call.rt': 1}
+ -- loop region .Lf3_b1..L1264: 50 asm, 31 IR-ops, stackmov=21 indexedmem=0 calls=0
+    IR: {'load.slot': 13, 'bin.and': 4, 'bin.add': 4, 'cmp.lt': 3, 'call.rt': 3, 'cmp.eq': 2, 'bin.shl': 1, 'bin.or': 1}
+ -- loop region .Lf3_b1..L1382: 114 asm, 66 IR-ops, stackmov=52 indexedmem=0 calls=0
+    IR: {'load.slot': 25, 'bin.and': 10, 'bin.add': 9, 'call.rt': 7, 'cmp.eq': 5, 'cmp.lt': 4, 'bin.shl': 3, 'bin.or': 3}
+ -- loop region .Lf3_b1..L1537: 203 asm, 112 IR-ops, stackmov=98 indexedmem=0 calls=0
+    IR: {'load.slot': 40, 'bin.and': 18, 'bin.add': 15, 'call.rt': 13, 'cmp.eq': 9, 'bin.shl': 6, 'bin.or': 6, 'cmp.lt': 5}
+ -- loop region .Lf3_b1..L1553: 208 asm, 116 IR-ops, stackmov=100 indexedmem=0 calls=0
+    IR: {'load.slot': 42, 'bin.and': 18, 'bin.add': 17, 'call.rt': 13, 'cmp.eq': 9, 'bin.shl': 6, 'bin.or': 6, 'cmp.lt': 5}
+
+########## str_scan_4 (.Lf4 lines 1611-1755)
+ -- loop region .Lf4_b2..L1733: 31 asm, 11 IR-ops, stackmov=6 indexedmem=9 calls=0
+    IR: {'load.slot': 6, 'bin.add': 2, 'index.get': 1, 'cmp.eq': 1, 'cmp.lt': 1}
+
+########## g13_life_5 (.Lf5 lines 1759-2256)
+ -- loop region .Lf5_b13..L2159: 109 asm, 61 IR-ops, stackmov=57 indexedmem=0 calls=0
+    IR: {'load.slot': 29, 'bin.add': 16, 'call.rt': 9, 'cmp.eq': 3, 'cmp.lt': 2, 'bin.sub': 1, 'cmp.ge': 1}
+ -- loop region .Lf5_b12..L2166: 106 asm, 59 IR-ops, stackmov=57 indexedmem=0 calls=0
+    IR: {'load.slot': 28, 'bin.add': 16, 'call.rt': 9, 'cmp.lt': 2, 'cmp.eq': 2, 'bin.sub': 1, 'cmp.ge': 1}
+ -- loop region .Lf5_b12..L2173: 108 asm, 59 IR-ops, stackmov=57 indexedmem=0 calls=0
+    IR: {'load.slot': 28, 'bin.add': 16, 'call.rt': 9, 'cmp.lt': 2, 'cmp.eq': 2, 'bin.sub': 1, 'cmp.ge': 1}
+ -- loop region .Lf5_b2..L2186: 139 asm, 80 IR-ops, stackmov=68 indexedmem=0 calls=0
+    IR: {'load.slot': 41, 'bin.add': 17, 'call.rt': 9, 'cmp.eq': 4, 'bin.sub': 3, 'cmp.lt': 3, 'bin.mul': 2, 'cmp.ge': 1}
+ -- loop region .Lf5_b12..L2253: 154 asm, 65 IR-ops, stackmov=66 indexedmem=9 calls=0
+    IR: {'load.slot': 32, 'bin.add': 16, 'call.rt': 10, 'cmp.lt': 3, 'cmp.eq': 2, 'bin.sub': 1, 'cmp.ge': 1}

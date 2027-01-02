@@ -114,67 +114,167 @@ static void net_raise_gai(const char* what, int rc) {
 
 static SOCKET net_sock(int64_t fd) { return (SOCKET)(uintptr_t)fd; }
 
-/* Tracks sockets explicitly marked non-blocking (Winsock cannot query FIONBIO and lacks MSG_DONTWAIT). */
+/* Tracks socket non-blocking mode (Winsock cannot query FIONBIO and lacks MSG_DONTWAIT).
+ * mode: 0=empty, 1=NB_AUTO (owned by runtime while pa_vt_active()), 2=NB_USER (explicit). */
+typedef struct {
+    SOCKET sock;
+    uint8_t mode;
+} NetWinNbEntry;
+
 static SRWLOCK net_win_nb_lock = SRWLOCK_INIT;
-static SOCKET* net_win_nb_list = NULL;
+static NetWinNbEntry* net_win_nb_tab = NULL;
 static size_t net_win_nb_len = 0;
 static size_t net_win_nb_cap = 0;
+static int net_win_fastio_cached = -1;
 
-static int net_win_is_nb(SOCKET s) {
-    AcquireSRWLockShared(&net_win_nb_lock);
-    int found = 0;
-    for (size_t i = 0; i < net_win_nb_len; ++i) {
-        if (net_win_nb_list[i] == s) {
-            found = 1;
-            break;
-        }
+static int net_win_fastio(void) {
+    if (net_win_fastio_cached < 0) {
+        const char* v = getenv("PYADAMAS_NET_WIN_FASTIO");
+        net_win_fastio_cached = (v && v[0] == '0' && v[1] == '\0') ? 0 : 1;
     }
+    return net_win_fastio_cached;
+}
+
+static size_t net_win_nb_hash(SOCKET s, size_t mask) {
+    size_t h = (size_t)(uintptr_t)s;
+    h ^= h >> 16;
+    h *= 0x9e3779b97f4a7c15ULL;
+    return (h >> 12) & mask;
+}
+
+static uint8_t net_win_nb_get_locked(SOCKET s) {
+    if (net_win_nb_cap == 0) return 0;
+    size_t mask = net_win_nb_cap - 1;
+    size_t i = net_win_nb_hash(s, mask);
+    while (net_win_nb_tab[i].mode != 0) {
+        if (net_win_nb_tab[i].sock == s) return net_win_nb_tab[i].mode;
+        i = (i + 1) & mask;
+    }
+    return 0;
+}
+
+static uint8_t net_win_nb_get(SOCKET s) {
+    AcquireSRWLockShared(&net_win_nb_lock);
+    uint8_t mode = net_win_nb_get_locked(s);
     ReleaseSRWLockShared(&net_win_nb_lock);
-    return found;
+    return mode;
+}
+
+static void net_win_nb_grow_locked(void) {
+    size_t ncap = net_win_nb_cap ? net_win_nb_cap * 2 : 64;
+    NetWinNbEntry* ntab = (NetWinNbEntry*)calloc(ncap, sizeof(NetWinNbEntry));
+    if (!ntab) return;
+    size_t nmask = ncap - 1;
+    for (size_t i = 0; i < net_win_nb_cap; ++i) {
+        if (net_win_nb_tab[i].mode == 0) continue;
+        size_t j = net_win_nb_hash(net_win_nb_tab[i].sock, nmask);
+        while (ntab[j].mode != 0) j = (j + 1) & nmask;
+        ntab[j] = net_win_nb_tab[i];
+    }
+    free(net_win_nb_tab);
+    net_win_nb_tab = ntab;
+    net_win_nb_cap = ncap;
+}
+
+static void net_win_nb_put_locked(SOCKET s, uint8_t mode) {
+    if ((net_win_nb_len + 1) * 2 > net_win_nb_cap) {
+        net_win_nb_grow_locked();
+        if ((net_win_nb_len + 1) * 2 > net_win_nb_cap) return;
+    }
+    size_t mask = net_win_nb_cap - 1;
+    size_t i = net_win_nb_hash(s, mask);
+    while (net_win_nb_tab[i].mode != 0) {
+        if (net_win_nb_tab[i].sock == s) {
+            net_win_nb_tab[i].mode = mode;
+            return;
+        }
+        i = (i + 1) & mask;
+    }
+    net_win_nb_tab[i].sock = s;
+    net_win_nb_tab[i].mode = mode;
+    net_win_nb_len++;
+}
+
+static void net_win_nb_del_locked(SOCKET s) {
+    if (net_win_nb_cap == 0) return;
+    size_t mask = net_win_nb_cap - 1;
+    size_t i = net_win_nb_hash(s, mask);
+    while (net_win_nb_tab[i].mode != 0) {
+        if (net_win_nb_tab[i].sock == s) {
+            size_t j = i;
+            for (;;) {
+                j = (j + 1) & mask;
+                if (net_win_nb_tab[j].mode == 0) {
+                    net_win_nb_tab[i].mode = 0;
+                    break;
+                }
+                size_t k = net_win_nb_hash(net_win_nb_tab[j].sock, mask);
+                if ((i <= j) ? (k <= i || k > j) : (k <= i && k > j)) {
+                    net_win_nb_tab[i] = net_win_nb_tab[j];
+                    i = j;
+                }
+            }
+            net_win_nb_len--;
+            return;
+        }
+        i = (i + 1) & mask;
+    }
 }
 
 static void net_win_nb_set(SOCKET s, int on) {
     AcquireSRWLockExclusive(&net_win_nb_lock);
-    size_t idx = net_win_nb_len;
-    for (size_t i = 0; i < net_win_nb_len; ++i) {
-        if (net_win_nb_list[i] == s) {
-            idx = i;
-            break;
-        }
-    }
     if (on) {
-        if (idx == net_win_nb_len) {
-            if (net_win_nb_len == net_win_nb_cap) {
-                size_t nc = net_win_nb_cap ? net_win_nb_cap * 2 : 32;
-                SOCKET* nl = (SOCKET*)realloc(net_win_nb_list, nc * sizeof(SOCKET));
-                if (nl) {
-                    net_win_nb_list = nl;
-                    net_win_nb_cap = nc;
-                }
-            }
-            if (net_win_nb_len < net_win_nb_cap) net_win_nb_list[net_win_nb_len++] = s;
-        }
-    } else if (idx < net_win_nb_len) {
-        net_win_nb_list[idx] = net_win_nb_list[--net_win_nb_len];
+        net_win_nb_put_locked(s, 2);
+    } else {
+        net_win_nb_del_locked(s);
     }
     ReleaseSRWLockExclusive(&net_win_nb_lock);
 }
 
 static int net_win_enter_nb(SOCKET s) {
-    if (!pa_vt_active() || net_win_is_nb(s)) return 0;
+    if (!net_win_fastio()) {
+        if (!pa_vt_active() || net_win_nb_get(s) == 2) return 0;
+        u_long one = 1u;
+        if (ioctlsocket(s, FIONBIO, &one) != 0) return 0;
+        return 1;
+    }
+    uint8_t mode = net_win_nb_get(s);
+    if (!pa_vt_active()) {
+        if (mode == 1) {
+            u_long zero = 0u;
+            AcquireSRWLockExclusive(&net_win_nb_lock);
+            if (net_win_nb_get_locked(s) == 1) {
+                net_win_nb_del_locked(s);
+                (void)ioctlsocket(s, FIONBIO, &zero);
+            }
+            ReleaseSRWLockExclusive(&net_win_nb_lock);
+        }
+        return 0;
+    }
+    if (mode == 1) return 1;
+    if (mode == 2) return 0;
     u_long one = 1u;
     if (ioctlsocket(s, FIONBIO, &one) != 0) return 0;
-    return 1;
+    int owned = 1;
+    AcquireSRWLockExclusive(&net_win_nb_lock);
+    uint8_t cur = net_win_nb_get_locked(s);
+    if (cur == 2) {
+        owned = 0;
+    } else {
+        net_win_nb_put_locked(s, 1);
+    }
+    ReleaseSRWLockExclusive(&net_win_nb_lock);
+    return owned;
 }
 
 static void net_win_reassert_nb(SOCKET s, int entered) {
-    if (!entered) return;
+    if (!entered || net_win_fastio()) return;
     u_long one = 1u;
     (void)ioctlsocket(s, FIONBIO, &one);
 }
 
 static void net_win_leave_nb(SOCKET s, int entered) {
-    if (!entered) return;
+    if (!entered || net_win_fastio()) return;
     u_long zero = 0u;
     (void)ioctlsocket(s, FIONBIO, &zero);
 }

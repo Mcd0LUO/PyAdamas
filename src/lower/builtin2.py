@@ -954,7 +954,10 @@ def gen_tuple_unpack(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) ->
         elif list_src:
             et = le
         iv: int = e_const_int(m, f, i)
-        ev: int = e_index_get(m, f, v, iv, et)
+        unchk: int = 0
+        if m.options.level >= 1 and tuple_src == 1 and not variadic and i < len(ets):
+            unchk = 1
+        ev: int = e_index_get_opt(m, f, v, iv, et, unchk)
         gen_assign_to(m, f, env, tg.kids[i], ev, et)
         if et == IR_EXC and tg.kids[i].head[0:5] == "Name(":
             exc_target: str = head_args(tg.kids[i].head)

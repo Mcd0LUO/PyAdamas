@@ -282,7 +282,7 @@ def pa_list_fill(l: ptr[PaList], v: int, n: int, heap: int) -> None:
         i += 1
 
 
-def pa_list_copy_range(dst: ptr[PaList], src: ptr[PaList], lo: int, hi: int, heap: int) -> None:
+def list_copy_range_slow(dst: ptr[PaList], src: ptr[PaList], lo: int, hi: int, heap: int) -> None:
     di: int = dst
     si: int = src
     if lo >= 0 and lo <= hi and hi <= src.len:

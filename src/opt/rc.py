@@ -545,12 +545,251 @@ def rc_borrow_tuple_locals(f: IRFunc, analyses: FunctionAnalyses) -> int:
     return count
 
 
+# Eliminate pa_rc_inc/pa_rc_dec pairs for read-only local copies of immutable
+# parameter fields (e.g. b = self.b where recv_ty.off is only written in __init__).
+RC_BORROW_RO_RTS: list[str] = [
+    "pa_bytes_at", "pa_bytes_at_h", "pa_bytes_method", "pa_bytes_slice",
+    "pa_buffer_get_f64", "pa_buffer_get_i64",
+    "pa_buffer_get_f64_h", "pa_buffer_get_i64_h",
+]
+
+
+def rc_immutable_field_muts(m: IRModule) -> tuple[bool, set[str]]:
+    muts: set[str] = set()
+    has_vcall: bool = False
+    all_offs: set[str] = set()
+    for fn in m.funcs:
+        is_init: bool = fn.label.find("___init__") >= 0
+        self_slot: int = fn.params[0].slot if (is_init and len(fn.params) >= 1) else -1
+        nv: int = ir_func_vreg_count(fn)
+        vt: list[str] = []
+        i: int = 0
+        while i < nv:
+            vt.append("")
+            i += 1
+        for blk in fn.blocks:
+            for ins in blk.insts:
+                if ins.dst >= 0 and ins.dst < nv:
+                    vt[ins.dst] = ins.typ
+        for blk in fn.blocks:
+            fresh: set[int] = set()
+            for ins in blk.insts:
+                if ins.op == "call.rt":
+                    nm: str = rc_rt_name(ins)
+                    if nm in ("pa_dyn_set_attr", "pa_attr_set", "pa_attr_del",
+                              "pa_attr_dict_view", "pa_dylib_load"):
+                        return (False, muts)
+                elif ins.op == "call.extern":
+                    return (False, muts)
+                elif ins.op == "call" or ins.op == "vcall" or ins.op == "super.vcall":
+                    has_vcall = True
+                elif ins.op == "func.addr" or ins.op == "func.code":
+                    ci: int = ins.operands.function
+                    if ci >= 0 and ci < len(m.funcs) and m.funcs[ci].label.find("___init__") >= 0:
+                        return (False, muts)
+                elif ins.op == "call.direct":
+                    ci = ins.operands.function
+                    if ci >= 0 and ci < len(m.funcs):
+                        clbl: str = m.funcs[ci].label
+                        if clbl.find("___init__") >= 0 and fn.label.find("__pa_new_") < 0:
+                            return (False, muts)
+                elif ins.op == "field.set":
+                    recv_v: int = ins.uses[0] if len(ins.uses) >= 1 else -1
+                    is_fresh: bool = recv_v in fresh
+                    is_self_init: bool = (self_slot >= 0 and dh_slot_of(fn, recv_v) == self_slot)
+                    if not is_fresh and not is_self_init:
+                        off: int = ins.operands.offset
+                        all_offs.add("*:" + str(off))
+                        rt_ty: str = ""
+                        if recv_v >= 0 and recv_v < nv:
+                            rt_ty = vt[recv_v]
+                        if rt_ty == "" or rt_ty == "unknown":
+                            muts.add("*:" + str(off))
+                        else:
+                            muts.add(rt_ty + ":" + str(off))
+                if len(fresh) > 0:
+                    ui: int = 0
+                    while ui < len(ins.uses):
+                        uv: int = ins.uses[ui]
+                        if uv in fresh:
+                            keep: bool = False
+                            if ui == 0 and (ins.op == "field.get" or ins.op == "field.set"):
+                                keep = True
+                            elif ins.op == "len":
+                                keep = True
+                            elif ins.op == "call.rt" and rc_rt_name(ins) in ("pa_rc_temp", "pa_rc_inc"):
+                                keep = True
+                            if not keep:
+                                fresh.discard(uv)
+                        ui += 1
+                    if ins.dst >= 0:
+                        fresh.discard(ins.dst)
+                if ins.op == "obj.new" and ins.dst >= 0:
+                    fresh.add(ins.dst)
+    if has_vcall:
+        return (True, all_offs)
+    return (True, muts)
+
+
+def rc_field_borrow_function(f: IRFunc, muts: set[str]) -> int:
+    if ir_func_has_handlers(f) == 1 or len(f.params) == 0:
+        return 0
+    ns: int = len(f.slot_tys)
+    if ns <= 0:
+        return 0
+    pslots: set[int] = set()
+    for p in f.params:
+        if p.slot >= 0 and p.slot < ns:
+            pslots.add(p.slot)
+    addr_taken: list[int] = ir_zero_list(ns)
+    slot_written: list[int] = ir_zero_list(ns)
+    for blk in f.blocks:
+        for ins in blk.insts:
+            if ins.op == "slot.addr" and ins.operands.slot >= 0 and ins.operands.slot < ns:
+                addr_taken[ins.operands.slot] = 1
+            elif ins.op == "store.slot" and ins.operands.slot >= 0 and ins.operands.slot < ns:
+                slot_written[ins.operands.slot] += 1
+    cm: tuple[list[int], list[int]] = dh_bump_const_map(f)
+    has_c: list[int] = cm[0]
+    vals_c: list[int] = cm[1]
+    deleted: int = 0
+    nb: int = len(f.blocks)
+    bi: int = 0
+    while bi < nb:
+        insts: list[IRInst] = f.blocks[bi].insts
+        k: int = 0
+        while k + 2 < len(insts):
+            fg: IRInst = insts[k]
+            inc_i: IRInst = insts[k + 1]
+            if (fg.op != "field.get" or inc_i.op != "call.rt" or
+                    rc_rt_name(inc_i) != "pa_rc_inc" or len(fg.uses) != 1 or
+                    len(inc_i.uses) != 1 or inc_i.uses[0] != fg.dst or fg.dst < 0):
+                k += 1
+                continue
+            st_pos: int = -1
+            old_ld_pos: int = -1
+            old_dec_pos: int = -1
+            c2: IRInst = insts[k + 2]
+            if c2.op == "store.slot" and len(c2.uses) == 1 and c2.uses[0] == fg.dst:
+                st_pos = k + 2
+            elif (k + 4 < len(insts) and c2.op == "load.slot" and c2.dst >= 0 and
+                  insts[k + 3].op == "store.slot" and
+                  insts[k + 3].operands.slot == c2.operands.slot and
+                  len(insts[k + 3].uses) == 1 and insts[k + 3].uses[0] == fg.dst and
+                  insts[k + 4].op == "call.rt" and rc_rt_name(insts[k + 4]) == "pa_rc_dec" and
+                  len(insts[k + 4].uses) == 1 and insts[k + 4].uses[0] == c2.dst and
+                  dh_only_used_by(f, c2.dst, bi, [k + 2, k + 4])):
+                st_pos = k + 3
+                old_ld_pos = k + 2
+                old_dec_pos = k + 4
+            if st_pos < 0:
+                k += 1
+                continue
+            st_i: IRInst = insts[st_pos]
+            ps: int = dh_slot_of(f, fg.uses[0])
+            if ps not in pslots or addr_taken[ps] != 0 or slot_written[ps] != 0:
+                k += 1
+                continue
+            rty: str = f.slot_tys[ps]
+            off: int = fg.operands.offset
+            if ("*:" + str(off)) in muts or (rty + ":" + str(off)) in muts:
+                k += 1
+                continue
+            s_loc: int = st_i.operands.slot
+            if s_loc < 0 or s_loc >= ns or addr_taken[s_loc] != 0 or s_loc in pslots:
+                k += 1
+                continue
+            # Require s_loc to have only this store and optional const 0 stores,
+            # and every load.slot s_loc to be used strictly read-only or by pa_rc_dec.
+            s_ok: bool = True
+            decs: list[tuple[int, int, int]] = []
+            bj: int = 0
+            while bj < nb and s_ok:
+                binsts: list[IRInst] = f.blocks[bj].insts
+                j: int = 0
+                while j < len(binsts):
+                    if bj == bi and j == old_ld_pos:
+                        j += 1
+                        continue
+                    y: IRInst = binsts[j]
+                    if y.op == "store.slot" and y.operands.slot == s_loc:
+                        if bj == bi and j == st_pos:
+                            pass
+                        elif len(y.uses) == 1 and y.uses[0] >= 0 and y.uses[0] < len(has_c) and has_c[y.uses[0]] == 1 and vals_c[y.uses[0]] == 0:
+                            pass
+                        else:
+                            s_ok = False
+                            break
+                    elif y.op == "load.slot" and y.operands.slot == s_loc and y.dst >= 0:
+                        if j + 1 < len(binsts):
+                            nx: IRInst = binsts[j + 1]
+                            if nx.op == "call.rt" and rc_rt_name(nx) == "pa_rc_dec" and len(nx.uses) == 1 and nx.uses[0] == y.dst and dh_only_used_by(f, y.dst, bj, [j, j + 1]):
+                                decs.append((bj, j, j + 1))
+                                j += 2
+                                continue
+                        # Otherwise allow only read-only uses of y.dst anywhere in f.
+                        u_ok: bool = True
+                        b2: int = 0
+                        while b2 < nb and u_ok:
+                            for z in f.blocks[b2].insts:
+                                for ui in range(len(z.uses)):
+                                    if z.uses[ui] == y.dst:
+                                        if z.op == "len" or z.op == "field.get":
+                                            pass
+                                        elif z.op == "call.rt" and ui == 0 and rc_rt_name(z) in RC_BORROW_RO_RTS:
+                                            pass
+                                        elif z.op == "call.rt" and ui == 1 and rc_rt_name(z) == "pa_dict_bump_bytes_range":
+                                            pass
+                                        else:
+                                            u_ok = False
+                                            break
+                                if not u_ok:
+                                    break
+                            b2 += 1
+                        if not u_ok:
+                            s_ok = False
+                            break
+                    j += 1
+                bj += 1
+            if not s_ok or len(decs) == 0:
+                k += 1
+                continue
+            # Remove matching pa_rc_dec(+single-use load.slot) and pa_rc_inc.
+            drop_map: dict[int, list[int]] = {}
+            drop_map[bi] = [k + 1]
+            if old_ld_pos >= 0:
+                drop_map[bi].append(old_ld_pos)
+                drop_map[bi].append(old_dec_pos)
+            for db, dld, ddec in decs:
+                if db not in drop_map:
+                    drop_map[db] = []
+                drop_map[db].append(dld)
+                drop_map[db].append(ddec)
+            for db in drop_map:
+                ds: list[int] = drop_map[db]
+                src_l: list[IRInst] = f.blocks[db].insts
+                dst_l: list[IRInst] = []
+                ii: int = 0
+                while ii < len(src_l):
+                    if dh_pos_in(ds, ii) == 0:
+                        dst_l.append(src_l[ii])
+                    ii += 1
+                f.blocks[db].insts = dst_l
+            deleted += 1 + len(decs)
+            insts = f.blocks[bi].insts
+            k = 0
+            continue
+        bi += 1
+    return deleted
+
+
 def opt_pass_rc_redundant_pairs(m: IRModule) -> list[int]:
-    """Cancel redundant retain/release pairs and borrow straight-line tuple reads.
+    """Cancel redundant retain/release pairs and borrow straight-line tuple/field reads.
 
     Mutates ``m`` in place and updates ``m.stats.rc_pair``. Returns
     ``[deleted, 0, 0, changed_funcs]``; reduces runtime RC traffic.
     """
+    fb_ok, muts = rc_immutable_field_muts(m)
     deleted: int = 0
     changed_funcs: int = 0
     fi: int = 0
@@ -560,6 +799,11 @@ def opt_pass_rc_redundant_pairs(m: IRModule) -> list[int]:
         if n > 0:
             analyses.invalidate_values()
         n += rc_borrow_tuple_locals(m.funcs[fi], analyses)
+        if fb_ok:
+            nb_del: int = rc_field_borrow_function(m.funcs[fi], muts)
+            if nb_del > 0:
+                analyses.invalidate_values()
+                n += nb_del
         if n > 0:
             changed_funcs += 1
         deleted += n

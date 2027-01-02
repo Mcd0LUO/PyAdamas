@@ -46,15 +46,7 @@ live here.
 | Document | What it covers | Main sources |
 |---|---|---|
 | [Architecture](design/architecture.md) | Compiler pipeline, source layout, stage boundaries, and key trade-offs | `src/`, `bootstrap/`, `tools/selfhost_manifest.py` |
-| [P0 cross-stage review](design/p0-review.md) | Optimization, IR verification, type checking, ownership and exception flow (中文) | `src/opt/`, `src/ir/`, `src/typecheck/`, `src/lower/`, `runtime/` |
-| [P1 cross-stage review](design/p1-review.md) | Driver, bootstrap, runtime ABI, concurrency, LTO/PGO, C FFI and modules (中文) | `src/`, `bootstrap/`, `runtime/` |
-| [P2 ecosystem review](design/p2-review.md) | Stdlib behavior, signature drift, CI, release, tooling, compiler costs and integration contracts (中文) | `stdlib/`, `tools/`, `.github/workflows/`, `src/driver/` |
-| [Frontend review](design/frontend-review.md) | Literal precision, lazy evaluation, scope and syntax validation; status and evidence | `src/frontend/`, `src/typecheck/` |
-| [Lower architecture review](design/lower-review.md) | Semantic decisions, emission boundaries, migration and verification; design-only plan | `src/lower/`, `src/shared/`, `src/driver/` |
-| [Backend review](design/backend-review.md) | Branch semantics, constant proofs, machine ABI and emission probes; status and evidence | `src/backend/`, `src/driver/` |
-| [Cross-platform review](design/platform-review.md) | Target selection, ABI boundaries and Win64 incremental builds; status and design plan | `src/backend/`, `src/driver/`, `runtime/` |
 | [Runtime](design/runtime.md) | Object layout, RC header, ABI conventions, function table, memory model, and containers | `runtime/rt_*.c` |
-| [Runtime review](design/runtime-review.md) | Correctness fixes and module split plan; status and evidence | `runtime/`, `CMakeLists.txt` |
 | [Zero-cost exceptions](design/exceptions.md) | LSDA/personality design, unwinding contract, and phased implementation | `runtime/rt_eh.c`, `runtime/rt_personality.c`, `tests/exc/`, `tools/lsda_ref/` |
 | [Garbage collection](design/gc.md) | RC + cycle collector, concurrent cycle GC design, incremental marking, and Go GC study notes | `runtime/rt_rc.c`, `runtime/rt_gc.c`, `runtime/selfhost/` |
 | [Virtual threads](design/vthread.md) | M=1 cooperative stackful threads, context switching, and GC across stacks | `runtime/rt_vthread.c`, `src/lower/vthread.py` |
@@ -65,10 +57,9 @@ live here.
 | [Dynamic call lowering](design/m3-dynamic-call.md) | Dynamic method call lowering and inline caching | `src/lower/` |
 | [LTO](design/lto.md) | Cross-module LTO for closed-world entry-import subsets | `src/driver/lto.py` |
 | [PGO](design/pgo.md) | Offline profile-guided optimization for SysV O2/O3 | `src/`, `tools/` |
-| [Compiler style refactor](design/compiler-style-refactor.md) | Long-function refactoring measurements and compiler size/compile-time data | `src/` |
 | [Compiler structure](design/compiler-structure.md) | Generated snapshot of compiler structure (line counts, call edges, duplicate candidates) | `src/` |
 | [Roadmap](design/roadmap.md) | Long-term priorities, phases, and acceptance rules | - |
-| [Frontier compiler assessment](design/frontier-assessment.md) | Frontier capability map, PyAdamas status, and suggested bets (中文) | `src/`, `bench/`, `docs/` |
+| [Generalization dependencies](design/generalization-dependencies.md) | P39-P45 generalization directions, prerequisite guards, and exploratory probes | `src/opt/`, `src/backend/`, `docs/design/` |
 
 ## Development
 
@@ -76,7 +67,6 @@ live here.
 |---|---|
 | [Development guide](development/development.md) | Environment, build, tests, debugging, style, and extension checklist |
 | [Testing and gates](development/testing.md) | Command tiers, reports, native Windows `--win64`, semantic diff, and CI |
-| [Gate efficiency review](development/gate-review.md) | Focused regression selection, evidence checks and scheduling experiments; status and evidence |
 | [Debugging](development/debugging.md) | Allocator debugging switches, canaries, guard pages, and ASan |
 | [Semantics audit](development/semantics-audit.md) | Methodology for exhaustive differential testing and semantic fixes |
 

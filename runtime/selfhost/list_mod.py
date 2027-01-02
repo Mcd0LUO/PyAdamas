@@ -227,7 +227,7 @@ def list_buf_grow(l: int, ncap: int) -> int:
     return nd
 
 
-def list_destroy(p: int) -> None:
+def list_destroy_slow(p: int) -> None:
     ek = _rd64(p + 24)
     ln = _rd64(p + 0)
     data = _rd64(p + 16)
@@ -303,7 +303,7 @@ def list_gc_release(p: int) -> None:
         i += 1
 
 
-def pa_list_new(cap: int, elem_kind: int) -> int:
+def list_new_slow(cap: int, elem_kind: int) -> int:
     if cap < 0:
         rt.panic_c("negative list capacity")
     if elem_kind < 0 or elem_kind > 4:
@@ -555,7 +555,7 @@ def pa_list_inplace_repeat(l: int, n: int) -> None:
 def pa_list_copy(src: int) -> int:
     ln = _rd64(src + 0)
     ek = _rd64(src + 24)
-    l = pa_list_new(ln, ek)
+    l = rt.pa_list_new(ln, ek)
     pa_list_extend(l, src)
     return l
 
@@ -565,7 +565,7 @@ def pa_list_reversed(src: int) -> int:
     sk = _rd64(src + 24)
     sow = _list_own_kind(sk)
     skh = _list_kind_heap(sk)
-    l = pa_list_new(n, sk)
+    l = rt.pa_list_new(n, sk)
     sd = _rd64(src + 16)
     i = n - 1
     while i >= 0:

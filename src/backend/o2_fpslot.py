@@ -382,3 +382,310 @@ def fpslot_preserved_by_index(f: Func, bi: int, i: int) -> bool:
         if f.vtypes[ins.uses[0]] == "str":
             return False
     return True
+
+
+def fpsd_def_in_block(b: Block, v: int) -> int:
+    i: int = 0
+    while i < len(b.insts):
+        if b.insts[i].dst == v:
+            return i
+        i += 1
+    return -1
+
+
+def fpsd_is_d(b: Block, d_v: int, d_slot: int, v0: int) -> bool:
+    if v0 == d_v:
+        return True
+    if d_slot >= 0:
+        di0: int = fpsd_def_in_block(b, v0)
+        return di0 >= 0 and b.insts[di0].op == "load.slot" and b.insts[di0].sidx == d_slot
+    return False
+
+
+def fpsd_inv_op(f: Func, st: EmitState, v: int, bi: int, cond_bi: int,
+                i_slot: int, is_fp: int) -> str:
+    if v < 0 or v >= f.nv:
+        return ""
+    if f.def_count[v] == 1:
+        db: int = f.def_block[v]
+        dp: int = f.def_pos[v]
+        if db >= 0 and db < len(f.blocks):
+            pos: int = dp
+            k: int = 0
+            while k < db:
+                pos -= len(f.blocks[k].insts)
+                k += 1
+            if pos >= 0 and pos < len(f.blocks[db].insts):
+                di: Inst = f.blocks[db].insts[pos]
+                if is_fp == 0 and di.op == "const.int":
+                    iv: int = di.ival
+                    if iv >= -2147483648 and iv <= 2147483647:
+                        return "$" + str(iv)
+                    return ""
+                if di.op == "load.slot" and di.sidx >= 0 and di.sidx < f.n_named:
+                    if di.sidx != i_slot:
+                        sm: str = slot_mop(f, di.sidx)
+                        if sm != "" and sm not in ("%rax", "%rcx", "%rdx", "%r8", "%r9", "%r10", "%r11", "%xmm0", "%xmm1", "%xmm2", "%xmm3", "%xmm5"):
+                            return sm
+                    return ""
+        if db == bi or db == cond_bi:
+            return ""
+    if f.def_block[v] == bi or f.def_block[v] == cond_bi:
+        return ""
+    op: str = vreg_mop(f, v)
+    if op == "" or op in ("%rax", "%rcx", "%rdx", "%r8", "%r9", "%r10", "%r11", "%xmm0", "%xmm1", "%xmm2", "%xmm3", "%xmm5"):
+        return ""
+    return op
+
+
+def o2_fp_sqrt_div_sum_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
+    # Strict-IEEE 4-lane AVX2 / 2-lane SSE2 batching for:
+    #   while i < limit (or <= limit): d = float(i); s = s +/- sqrt(d) / (d + c); i += 1
+    # Computes sqrt/div lanes in parallel, then adds into s strictly left-to-right.
+    if m.plan.opt2 != 1 or f.is_gen != 0 or f.is_gen_wrapper != 0:
+        return 0
+    if m.tags_on == 1 or m.types.tagged == 1:
+        return 0
+    if f.idx >= 0 and f.idx < len(m.handler_flags) and m.handler_flags[f.idx] != 0:
+        return 0
+    ins: list[Inst] = b.insts
+    nins: int = len(ins)
+    if nins < 8 or nins > 20:
+        return 0
+    if ins[nins - 1].op != "jump":
+        return 0
+    cond_bi: int = ins[nins - 1].tgt
+    if cond_bi < 0 or cond_bi >= len(f.blocks) or cond_bi == bi:
+        return 0
+    cins: list[Inst] = f.blocks[cond_bi].insts
+    if len(cins) != 3:
+        return 0
+    if cins[0].op != "load.slot" or cins[1].op not in ("cmp.lt", "cmp.le") or cins[2].op != "branch":
+        return 0
+    is_le: int = 1 if cins[1].op == "cmp.le" else 0
+    i_slot: int = cins[0].sidx
+    if i_slot < 0 or i_slot >= f.n_named or f.slot_ty[i_slot] != "int":
+        return 0
+    if len(cins[1].uses) != 2 or cins[1].uses[0] != cins[0].dst:
+        return 0
+    if len(cins[2].uses) != 1 or cins[2].uses[0] != cins[1].dst or cins[2].tgt != bi:
+        return 0
+    i_mop: str = slot_mop(f, i_slot)
+    if i_mop == "" or i_mop in ("%rax", "%rcx", "%rdx", "%r8", "%r9", "%r10", "%r11"):
+        return 0
+    limit_op: str = fpsd_inv_op(f, st, cins[1].uses[1], bi, cond_bi, i_slot, 0)
+    if limit_op == "":
+        return 0
+    # Scan body ops.
+    sqrt_i: int = -1
+    div_i: int = -1
+    conv_i: int = -1
+    store_d: int = -1
+    store_s: int = -1
+    store_i: int = -1
+    k: int = 0
+    while k < nins - 1:
+        x: Inst = ins[k]
+        if x.op == "call.rt":
+            if x.rt != "pa_math_sqrt" or len(x.uses) != 1 or x.dst < 0 or sqrt_i >= 0:
+                return 0
+            sqrt_i = k
+        elif x.op == "convert":
+            if x.typ != "float" or len(x.uses) != 1 or x.dst < 0 or conv_i >= 0:
+                return 0
+            conv_i = k
+        elif x.op == "bin.div":
+            if x.typ != "float" or len(x.uses) != 2 or x.dst < 0 or div_i >= 0:
+                return 0
+            div_i = k
+        elif x.op == "store.slot":
+            if len(x.uses) != 1 or x.sidx < 0 or x.sidx >= f.n_named:
+                return 0
+            if x.sidx == i_slot:
+                if store_i >= 0:
+                    return 0
+                store_i = k
+            elif f.slot_ty[x.sidx] == "float":
+                di_s: int = fpsd_def_in_block(b, x.uses[0])
+                if di_s >= 0 and ins[di_s].op == "convert":
+                    if store_d >= 0:
+                        return 0
+                    store_d = k
+                else:
+                    if store_s >= 0:
+                        return 0
+                    store_s = k
+            else:
+                return 0
+        elif x.op not in ("load.slot", "const.int", "bin.add", "bin.sub"):
+            return 0
+        k += 1
+    if sqrt_i < 0 or div_i < 0 or conv_i < 0 or store_s < 0 or store_i < 0:
+        return 0
+    if store_i < store_s:
+        return 0
+    s_slot: int = ins[store_s].sidx
+    d_slot: int = ins[store_d].sidx if store_d >= 0 else -1
+    if s_slot == d_slot or s_slot == i_slot or d_slot == i_slot:
+        return 0
+    s_mop: str = slot_mop(f, s_slot)
+    if s_mop == "" or s_mop in ("%xmm0", "%xmm1", "%xmm2", "%xmm3", "%xmm5"):
+        return 0
+    # Verify convert takes load.slot(i_slot).
+    ci_u: int = fpsd_def_in_block(b, ins[conv_i].uses[0])
+    if ci_u < 0 or ins[ci_u].op != "load.slot" or ins[ci_u].sidx != i_slot:
+        return 0
+    d_v: int = ins[conv_i].dst
+    # Verify sqrt(d).
+    if not fpsd_is_d(b, d_v, d_slot, ins[sqrt_i].uses[0]):
+        return 0
+    # Verify div(sqrt(d), d + c).
+    if ins[div_i].uses[0] != ins[sqrt_i].dst:
+        return 0
+    den_i: int = fpsd_def_in_block(b, ins[div_i].uses[1])
+    if den_i < 0 or ins[den_i].op != "bin.add" or ins[den_i].typ != "float" or len(ins[den_i].uses) != 2:
+        return 0
+    c_v: int = -1
+    if fpsd_is_d(b, d_v, d_slot, ins[den_i].uses[0]):
+        c_v = ins[den_i].uses[1]
+    elif fpsd_is_d(b, d_v, d_slot, ins[den_i].uses[1]):
+        c_v = ins[den_i].uses[0]
+    else:
+        return 0
+    c_op: str = fpsd_inv_op(f, st, c_v, bi, cond_bi, i_slot, 1)
+    if c_op == "" or c_op == s_mop:
+        return 0
+    # Verify s = s +/- div_res.
+    acc_i: int = fpsd_def_in_block(b, ins[store_s].uses[0])
+    if acc_i < 0 or ins[acc_i].op not in ("bin.add", "bin.sub") or ins[acc_i].typ != "float" or len(ins[acc_i].uses) != 2:
+        return 0
+    is_sub: int = 1 if ins[acc_i].op == "bin.sub" else 0
+    s_ld_i: int = fpsd_def_in_block(b, ins[acc_i].uses[0])
+    if s_ld_i < 0 or ins[s_ld_i].op != "load.slot" or ins[s_ld_i].sidx != s_slot:
+        return 0
+    if ins[acc_i].uses[1] != ins[div_i].dst:
+        return 0
+    # Verify i = i + 1.
+    inc_i: int = fpsd_def_in_block(b, ins[store_i].uses[0])
+    if inc_i < 0 or ins[inc_i].op != "bin.add" or len(ins[inc_i].uses) != 2:
+        return 0
+    il_i: int = fpsd_def_in_block(b, ins[inc_i].uses[0])
+    if il_i < 0 or ins[il_i].op != "load.slot" or ins[il_i].sidx != i_slot:
+        return 0
+    one_v: int = ins[inc_i].uses[1]
+    if one_v < 0 or one_v >= len(f.cdef_val) or f.cdef_val[one_v] != 1:
+        return 0
+    # Ensure d_slot is not read outside bi (if written, update at exit isn't needed).
+    if d_slot >= 0:
+        for bb in f.blocks:
+            if bb.blk == bi:
+                continue
+            for ui in bb.insts:
+                if ui.op == "load.slot" and ui.sidx == d_slot:
+                    return 0
+    # Ensure no body vreg escapes.
+    for x2 in ins:
+        if x2.dst >= 0:
+            if x2.dst in (ins[sqrt_i].dst, ins[div_i].dst, ins[den_i].dst, ins[acc_i].dst):
+                if f.use_count[x2.dst] != 1:
+                    return 0
+    # Emit AVX2 (4-wide) / SSE2 (2-wide) strict-IEEE loop using only ymm0-3, xmm5, rax, rcx.
+    slow: str = fresh_label(st, "fpsdslow")
+    c_off: str = fresh_label(st, "fpsdoff")
+    c_s4: str = fresh_label(st, "fpsds4")
+    c_s2: str = fresh_label(st, "fpsds2")
+    avx_loop: str = fresh_label(st, "fpsdavx")
+    avx_end: str = fresh_label(st, "fpsdavxend")
+    sse_chk: str = fresh_label(st, "fpsdssechk")
+    sse_loop: str = fresh_label(st, "fpsdsse")
+    done: str = fresh_label(st, "fpsddone")
+    v_acc: str = "vsubsd" if is_sub == 1 else "vaddsd"
+    s_acc: str = "subsd" if is_sub == 1 else "addsd"
+    abi_ro_section_begin(st)
+    emit(st, "\t.p2align 5")
+    emit(st, c_off + ":")
+    emit(st, "\t.double 0.0, 1.0, 2.0, 3.0")
+    emit(st, c_s4 + ":")
+    emit(st, "\t.double 4.0, 4.0, 4.0, 4.0")
+    emit(st, c_s2 + ":")
+    emit(st, "\t.double 2.0, 2.0")
+    abi_ro_section_end(st)
+    emit(st, "\t# VECT fp_sqrt_div_sum: strict-IEEE parallel sqrt/div, left-to-right sum")
+    # Guard i0 >= 0, limit <= 2^52 - 4, count >= 2.
+    emit2(st, "movq", i_mop, "%rax")
+    emit2(st, "testq", "%rax", "%rax")
+    emit1(st, "js", slow)
+    emit2(st, "movq", limit_op, "%rcx")
+    emit1(st, "movabsq", "$4503599627370490, %rdx")
+    emit2(st, "cmpq", "%rdx", "%rcx")
+    emit1(st, "jg", slow)
+    emit2(st, "subq", "%rax", "%rcx")
+    emit1(st, "jo", slow)
+    if is_le == 1:
+        emit1(st, "incq", "%rcx")
+        emit1(st, "jo", slow)
+    emit2(st, "cmpq", "$2", "%rcx")
+    emit1(st, "jl", slow)
+    # Load running sum s -> xmm5, initial d = float(i0) -> xmm2, c -> xmm3.
+    move_fp(st, "%xmm5", s_mop)
+    emit2(st, "cvtsi2sdq", "%rax", "%xmm2")
+    move_fp(st, "%xmm3", c_op)
+    emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
+    emit1(st, "je", sse_chk)
+    emit2(st, "cmpq", "$4", "%rcx")
+    emit1(st, "jl", sse_chk)
+    emit2(st, "vbroadcastsd", "%xmm2", "%ymm2")
+    emit(st, "\tvaddpd " + c_off + "(%rip), %ymm2, %ymm2")
+    emit2(st, "vbroadcastsd", "%xmm3", "%ymm3")
+    emit(st, "\t.p2align 4")
+    emit(st, avx_loop + ":")
+    emit(st, "\tvsqrtpd %ymm2, %ymm0")
+    emit(st, "\tvaddpd %ymm3, %ymm2, %ymm1")
+    emit(st, "\tvdivpd %ymm1, %ymm0, %ymm0")
+    emit(st, "\tvaddpd " + c_s4 + "(%rip), %ymm2, %ymm2")
+    emit(st, "\tvextractf128 $1, %ymm0, %xmm1")
+    emit(st, "\t" + v_acc + " %xmm0, %xmm5, %xmm5")
+    emit(st, "\tvunpckhpd %xmm0, %xmm0, %xmm0")
+    emit(st, "\t" + v_acc + " %xmm0, %xmm5, %xmm5")
+    emit(st, "\t" + v_acc + " %xmm1, %xmm5, %xmm5")
+    emit(st, "\tvunpckhpd %xmm1, %xmm1, %xmm1")
+    emit(st, "\t" + v_acc + " %xmm1, %xmm5, %xmm5")
+    emit2(st, "addq", "$4", "%rax")
+    emit2(st, "subq", "$4", "%rcx")
+    emit2(st, "cmpq", "$4", "%rcx")
+    emit1(st, "jge", avx_loop)
+    emit(st, avx_end + ":")
+    emit(st, "\tvzeroupper")
+    emit(st, sse_chk + ":")
+    emit2(st, "cmpq", "$2", "%rcx")
+    emit1(st, "jl", done)
+    emit2(st, "unpcklpd", "%xmm2", "%xmm2")
+    emit2(st, "addpd", c_off + "(%rip)", "%xmm2")
+    emit2(st, "unpcklpd", "%xmm3", "%xmm3")
+    emit(st, "\t.p2align 4")
+    emit(st, sse_loop + ":")
+    emit2(st, "sqrtpd", "%xmm2", "%xmm0")
+    emit2(st, "movapd", "%xmm2", "%xmm1")
+    emit2(st, "addpd", "%xmm3", "%xmm1")
+    emit2(st, "divpd", "%xmm1", "%xmm0")
+    emit2(st, "addpd", c_s2 + "(%rip)", "%xmm2")
+    emit2(st, s_acc, "%xmm0", "%xmm5")
+    emit2(st, "unpckhpd", "%xmm0", "%xmm0")
+    emit2(st, s_acc, "%xmm0", "%xmm5")
+    emit2(st, "addq", "$2", "%rax")
+    emit2(st, "subq", "$2", "%rcx")
+    emit2(st, "cmpq", "$2", "%rcx")
+    emit1(st, "jge", sse_loop)
+    emit(st, done + ":")
+    move_fp(st, s_mop, "%xmm5")
+    emit2(st, "movq", "%rax", i_mop)
+    if d_slot >= 0:
+        d_mop: str = slot_mop(f, d_slot)
+        if d_mop != "":
+            emit1(st, "decq", "%rax")
+            emit2(st, "cvtsi2sdq", "%rax", "%xmm0")
+            move_fp(st, d_mop, "%xmm0")
+            emit1(st, "incq", "%rax")
+    emit1(st, "jmp", block_label(f.idx, cond_bi))
+    emit(st, slow + ":")
+    return 1

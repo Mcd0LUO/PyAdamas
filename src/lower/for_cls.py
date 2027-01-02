@@ -71,12 +71,12 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     # container/AnyIterList"; the latter's __iter__ result is pushed to the temp stack
     # as fresh by dunder_call, no extra ownership needed.
     it_ty: str = ity
-    if kind == 2 or kind == 4:
-        # bytes/deque materialize to list[int] and iterate as a normal list (element type int).
-        sym_x: str = "pa_bytes_to_list"
-        if kind == 4:
-            sym_x = "pa_deque_to_list"
-        xs: int = e_call_rt(m, f, sym_x, "list[int]", [it])
+    if kind == 2:
+        # Iterate bytes directly via pa_bytes_at instead of materializing a list[int].
+        ety = IR_INT
+    elif kind == 4:
+        # deque materializes to list[int] and iterates as a normal list (element type int).
+        xs: int = e_call_rt(m, f, "pa_deque_to_list", "list[int]", [it])
         rc_temp_push_borrowed(m, f, xs)
         it = xs
         ety = IR_INT
@@ -148,6 +148,8 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         ev = tuple_dynamic_get(m, f, sv, iv, ity)
     elif kind == 0 or kind == 3:
         ev = e_index_get(m, f, sv, iv, ety)
+    elif kind == 2:
+        ev = e_call_rt(m, f, "pa_bytes_at", IR_INT, [sv, iv])
     else:
         curp: int = e_slot_addr(m, f, cp)
         ev = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [sv, iv, curp])
@@ -336,7 +338,7 @@ def gen_for_iter_cont(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         gen_for_seq_iter(m, f, env, n, tg, it, it_ty, 1, IR_STR)
         return
     if it_ty == "bytes":
-        gen_for_seq_iter(m, f, env, n, tg, it, it_ty, 2, "")
+        gen_for_seq_iter(m, f, env, n, tg, it, it_ty, 2, IR_INT)
         return
     if ty_is_tuple_ty(it_ty) == 1:
         gen_for_seq_iter(m, f, env, n, tg, it, it_ty, 3,

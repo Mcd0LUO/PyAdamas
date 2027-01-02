@@ -884,7 +884,7 @@ def analyze_slot_regs(m: Module, f: Func, nv: int) -> None:
     # Default RA uses linear scan; PYADAMAS_NO_RA=1 keeps the frequency-based path.
     if m.plan.opt2 == 1 and f.is_gen == 0 and m.plan.linear_ra == 1:
         slot_reg = ra2_int_slots(m, f, addr_taken, hz)
-        k = ra2_n_saved(slot_reg)
+        k = ra2_n_saved(slot_reg, m.plan.abi)
     else:
         hot_s: list[int] = []
         hot_n: list[int] = []
@@ -929,11 +929,11 @@ def analyze_slot_regs(m: Module, f: Func, nv: int) -> None:
                     j = 0
             i += 1
         k = len(hot_s)
-        if k > MAX_SLOT_REGS:
-            k = MAX_SLOT_REGS
+        if k > m.plan.abi.max_slot_regs:
+            k = m.plan.abi.max_slot_regs
         i = 0
         while i < k:
-            slot_reg[hot_s[i]] = SLOT_REGS[i]
+            slot_reg[hot_s[i]] = m.plan.abi.slot_regs[i]
             i += 1
     f.slot_reg = slot_reg
     f.n_saved = k
@@ -942,7 +942,7 @@ def analyze_slot_regs(m: Module, f: Func, nv: int) -> None:
     else:
         i = 0
         while i < f.n_saved:
-            f.saved_regs.append(SLOT_REGS[i])
+            f.saved_regs.append(m.plan.abi.slot_regs[i])
             i += 1
     # Assign float homes before materializing the frame.
     o2_fpslot_analyze(m, f)

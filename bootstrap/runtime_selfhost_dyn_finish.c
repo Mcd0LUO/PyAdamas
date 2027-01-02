@@ -623,6 +623,7 @@ void pa_dyn_set_attr(void* obj, PyAdamasStr* name_s, int64_t value) {
                 }
                 int64_t old = *slot;
                 if (old == value) return;
+                pa_rc_track(obj);
                 pa_rc_inc_unknown(value);
                 *slot = value;
                 pa_rc_dec_unknown(old);

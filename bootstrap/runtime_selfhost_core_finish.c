@@ -1324,6 +1324,13 @@ static void rc_leaf_free(PyAdamasRc* h, void* p) {
     if (pa_rc_dtor_of(h)) pa_rc_dtor_of(h)(p);
     if (h->kind == PYADAMAS_RC_STR) str_pool_put(h);
     else if (h->kind == PYADAMAS_RC_CPYFLOAT) float_box_pool_put(h);
+    else if (h->kind == PYADAMAS_RC_DICT && h->size == (int64_t)sizeof(PyAdamasDict))
+        dict_pool_put(h);
+#if !PA_INST_POOL_OFF
+    else if (h->kind == PYADAMAS_RC_INSTANCE && inst_pool_put(h)) {
+        /* Instance blocks return to the slab pool. */
+    }
+#endif
     else PA_DBG_FREE(h);
 }
 
@@ -2351,6 +2358,8 @@ static void* rc_alloc_core(int64_t size, void (*dtor)(void*), void (*release)(vo
         gc_note_untracked();
         if (__builtin_expect(rc_index_off == 0 && rc_index_readonly == 0, 1))
             rc_index_put_hot(h);
+        else if (rc_index_off == 0)
+            rc_index_put_leaf(h);
     } else {
         h->marked = 0;
         rc_link(h);
@@ -2544,6 +2553,725 @@ void pa_import_module(int64_t* ready, void (*init)(void)) {
     if (!ready || !init || *ready) return;
     *ready = 1;
     init();
+}
+
+/* Fast scalar-int dict paths exported in place of the seed-compiled wrappers.
+   They mirror the Python fast path exactly and fall back to the Python slow
+   helpers exported by dict_mod.py when the fast preconditions do not hold. */
+extern int64_t dict_try_get_slow(PyAdamasDict* dp, int64_t key, int64_t* out);
+extern void dict_set_slow(PyAdamasDict* dp, int64_t key, int64_t val);
+extern void dict_bump_slow(PyAdamasDict* dp, int64_t key, int64_t default_v, int64_t delta);
+extern void list_copy_range_slow(PyAdamasList* dst, PyAdamasList* src, int64_t lo, int64_t hi, int64_t heap);
+extern int64_t list_new_slow(int64_t cap, int64_t elem_kind);
+extern void list_destroy_slow(void* p);
+
+static int64_t dict_try_get_fast_i64(PyAdamasDict* dp, int64_t key, int64_t* out) {
+    if (!dp || !out) return -1;
+    if (pa_any_stats_on != 0 || pa_nanbox_on != 0) return -1;
+    int32_t kk = dp->key_kind;
+    if (dp->hash_slot >= 0 || dp->eq_slot >= 0 || dp->packed_keys != 0) return -1;
+    int pure_int_key = (kk == 0 && dp->key_own == 0);
+    if (!pure_int_key && (key < 0 || key >= 65536 || !(kk == 0 || kk == 3))) return -1;
+    int64_t icap = (int64_t)dp->icap;
+    if (icap <= 0 || (icap & (icap - 1)) != 0) return -1;
+    const PyAdamasDictEntry* ent = dp->entries;
+    const int32_t* idx = dp->index;
+    if (!ent || !idx) return -1;
+    int64_t x = (key ^ ((key >> 30) & 0x3FFFFFFFFLL)) * (int64_t)0xbf58476d1ce4e5b9ULL;
+    x = (x ^ ((x >> 27) & 0x1FFFFFFFFFLL)) * (int64_t)0x94d049bb133111ebULL;
+    int64_t h = x ^ ((x >> 31) & 0x1FFFFFFFFLL);
+    if (h == 0) h = 1;
+    int64_t mask = icap - 1;
+    int32_t tag = (int32_t)((h >> 56) & 255);
+    int64_t i = h & mask;
+    int64_t steps = 0;
+    while (steps < icap) {
+        int32_t sl = idx[i];
+        if (sl == 0) return 0;
+        if (sl != -1) {
+            int64_t slv = (int64_t)sl;
+            if (((slv >> 24) & 255) == tag) {
+            int64_t e = (slv & 16777215) - 1;
+            const PyAdamasDictEntry* ep = &ent[e];
+            if (ep->hash == h) {
+                if (ep->key == key) {
+                    *out = ep->val;
+                    return 1;
+                }
+                return -1;
+            }
+            }
+        }
+        i = (i + 1) & mask;
+        steps += 1;
+    }
+    return -1;
+}
+
+int64_t pa_dict_try_get(PyAdamasDict* dp, int64_t key, int64_t* out) {
+    int64_t r = dict_try_get_fast_i64(dp, key, out);
+    if (r >= 0) return r;
+    return dict_try_get_slow(dp, key, out);
+}
+
+static int64_t dict_set_fast_i64(PyAdamasDict* dp, int64_t key, int64_t val) {
+    if (!dp) return -1;
+    if (pa_gc_incr_mark_fast != 0 || pa_any_stats_on != 0 || pa_nanbox_on != 0) return -1;
+    int32_t kk = dp->key_kind;
+    if (dp->hash_slot >= 0 || dp->eq_slot >= 0 || dp->packed_keys != 0) return -1;
+    int pure_int_kv = (kk == 0 && dp->key_own == 0 && dp->val_own == 0);
+    if (!pure_int_kv) {
+        if (key < 0 || key >= 65536 || val < 0 || !(kk == 0 || kk == 3)) return -1;
+        if (val >= 65536) {
+            int32_t vo0 = dp->val_own;
+            if (!(vo0 == 0 || (vo0 == 2 && !pa_unknown_is_heap(val)))) return -1;
+        }
+    }
+    int64_t icap = (int64_t)dp->icap;
+    if (icap <= 0 || (icap & (icap - 1)) != 0) return -1;
+    PyAdamasDictEntry* ent = dp->entries;
+    int32_t* idx = dp->index;
+    if (!ent || !idx) return -1;
+    if (dp->ord_len >= 0 && !dp->order) return -1;
+    int64_t x = (key ^ ((key >> 30) & 0x3FFFFFFFFLL)) * (int64_t)0xbf58476d1ce4e5b9ULL;
+    x = (x ^ ((x >> 27) & 0x1FFFFFFFFFLL)) * (int64_t)0x94d049bb133111ebULL;
+    int64_t h = x ^ ((x >> 31) & 0x1FFFFFFFFLL);
+    if (h == 0) h = 1;
+    int64_t mask = icap - 1;
+    int32_t tag = (int32_t)((h >> 56) & 255);
+    int64_t i = h & mask;
+    int64_t steps = 0;
+    while (steps < icap) {
+        int32_t sl = idx[i];
+        if (sl == 0) {
+            int64_t ln = dp->len;
+            int64_t itomb = (int64_t)dp->itomb;
+            int64_t nent = (int64_t)dp->nent;
+            int64_t cap = (int64_t)dp->cap;
+            int64_t tail = (int64_t)dp->tail;
+            if (dp->free_head < 0 && (ln + itomb + 1) * 3 < icap * 2 &&
+                nent >= 0 && nent < cap && (tail < 0 || tail < cap)) {
+                PyAdamasDictEntry* ep = &ent[nent];
+                ep->hash = h;
+                ep->key = key;
+                ep->val = val;
+                ep->prev = (int32_t)tail;
+                ep->next = -1;
+                if (tail >= 0) ent[tail].next = (int32_t)nent;
+                else dp->head = (int32_t)nent;
+                dp->tail = (int32_t)nent;
+                int64_t ord_len = (int64_t)dp->ord_len;
+                if (ord_len >= 0) {
+                    dp->order[ord_len] = (int32_t)nent;
+                    dp->ord_len = (int32_t)(ord_len + 1);
+                }
+                dp->nent = (int32_t)(nent + 1);
+                dp->len = ln + 1;
+                dp->version = dp->version + 1;
+                uint32_t packed = ((uint32_t)tag << 24) | ((uint32_t)(nent + 1) & 16777215u);
+                idx[i] = (int32_t)packed;
+                return 0;
+            }
+            return -1;
+        }
+        if (sl == -1) return -1;
+        int64_t slv = (int64_t)sl;
+        if (((slv >> 24) & 255) == tag) {
+            int64_t e = (slv & 16777215) - 1;
+            PyAdamasDictEntry* ep2 = &ent[e];
+            if (ep2->hash == h) {
+                if (ep2->key == key) {
+                    int32_t vo = dp->val_own;
+                    if (vo == 0 || (vo == 2 && ep2->val >= 0 && ep2->val < 65536)) {
+                        ep2->val = val;
+                        return 0;
+                    }
+                }
+                return -1;
+            }
+        }
+        i = (i + 1) & mask;
+        steps += 1;
+    }
+    return -1;
+}
+
+void pa_dict_set(PyAdamasDict* dp, int64_t key, int64_t val) {
+    if (dict_set_fast_i64(dp, key, val) >= 0) return;
+    dict_set_slow(dp, key, val);
+}
+
+void pa_dict_bump(PyAdamasDict* dp, int64_t key, int64_t default_v, int64_t delta) {
+    /* String-key bump fast path (cached key hash at key+16, pointer identity). */
+    if (dp && dp->key_kind == 1 && dp->hash_slot < 0 && dp->eq_slot < 0 &&
+        dp->packed_keys == 0 && pa_any_stats_on == 0 && pa_nanbox_on == 0 && key != 0) {
+        const int64_t* kw = (const int64_t*)(uintptr_t)key;
+        int64_t h = kw[2];
+        int64_t icap = (int64_t)dp->icap;
+        PyAdamasDictEntry* ent = dp->entries;
+        int32_t* idx = dp->index;
+        if (h != 0 && icap > 0 && (icap & (icap - 1)) == 0 && ent && idx) {
+            int64_t mask = icap - 1;
+            int32_t tag = (int32_t)((h >> 56) & 255);
+            int64_t i = h & mask;
+            int64_t steps = 0;
+            while (steps < icap) {
+                int32_t sl = idx[i];
+                if (sl == 0) break;
+                if (sl != -1) {
+                    int64_t slv = (int64_t)sl;
+                    if (((slv >> 24) & 255) == tag) {
+                        int64_t e = (slv & 16777215) - 1;
+                        PyAdamasDictEntry* ep = &ent[e];
+                        if (ep->hash == h && ep->key == key) {
+                            int64_t old = ep->val;
+                            int32_t vo = dp->val_own;
+                            if (vo == 0) {
+                                ep->val = old + delta;
+                                return;
+                            }
+                            if (vo == 2 && old >= 0 && old < 65536 &&
+                                delta >= -65535 && delta <= 65535) {
+                                int64_t nv = old + delta;
+                                if (nv >= 0 && nv < 65536) {
+                                    ep->val = nv;
+                                    return;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+                i = (i + 1) & mask;
+                steps += 1;
+            }
+        }
+    }
+    dict_bump_slow(dp, key, default_v, delta);
+}
+
+/* Flat non-heap list range copy: memcpy for in-capacity copies and the
+   empty-inline growth case; other shapes use the Python implementation. */
+void pa_list_copy_range(PyAdamasList* dst, PyAdamasList* src, int64_t lo, int64_t hi, int64_t heap) {
+    if (dst && src && heap == 0 && lo >= 0 && lo <= hi && hi <= src->len) {
+        int64_t n = hi - lo;
+        if (n == 0) return;
+        PyAdamasRc* dh = (PyAdamasRc*)(uintptr_t)dst - 1;
+        PyAdamasRc* sh = (PyAdamasRc*)(uintptr_t)src - 1;
+        if (dh->kind == PYADAMAS_RC_LIST && sh->kind == PYADAMAS_RC_LIST &&
+            dst->elem_kind == 0 && src->elem_kind == 0 &&
+            dst->heap_bits == NULL && dst->len >= 0 && dst->len <= dst->cap &&
+            src->data != NULL) {
+            int64_t dlen = dst->len;
+            if (dlen + n <= dst->cap && dst->data != NULL) {
+                memcpy(dst->data + dlen, src->data + lo, (size_t)n * sizeof(int64_t));
+                dst->len = dlen + n;
+                return;
+            }
+            if (dlen == 0 && dst->data == list_inline_at(dst)) {
+                int64_t ncap = dst->cap > 0 ? dst->cap : 4;
+                while (ncap < n) {
+                    if (ncap > (INT64_MAX / 2) / (int64_t)sizeof(int64_t)) {
+                        list_copy_range_slow(dst, src, lo, hi, heap);
+                        return;
+                    }
+                    ncap *= 2;
+                }
+                int64_t* nd = (int64_t*)malloc((size_t)ncap * sizeof(int64_t));
+                if (!nd) panic_c("out of memory");
+                dh->marked &= (uint8_t)~PYADAMAS_RC_ITUPLE;
+                memcpy(nd, src->data + lo, (size_t)n * sizeof(int64_t));
+                dst->data = nd;
+                dst->cap = ncap;
+                dst->len = n;
+                return;
+            }
+        }
+    }
+    list_copy_range_slow(dst, src, lo, hi, heap);
+}
+
+/* Container allocation/lifetime fast paths exported in place of the seed-compiled
+   Python wrappers; unusual shapes fall back to the Python slow helpers. */
+PyAdamasList* pa_list_new(int64_t cap, int64_t elem_kind) {
+    if (cap < 0 || elem_kind < 0 || elem_kind > 4) {
+        return (PyAdamasList*)(uintptr_t)list_new_slow(cap, elem_kind);
+    }
+    int untracked = (elem_kind == 0 || elem_kind == 4);
+    if (untracked && cap == 0 && pa_alloc_fast != 0) {
+        PyAdamasList* l = pa_list_inline8_alloc_fast();
+        l->len = 0;
+        l->elem_kind = elem_kind;
+        l->heap_bits = NULL;
+        l->bits_cap = 0;
+        return l;
+    }
+    if (cap <= 8) {
+        int64_t inl_cap = (cap >= 1 && cap <= 4) ? 4 : 8;
+        int64_t extra = (cap >= 1 && cap <= 4) ? 32 : 64;
+        PyAdamasList* l;
+        if (untracked) l = (PyAdamasList*)rc_alloc_untracked_ex(48, NULL, NULL, 1, extra);
+        else l = (PyAdamasList*)rc_alloc_ex(48, NULL, NULL, 1, extra);
+        l->len = 0;
+        l->cap = inl_cap;
+        l->data = list_inline_at(l);
+        l->elem_kind = elem_kind;
+        l->heap_bits = NULL;
+        l->bits_cap = 0;
+        return l;
+    }
+    PyAdamasList* l;
+    if (untracked) l = (PyAdamasList*)rc_alloc_untracked(48, NULL, NULL, 1);
+    else l = (PyAdamasList*)rc_alloc(48, NULL, NULL, 1);
+    int64_t* nd = (int64_t*)malloc((size_t)cap * sizeof(int64_t));
+    if (!nd) panic_c("out of memory");
+    l->len = 0;
+    l->cap = cap;
+    l->data = nd;
+    l->elem_kind = elem_kind;
+    l->heap_bits = NULL;
+    l->bits_cap = 0;
+    return l;
+}
+
+void list_destroy(void* p) {
+    if (p) {
+        PyAdamasList* l = (PyAdamasList*)p;
+        int64_t ek = l->elem_kind;
+        if ((ek == 0 || ek == 4) && !l->heap_bits) {
+            int64_t* data = l->data;
+            if (data && data != list_inline_at(l)) free(data);
+            return;
+        }
+    }
+    list_destroy_slow(p);
+}
+
+/* Integer and flat scalar-tuple sort fast paths exported in place of the
+   seed-compiled Python wrapper; other shapes fall back to list_sort_slow. */
+extern void list_sort_slow(int64_t l_addr, int64_t kind, int64_t desc_addr);
+
+static void pa_sort_i64_insert(int64_t* d, int64_t n) {
+    int64_t i = 1;
+    while (i < n) {
+        int64_t v = d[i];
+        int64_t j = i;
+        while (j > 0 && v < d[j - 1]) {
+            d[j] = d[j - 1];
+            j -= 1;
+        }
+        d[j] = v;
+        i += 1;
+    }
+}
+
+static void pa_sort_i64_heap(int64_t* d, int64_t n) {
+    int64_t start = n / 2 - 1;
+    while (start >= 0) {
+        int64_t root = start;
+        while (root * 2 + 1 < n) {
+            int64_t child = root * 2 + 1;
+            if (child + 1 < n && d[child] < d[child + 1]) child += 1;
+            if (d[root] < d[child]) {
+                int64_t t = d[root];
+                d[root] = d[child];
+                d[child] = t;
+                root = child;
+            } else {
+                break;
+            }
+        }
+        start -= 1;
+    }
+    int64_t end = n - 1;
+    while (end > 0) {
+        int64_t t = d[0];
+        d[0] = d[end];
+        d[end] = t;
+        int64_t root = 0;
+        while (root * 2 + 1 < end) {
+            int64_t child = root * 2 + 1;
+            if (child + 1 < end && d[child] < d[child + 1]) child += 1;
+            if (d[root] < d[child]) {
+                int64_t u = d[root];
+                d[root] = d[child];
+                d[child] = u;
+                root = child;
+            } else {
+                break;
+            }
+        }
+        end -= 1;
+    }
+}
+
+static void pa_sort_i64_radix(int64_t* d, int64_t n) {
+    /* Stable 8-bit LSD radix sort with signed-order bias and uniform-byte skipping. */
+    int64_t* tmp = (int64_t*)malloc((size_t)n * sizeof(int64_t));
+    if (!tmp) {
+        pa_sort_i64_heap(d, n);
+        return;
+    }
+    uint64_t first = (uint64_t)d[0] ^ 0x8000000000000000ULL;
+    uint64_t diff = 0;
+    for (int64_t i = 1; i < n; ++i) {
+        diff |= ((uint64_t)d[i] ^ 0x8000000000000000ULL) ^ first;
+    }
+    if (diff == 0) {
+        free(tmp);
+        return;
+    }
+    int64_t* src = d;
+    int64_t* dst = tmp;
+    int64_t counts[256];
+    for (int byte = 0; byte < 8; ++byte) {
+        int shift = byte * 8;
+        if (((diff >> shift) & 0xFFULL) == 0) continue;
+        memset(counts, 0, sizeof(counts));
+        for (int64_t i = 0; i < n; ++i) {
+            uint64_t key = (uint64_t)src[i] ^ 0x8000000000000000ULL;
+            counts[(key >> shift) & 0xFFU] += 1;
+        }
+        int64_t sum = 0;
+        for (int b = 0; b < 256; ++b) {
+            int64_t c = counts[b];
+            counts[b] = sum;
+            sum += c;
+        }
+        for (int64_t i = 0; i < n; ++i) {
+            int64_t v = src[i];
+            uint64_t key = (uint64_t)v ^ 0x8000000000000000ULL;
+            dst[counts[(key >> shift) & 0xFFU]++] = v;
+        }
+        int64_t* sw = src;
+        src = dst;
+        dst = sw;
+    }
+    if (src != d) {
+        memcpy(d, src, (size_t)n * sizeof(int64_t));
+    }
+    free(tmp);
+}
+
+static int pa_sort_int_list_fast(PyAdamasList* l) {
+    int64_t n = l->len;
+    if (n < 2) return 1;
+    int64_t* d = l->data;
+    if (!d) return 0;
+    if (l->elem_kind == 2) pa_list_drop_bits(l);
+    if (n <= 32) pa_sort_i64_insert(d, n);
+    else if (n >= 512) pa_sort_i64_radix(d, n);
+    else pa_sort_i64_heap(d, n);
+    return 1;
+}
+
+static int pa_sort_field_cmp(int op, int64_t x, int64_t y) {
+    if (op == 117) {
+        uint64_t ux = (uint64_t)x;
+        uint64_t uy = (uint64_t)y;
+        if (ux < uy) return -1;
+        if (ux > uy) return 1;
+        return 0;
+    }
+    if (op == 102) {
+        double dx;
+        double dy;
+        memcpy(&dx, &x, sizeof dx);
+        memcpy(&dy, &y, sizeof dy);
+        if (dx > dy) return 1;
+        if (dx < dy) return -1;
+        return 0;
+    }
+    if (op == 115) {
+        int64_t r = pa_str_cmp((PyAdamasStr*)(uintptr_t)x, (PyAdamasStr*)(uintptr_t)y);
+        if (r < 0) return -1;
+        if (r > 0) return 1;
+        return 0;
+    }
+    if (x < y) return -1;
+    if (x > y) return 1;
+    return 0;
+}
+
+static int pa_sort_tuple_cmp_fast(int64_t a, int64_t b, int64_t arity,
+                                  const unsigned char* ops, int all_word) {
+    if (a == b) return 0;
+    const PyAdamasList* la = (const PyAdamasList*)(uintptr_t)a;
+    const PyAdamasList* lb = (const PyAdamasList*)(uintptr_t)b;
+    const int64_t* da = la->data;
+    const int64_t* db = lb->data;
+    int64_t j = 0;
+    while (j < arity) {
+        int64_t x = da[j];
+        int64_t y = db[j];
+        if (all_word) {
+            if (x < y) return -1;
+            if (x > y) return 1;
+        } else {
+            int r = pa_sort_field_cmp((int)ops[j], x, y);
+            if (r != 0) return r;
+        }
+        j += 1;
+    }
+    return 0;
+}
+
+static int pa_sort_desc_parse(PyAdamasStr* desc, int64_t* arity_out,
+                              unsigned char* ops_out, int* all_word_out) {
+    if (!desc) return 0;
+    int64_t dlen = desc->len;
+    if (dlen < 3 || dlen > 10) return 0;
+    const unsigned char* d = (const unsigned char*)(uintptr_t)desc->data;
+    if (!d || d[0] != 116) return 0;
+    int64_t arity = (int64_t)d[1];
+    if (arity < 1 || arity > 8 || dlen != 2 + arity) return 0;
+    int all_word = 1;
+    int64_t j = 0;
+    while (j < arity) {
+        int op = (int)d[2 + j];
+        if (!(op == 105 || op == 120 || op == 117 || op == 102 || op == 115)) return 0;
+        if (op != 105 && op != 120) all_word = 0;
+        ops_out[j] = (unsigned char)op;
+        j += 1;
+    }
+    *arity_out = arity;
+    *all_word_out = all_word;
+    return 1;
+}
+
+static int pa_sort_validate_tuples(PyAdamasList* l, int64_t arity,
+                                   const unsigned char* ops, int all_word) {
+    int64_t n = l->len;
+    const int64_t* ldata = l->data;
+    if (!ldata) return 0;
+    int64_t i = 0;
+    while (i < n) {
+        int64_t v = ldata[i];
+        if (v < 65536) return 0;
+        PyAdamasRc* h = (PyAdamasRc*)(uintptr_t)v - 1;
+        if (h->kind != PYADAMAS_RC_LIST) return 0;
+        PyAdamasList* tl = (PyAdamasList*)(uintptr_t)v;
+        if (tl->len != arity) return 0;
+        const int64_t* td = tl->data;
+        if (!td) return 0;
+        if (!all_word) {
+            int64_t j = 0;
+            while (j < arity) {
+                if (ops[j] == 115) {
+                    int64_t w = td[j];
+                    if (w < 65536) return 0;
+                    PyAdamasRc* wh = (PyAdamasRc*)(uintptr_t)w - 1;
+                    if (wh->kind != PYADAMAS_RC_STR) return 0;
+                }
+                j += 1;
+            }
+        }
+        i += 1;
+    }
+    return 1;
+}
+
+static int pa_sort_dense_words(int64_t* keys, int64_t arity, int64_t n,
+                               int64_t* idx, int64_t* ends) {
+    int64_t lo = keys[0];
+    int64_t hi = keys[0];
+    int64_t i = 1;
+    while (i < n) {
+        int64_t x = keys[i * arity];
+        if (x < lo) lo = x;
+        if (x > hi) hi = x;
+        i += 1;
+    }
+    uint64_t span = (uint64_t)hi - (uint64_t)lo;
+    if (span == 0 || !(span < (uint64_t)n * 4u)) return 0;
+    int shift = 0;
+    if (!(span < (uint64_t)n)) shift = 1;
+    if (!(span < (uint64_t)n * 2u)) shift = 2;
+    uint64_t ub = span;
+    if (shift == 1) {
+        ub = (span >> 1) & 0x7fffffffffffffffULL;
+    } else if (shift == 2) {
+        ub = ((span >> 1) & 0x7fffffffffffffffULL) >> 1;
+    }
+    int64_t buckets = (int64_t)ub + 1;
+    memset(ends, 0, (size_t)buckets * sizeof(int64_t));
+    i = 0;
+    while (i < n) {
+        uint64_t diff = (uint64_t)keys[i * arity] - (uint64_t)lo;
+        uint64_t bkt = diff;
+        if (shift != 0) {
+            uint64_t u = (diff >> 1) & 0x7fffffffffffffffULL;
+            if (shift == 2) u >>= 1;
+            bkt = u;
+        }
+        int64_t c = ends[bkt] + 1;
+        ends[bkt] = c;
+        if (c > 16) return 0;
+        i += 1;
+    }
+    int64_t pos = 0;
+    int64_t k = 0;
+    while (k < buckets) {
+        int64_t cnt = ends[k];
+        ends[k] = pos;
+        pos += cnt;
+        k += 1;
+    }
+    i = 0;
+    while (i < n) {
+        uint64_t diff = (uint64_t)keys[i * arity] - (uint64_t)lo;
+        uint64_t bkt = diff;
+        if (shift != 0) {
+            uint64_t u = (diff >> 1) & 0x7fffffffffffffffULL;
+            if (shift == 2) u >>= 1;
+            bkt = u;
+        }
+        int64_t p = ends[bkt];
+        idx[p] = i;
+        ends[bkt] = p + 1;
+        i += 1;
+    }
+    int64_t start = 0;
+    k = 0;
+    while (k < buckets) {
+        int64_t end_k = ends[k];
+        i = start + 1;
+        while (i < end_k) {
+            int64_t cur = idx[i];
+            int64_t j = i;
+            const int64_t* ap = keys + cur * arity;
+            while (j > start) {
+                int64_t prev = idx[j - 1];
+                const int64_t* bp = keys + prev * arity;
+                int64_t col = 0;
+                while (col < arity && ap[col] == bp[col]) col += 1;
+                if (col == arity || ap[col] > bp[col]) break;
+                idx[j] = prev;
+                j -= 1;
+            }
+            idx[j] = cur;
+            i += 1;
+        }
+        start = end_k;
+        k += 1;
+    }
+    return 1;
+}
+
+static int pa_sort_flat_tuple_fast(PyAdamasList* l, PyAdamasStr* desc) {
+    int64_t n = l->len;
+    if (n < 2) return 1;
+    int64_t arity = 0;
+    unsigned char ops[8];
+    int all_word = 0;
+    if (!pa_sort_desc_parse(desc, &arity, ops, &all_word)) return 0;
+    if (!pa_sort_validate_tuples(l, arity, ops, all_word)) return 0;
+    int64_t* ldata = l->data;
+    if (l->elem_kind == 2) pa_list_drop_bits(l);
+    if (all_word && n >= 64 && n <= (8388608 / (3 * arity))) {
+        int64_t key_words = n * arity;
+        size_t total = (size_t)(2 * n + key_words) * sizeof(int64_t);
+        int64_t* buf = (int64_t*)malloc(total);
+        if (!buf) return 0;
+        int64_t* idx = buf;
+        int64_t* keys = buf + n;
+        int64_t* tmp = keys + key_words;
+        int64_t i = 0;
+        while (i < n) {
+            const PyAdamasList* tl = (const PyAdamasList*)(uintptr_t)ldata[i];
+            const int64_t* td = tl->data;
+            int64_t j = 0;
+            while (j < arity) {
+                keys[i * arity + j] = td[j];
+                j += 1;
+            }
+            idx[i] = i;
+            i += 1;
+        }
+        if (pa_sort_dense_words(keys, arity, n, idx, tmp) == 1) {
+            i = 0;
+            while (i < n) {
+                tmp[i] = ldata[idx[i]];
+                i += 1;
+            }
+            memcpy(ldata, tmp, (size_t)n * sizeof(int64_t));
+            free(buf);
+            return 1;
+        }
+        free(buf);
+    }
+    if (n <= 64) {
+        int64_t i = 1;
+        while (i < n) {
+            int64_t v = ldata[i];
+            int64_t j = i;
+            while (j > 0 &&
+                   pa_sort_tuple_cmp_fast(v, ldata[j - 1], arity, ops, all_word) < 0) {
+                ldata[j] = ldata[j - 1];
+                j -= 1;
+            }
+            ldata[j] = v;
+            i += 1;
+        }
+        return 1;
+    }
+    int64_t* tmp = (int64_t*)malloc((size_t)n * sizeof(int64_t));
+    if (!tmp) return 0;
+    int64_t* src = ldata;
+    int64_t* dst = tmp;
+    int64_t width = 1;
+    while (width < n) {
+        int64_t lo = 0;
+        while (lo < n) {
+            int64_t mid = lo + width;
+            if (mid > n) mid = n;
+            int64_t hi = mid + width;
+            if (hi > n) hi = n;
+            int64_t i = lo;
+            int64_t j = mid;
+            int64_t k = lo;
+            while (i < mid && j < hi) {
+                if (pa_sort_tuple_cmp_fast(src[i], src[j], arity, ops, all_word) <= 0) {
+                    dst[k] = src[i];
+                    i += 1;
+                } else {
+                    dst[k] = src[j];
+                    j += 1;
+                }
+                k += 1;
+            }
+            while (i < mid) {
+                dst[k] = src[i];
+                i += 1;
+                k += 1;
+            }
+            while (j < hi) {
+                dst[k] = src[j];
+                j += 1;
+                k += 1;
+            }
+            lo = hi;
+        }
+        int64_t* swap = src;
+        src = dst;
+        dst = swap;
+        width *= 2;
+    }
+    if (src != ldata) memcpy(ldata, src, (size_t)n * sizeof(int64_t));
+    free(tmp);
+    return 1;
+}
+
+void pa_list_sort(PyAdamasList* l, int64_t kind, PyAdamasStr* desc) {
+    if (l != NULL && l->len < 2) return;
+    if (l != NULL && pa_nanbox_on == 0 && pa_any_stats_on == 0) {
+        if (kind == 0) {
+            if (pa_sort_int_list_fast(l)) return;
+        } else if (kind == 4 && desc != NULL) {
+            if (pa_sort_flat_tuple_fast(l, desc)) return;
+        }
+    }
+    list_sort_slow((int64_t)(uintptr_t)l, kind, (int64_t)(uintptr_t)desc);
 }
 
 MARK(pa_gc_defer_free);

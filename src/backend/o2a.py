@@ -566,8 +566,6 @@ def count_increment(f: Func, rows: list[Inst], slot: int, head: int) -> bool:
 
 
 def count_batches(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
-    if st.abi.win64 == 1:
-        return 0
     init: list[Inst] = b.insts
     n: int = len(init)
     if n < 4 or init[n-1].op != "jump" or init[0].op != "load.slot" or init[1].op != "convert":
@@ -851,7 +849,8 @@ def emit_count_four(st: EmitState, phases: list[list[BatchOp]], regs: list[int],
     # of XMM3..15. No call or other exit between stack adjustments.
     emit2(st, "movq", "%rsp", "%rdi")
     emit2(st, "subq", "$112", "%rsp")
-    emit(st, "\t.cfi_adjust_cfa_offset 112")
+    if st.abi.gnu_cfi == 1:
+        emit(st, "\t.cfi_adjust_cfa_offset 112")
     for k in range(3, 16):
         emit2(st, "vmovsd", "%xmm" + str(k), str(8*(k-3)) + "(%rsp)")
     emit(st, "\tvpxor %ymm3, %ymm3, %ymm3")
@@ -881,7 +880,8 @@ def emit_count_four(st: EmitState, phases: list[list[BatchOp]], regs: list[int],
     for j in range(3, 16):
         emit2(st, "vmovsd", str(8*(j-3)) + "(%rsp)", "%xmm" + str(j))
     emit2(st, "addq", "$112", "%rsp")
-    emit(st, "\t.cfi_adjust_cfa_offset -112")
+    if st.abi.gnu_cfi == 1:
+        emit(st, "\t.cfi_adjust_cfa_offset -112")
 
 
 def emit_count_batch(st: EmitState, cursor: str, total: str, limits: list[str], phases: list[list[BatchOp]]) -> None:
@@ -893,6 +893,13 @@ def emit_count_batch(st: EmitState, cursor: str, total: str, limits: list[str], 
     narrow: str = fresh_label(st, "count_narrow")
     reduce: str = fresh_label(st, "count_sum")
     regs: list[int] = count_regs(phases)
+    win64: int = st.abi.win64
+    if win64 == 1:
+        if len(regs) == 0:
+            return
+        # Preserve Win64 callee-saved rsi/rdi in volatile r10/r11 (no rsp shift).
+        emit2(st, "movq", "%rsi", "%r10")
+        emit2(st, "movq", "%rdi", "%r11")
     emit2(st, "cmpl", "$0", "pa_cpu_avx2(%rip)")
     emit1(st, "je", scalar)
     emit2(st, "movq", cursor, "%rsi")
@@ -907,40 +914,43 @@ def emit_count_batch(st: EmitState, cursor: str, total: str, limits: list[str], 
     emit2(st, "subq", "%rsi", "%rcx")
     emit2(st, "cmpq", "$16", "%rcx")
     emit1(st, "jl", scalar)
-    emit(st, "\t.pushsection .rodata")
+    abi_ro_section_begin(st)
     emit(st, "\t.p2align 5")
     emit(st, offsets + ":")
     emit(st, "\t.long 0, 1, 2, 3, 4, 5, 6, 7")
-    emit(st, "\t.popsection")
-    emit2(st, "cmpl", "$0", "pa_cpu_avx512(%rip)")
-    emit1(st, "je", narrow if len(regs) > 0 else scalar)
-    emit(st, "\tvpxorq %zmm31, %zmm31, %zmm31")
-    emit(st, "\tmovq $1, %rax")
-    emit(st, "\tvpbroadcastq %rax, %zmm2")
-    emit(st, batch + ":")
-    emit(st, "\tvmovd %esi, %xmm0")
-    emit(st, "\tvpbroadcastd %xmm0, %ymm0")
-    emit(st, "\tvpaddd " + offsets + "(%rip), %ymm0, %ymm0")
-    emit(st, "\tvcvtdq2pd %ymm0, %zmm16")
-    emit_count_ops(st, phases[0], [], 0)
-    emit(st, "\tkxnorw %k1, %k1, %k1")
-    emit2(st, "movq", "%rdx", "%rax")
-    emit(st, loop + ":")
-    emit_count_ops(st, phases[1], [], 1)
-    emit(st, "\tkortestw %k1, %k1")
-    emit1(st, "jz", next_batch)
-    emit(st, "\tvpaddq %zmm2, %zmm31, %zmm31{%k1}")
-    emit_count_ops(st, phases[2], [], 1)
-    emit1(st, "decq", "%rax")
-    emit1(st, "jne", loop)
-    emit(st, next_batch + ":")
-    emit2(st, "addq", "$8", "%rsi")
-    emit2(st, "subq", "$8", "%rcx")
-    emit2(st, "cmpq", "$8", "%rcx")
-    emit1(st, "jg", batch)
-    emit(st, "\tvextracti64x4 $1, %zmm31, %ymm1")
-    emit(st, "\tvextracti64x4 $0, %zmm31, %ymm0")
-    emit(st, "\tvpaddq %ymm1, %ymm0, %ymm0")
+    abi_ro_section_end(st)
+    if win64 == 1:
+        emit1(st, "jmp", narrow)
+    else:
+        emit2(st, "cmpl", "$0", "pa_cpu_avx512(%rip)")
+        emit1(st, "je", narrow if len(regs) > 0 else scalar)
+        emit(st, "\tvpxorq %zmm31, %zmm31, %zmm31")
+        emit(st, "\tmovq $1, %rax")
+        emit(st, "\tvpbroadcastq %rax, %zmm2")
+        emit(st, batch + ":")
+        emit(st, "\tvmovd %esi, %xmm0")
+        emit(st, "\tvpbroadcastd %xmm0, %ymm0")
+        emit(st, "\tvpaddd " + offsets + "(%rip), %ymm0, %ymm0")
+        emit(st, "\tvcvtdq2pd %ymm0, %zmm16")
+        emit_count_ops(st, phases[0], [], 0)
+        emit(st, "\tkxnorw %k1, %k1, %k1")
+        emit2(st, "movq", "%rdx", "%rax")
+        emit(st, loop + ":")
+        emit_count_ops(st, phases[1], [], 1)
+        emit(st, "\tkortestw %k1, %k1")
+        emit1(st, "jz", next_batch)
+        emit(st, "\tvpaddq %zmm2, %zmm31, %zmm31{%k1}")
+        emit_count_ops(st, phases[2], [], 1)
+        emit1(st, "decq", "%rax")
+        emit1(st, "jne", loop)
+        emit(st, next_batch + ":")
+        emit2(st, "addq", "$8", "%rsi")
+        emit2(st, "subq", "$8", "%rcx")
+        emit2(st, "cmpq", "$8", "%rcx")
+        emit1(st, "jg", batch)
+        emit(st, "\tvextracti64x4 $1, %zmm31, %ymm1")
+        emit(st, "\tvextracti64x4 $0, %zmm31, %ymm0")
+        emit(st, "\tvpaddq %ymm1, %ymm0, %ymm0")
     if regs:
         emit1(st, "jmp", reduce)
         emit(st, narrow + ":")
@@ -955,3 +965,6 @@ def emit_count_batch(st: EmitState, cursor: str, total: str, limits: list[str], 
     emit2(st, "addq", "%rax", total)
     emit2(st, "movq", "%rsi", cursor)
     emit(st, scalar + ":")
+    if win64 == 1:
+        emit2(st, "movq", "%r10", "%rsi")
+        emit2(st, "movq", "%r11", "%rdi")

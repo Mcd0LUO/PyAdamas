@@ -2,10 +2,10 @@
 # function values, closure environments, and recursion before cloning bodies
 # and remapping slots, vregs, and CFG targets; stays conservative without frame facts.
 
-INL_MAX_INST: int = 48
-INL_MAX_BLOCKS: int = 12
-INL_MAX_SITES: int = 24
-INL_MAX_GROWTH: int = 256
+INL_MAX_INST: int = 72
+INL_MAX_BLOCKS: int = 16
+INL_MAX_SITES: int = 32
+INL_MAX_GROWTH: int = 512
 
 
 def inl_minus_list(n: int) -> list[int]:

@@ -822,7 +822,7 @@ def pa_list_sort_by_inplace(dst_addr: int, keys_addr: int, kind: int, desc_addr:
     _sort_permutation(dst_addr, keys_addr, eff_kind, fam, rev, da)
 
 
-def pa_list_sort(l_addr: int, kind: int, desc_addr: int) -> None:
+def list_sort_slow(l_addr: int, kind: int, desc_addr: int) -> None:
     n = _rd64(l_addr)
     if n < 2:
         return
@@ -883,7 +883,7 @@ def pa_sorted_list(src_addr: int, kind: int, desc_addr: int) -> int:
     if _rd64(l) < 2:
         return l
     rt.pa_rc_temp(l)
-    pa_list_sort(l, kind, desc_addr)
+    rt.pa_list_sort(l, kind, desc_addr)
     rt.pa_rc_temp_take(l)
     return l
 

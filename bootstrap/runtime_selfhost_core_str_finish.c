@@ -323,3 +323,39 @@ PyAdamasStr* pa_small_int_str(int64_t v) {
     return hit;
 }
 MARK(pa_small_int_str);
+
+/* Empty-separator join fast path for flat single-byte part lists.
+   Mirrors the Python _sm_join flat branch; -1 delegates to the Python path. */
+int64_t pa_str_join_fast(int64_t s_a, int64_t parts) {
+    if (!s_a || !parts || !pa_rt_join_flat) return -1;
+    const PyAdamasStr* sep = (const PyAdamasStr*)(uintptr_t)s_a;
+    if (sep->len != 0) return -1;
+    PyAdamasRc* lh = (PyAdamasRc*)(uintptr_t)parts - 1;
+    if (lh->kind != PYADAMAS_RC_LIST) return -1;
+    PyAdamasList* lst = (PyAdamasList*)(uintptr_t)parts;
+    if (lst->elem_kind == 5) return -1;
+    int64_t plen = lst->len;
+    if (plen <= 1) return -1;
+    int64_t* pdata = lst->data;
+    if (!pdata) return -1;
+    PyAdamasStr* first = (PyAdamasStr*)(uintptr_t)pdata[0];
+    if (!first || first->len != 1) return -1;
+    PyAdamasStr* out = str_alloc_raw(plen);
+    pa_rc_temp(out);
+    unsigned char* out_b = (unsigned char*)out->data;
+    int64_t i = 0;
+    while (i < plen) {
+        PyAdamasStr* pw = (PyAdamasStr*)(uintptr_t)pdata[i];
+        if (!pw || pw->len != 1) break;
+        out_b[i] = *(const unsigned char*)pw->data;
+        i += 1;
+    }
+    if (i == plen) {
+        str_seal_n(out, plen);
+        pa_rc_temp_take(out);
+        return (int64_t)(uintptr_t)out;
+    }
+    pa_rc_temp_take(out);
+    pa_rc_dec(out);
+    return -1;
+}

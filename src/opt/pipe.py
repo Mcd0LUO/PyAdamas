@@ -175,59 +175,51 @@ def opt_pipe_text(text: str, strict: bool, report: bool) -> str:
     return ir_emit_text(m)
 
 
+def opt_cli_set_preset(opt: OptOptions, level: str, passes: str, opt2: int) -> bool:
+    opt.level = level
+    opt.passes = passes
+    opt.opt2 = opt2
+    return True
+
+
 # Parse --opt* CLI flags into opt; unknown --opt=<name> is validated by opt_run_module.
 def opt_cli_parse(arg: str, opt: OptOptions) -> bool:
-    # Ordinary names and comma chains share the generic --opt= handler below.
-    if arg == "--opt=pipe":
-        # Full -O2 pass pipeline; backend opt2 flag stays independent.
-        opt.passes = "pipe"
-        opt.level = "2"
-        return True
-    if arg == "--opt=pipe3":
-        # Full -O3 pipeline (adds escape after inline).
-        opt.passes = "pipe3"
-        opt.level = "3"
-        opt.opt2 = 1
-        return True
-    if arg == "--opt-level=1":
-        # Lowering level 1 with no IR opt passes or backend O2.
-        opt.level = "1"
-        opt.passes = ""
-        opt.opt2 = 0
-        return True
-    if arg == "--opt-level=2":
-        opt.level = "2"
-        opt.passes = "pipe"
-        # Enable O2 codegen path in the asm emitter.
-        opt.opt2 = 1
-        return True
-    if arg == "--opt-level=3":
-        opt.level = "3"
-        opt.passes = "pipe3"
-        opt.opt2 = 1
-        return True
-    if arg == "--opt-report":
-        opt.report = True
-        return True
-    if arg == "--opt-strict":
-        opt.strict = True
-        return True
-    if arg == "--opt=none":
-        opt.passes = ""
-        opt.report = False
-        opt.strict = False
-        opt.level = "0"
-        opt.opt2 = 0
-        return True
-    if arg in ("--lower-opt=0", "--lower-opt=1", "--lower-opt=2", "--lower-opt=3"):
-        # Override lowering level without changing the pass pipeline.
-        opt.level = arg[12:13]
-        return True
-    if len(arg) > 6 and arg.startswith("--opt="):
-        # Comma-separated pass chain; names are validated by opt_run_module.
-        opt.passes = arg[6:]
-        return True
-    return False
+    match arg:
+        case "--opt=pipe":
+            # Full -O2 IR pipeline; leaves backend opt2 unchanged (tested contract).
+            opt.passes = "pipe"
+            opt.level = "2"
+            return True
+        case "--opt=pipe3":
+            return opt_cli_set_preset(opt, "3", "pipe3", 1)
+        case "--opt-level=1":
+            return opt_cli_set_preset(opt, "1", "", 0)
+        case "--opt-level=2":
+            return opt_cli_set_preset(opt, "2", "pipe", 1)
+        case "--opt-level=3":
+            return opt_cli_set_preset(opt, "3", "pipe3", 1)
+        case "--opt-report":
+            opt.report = True
+            return True
+        case "--opt-strict":
+            opt.strict = True
+            return True
+        case "--opt=none":
+            opt.report = False
+            opt.strict = False
+            return opt_cli_set_preset(opt, "0", "", 0)
+        case _:
+            lower_pfx: str = "--lower-opt="
+            if arg.startswith(lower_pfx):
+                lvl: str = arg[len(lower_pfx):]
+                if lvl in ("0", "1", "2", "3"):
+                    opt.level = lvl
+                    return True
+            opt_pfx: str = "--opt="
+            if arg.startswith(opt_pfx) and len(arg) > len(opt_pfx):
+                opt.passes = arg[len(opt_pfx):]
+                return True
+            return False
 
 def opt_pipe_report(stats: OptStats, name: str = "pipe") -> str:
     s: str = ("opt=" + name + " passes=" + str(stats.passes_run) + " changed_funcs=" +

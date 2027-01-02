@@ -1,0 +1,236 @@
+; globals: 7
+global g0 int_loop : func(int) -> int
+global g1 float_loop : func(int) -> float
+global g2 main : func() -> None
+global g3 __name__ : str
+global g4 __file__ : str
+global g5 __package__ : str | None
+global g6 __spec__ : None
+string #0 = "__main__" (pub 8)
+string #1 = "D:\\code\\py\\PyAdamas\\docs\\opt-explore\\scripts\\18\\01_scalar_float.py" (pub 66)
+
+func f0 __pa_main() -> int {
+  slots:
+bb0 (entry):
+  %0 = call.rt pa_rc_mark()  ; int
+  %1 = const.str #0  ; str
+  _ = call.rt pa_rc_inc(%1)
+  %2 = load.global g3  ; str
+  store.global g3, %1
+  _ = call.rt pa_rc_dec(%2)
+  %3 = const.str #1  ; str
+  %4 = call.rt pa_os_path_abspath(%3)  ; str
+  _ = call.rt pa_rc_temp(%4)
+  _ = call.rt pa_rc_inc(%4)
+  %5 = load.global g4  ; str
+  store.global g4, %4
+  _ = call.rt pa_rc_dec(%5)
+  %6 = const.none  ; None
+  %7 = load.global g5  ; str | None
+  store.global g5, %6
+  _ = call.rt pa_rc_dec(%7)
+  %8 = const.none  ; None
+  store.global g6, %8
+  %11 = func.addr f1  ; func(int) -> int @8
+  _ = call.rt pa_rc_inc(%11)  ; @8
+  %12 = load.global g0  ; func(int) -> int @8
+  store.global g0, %11  ; @8
+  _ = call.rt pa_rc_dec(%12)  ; @8
+  %14 = func.addr f2  ; func(int) -> float @17
+  _ = call.rt pa_rc_inc(%14)  ; @17
+  %15 = load.global g1  ; func(int) -> float @17
+  store.global g1, %14  ; @17
+  _ = call.rt pa_rc_dec(%15)  ; @17
+  %17 = func.addr f3  ; func() -> None @22
+  _ = call.rt pa_rc_inc(%17)  ; @22
+  %18 = load.global g2  ; func() -> None @22
+  store.global g2, %17  ; @22
+  _ = call.rt pa_rc_dec(%18)  ; @22
+  %19 = const.int 0  ; int @22
+  _ = call.rt pa_rc_cleanup(%0)  ; @22
+  _ = call.rt pa_vt_shutdown()  ; @22
+  %20 = load.global g0  ; func(int) -> int @22
+  _ = call.rt pa_rc_dec(%20)  ; @22
+  %21 = load.global g1  ; func(int) -> float @22
+  _ = call.rt pa_rc_dec(%21)  ; @22
+  %22 = load.global g2  ; func() -> None @22
+  _ = call.rt pa_rc_dec(%22)  ; @22
+  %23 = load.global g3  ; str @22
+  _ = call.rt pa_rc_dec(%23)  ; @22
+  %24 = load.global g4  ; str @22
+  _ = call.rt pa_rc_dec(%24)  ; @22
+  %25 = load.global g5  ; str | None @22
+  _ = call.rt pa_rc_dec(%25)  ; @22
+  _ = call.rt pa_gc_shutdown()  ; @22
+  _ = call.rt pa_rc_shutdown()  ; @22
+  return %19  ; @22
+}
+
+func f1 int_loop_1(s0:int) -> int {
+  slots: s0=int s1=int s2=int s3=int
+bb0 (entry):
+  %2 = const.int 0  ; int @5
+  store.slot s1, %2  ; @5
+  %4 = const.int 0  ; int @6
+  %5 = load.slot s0  ; int @6
+  store.slot s3, %4  ; @6
+  %15 = const.int 1  ; int @7
+  jump bb1
+bb1 (for.cond):
+  %7 = load.slot s3  ; int @6
+  %8 = cmp.lt %7, %5  ; bool @6
+  branch %8, bb2, bb4  ; @6
+bb2 (for.body):
+  %11 = load.slot s1  ; int @7
+  %12 = load.slot s3  ; int @7
+  %13 = bin.add %11, %12  ; int @7
+  store.slot s1, %13  ; @7
+  %14 = load.slot s3  ; int @7
+  %16 = bin.add %14, %15  ; int @7
+  store.slot s3, %16  ; @7
+  jump bb3  ; @7
+bb3 (rot.latch):
+  %19 = load.slot s3  ; int @6
+  %20 = cmp.lt %19, %5  ; bool @6
+  branch %20, bb2, bb4  ; @6
+bb4 (for.end):
+  %18 = load.slot s1  ; int @8
+  return %18  ; @8
+}
+
+func f2 float_loop_2(s0:int) -> float {
+  slots: s0=int s1=float s2=float s3=int s4=int
+bb0 (entry):
+  %2 = const.float 0  ; float @12
+  store.slot s2, %2  ; @12
+  %4 = const.float 1  ; float @13
+  store.slot s1, %4  ; @13
+  %6 = const.int 0  ; int @14
+  %7 = load.slot s0  ; int @14
+  store.slot s4, %6  ; @14
+  %14 = const.float 1  ; float @15
+  %24 = const.int 1  ; int @16
+  jump bb1
+bb1 (for.cond):
+  %9 = load.slot s4  ; int @14
+  %10 = cmp.lt %9, %7  ; bool @14
+  branch %10, bb2, bb4  ; @14
+bb2 (for.body):
+  %13 = load.slot s1  ; float @15
+  %15 = bin.add %13, %14  ; float @15
+  store.slot s1, %15  ; @15
+  %17 = load.slot s2  ; float @16
+  %18 = load.slot s1  ; float @16
+  %19 = call.rt pa_math_sqrt(%18)  ; float @16
+  %20 = load.slot s1  ; float @16
+  %21 = bin.div %19, %20  ; float @16
+  %22 = bin.add %17, %21  ; float @16
+  store.slot s2, %22  ; @16
+  %23 = load.slot s4  ; int @16
+  %25 = bin.add %23, %24  ; int @16
+  store.slot s4, %25  ; @16
+  jump bb3  ; @16
+bb3 (rot.latch):
+  %28 = load.slot s4  ; int @14
+  %29 = cmp.lt %28, %7  ; bool @14
+  branch %29, bb2, bb4  ; @14
+bb4 (for.end):
+  %27 = load.slot s2  ; float @17
+  return %27  ; @17
+}
+
+func f3 main_3() -> None {
+  slots: s0=int s1=int s2=int s3=int s4=int s5=float s6=float s7=int s8=int
+bb0 (entry):
+  %3 = const.int 1000  ; int @21
+  %19 = const.int 0  ; int @5
+  store.slot s2, %19  ; @5
+  %21 = const.int 0  ; int @6
+  store.slot s4, %21  ; @6
+  %32 = const.int 1  ; int @7
+  jump bb1
+bb1 (inline.for.cond):
+  %24 = load.slot s4  ; int @6
+  %25 = cmp.lt %24, %3  ; bool @6
+  branch %25, bb2, bb4  ; @6
+bb2 (inline.for.body):
+  %28 = load.slot s2  ; int @7
+  %29 = load.slot s4  ; int @7
+  %30 = bin.add %28, %29  ; int @7
+  store.slot s2, %30  ; @7
+  %31 = load.slot s4  ; int @7
+  %33 = bin.add %31, %32  ; int @7
+  store.slot s4, %33  ; @7
+  jump bb3  ; @7
+bb3 (rot.latch):
+  %64 = load.slot s4  ; int @6
+  %65 = cmp.lt %64, %3  ; bool @6
+  branch %65, bb2, bb4  ; @6
+bb4 (inline.for.end):
+  %4 = load.slot s2  ; int @8
+  _ = call.rt pa_print_lock()  ; @21
+  %5 = const.int 1  ; int @21
+  store.slot s0, %5  ; @21
+  %6 = load.slot s0  ; int @21
+  branch %6, bb6, bb5  ; @21
+bb5 (print.sep):
+  _ = call.rt pa_print_sep()  ; @21
+  jump bb6  ; @21
+bb6 (print.item):
+  _ = call.rt pa_print_i64(%4)  ; @21
+  %7 = const.int 0  ; int @21
+  store.slot s0, %7  ; @21
+  _ = call.rt pa_print_end()  ; @21
+  _ = call.rt pa_print_unlock()  ; @21
+  %11 = const.int 1000  ; int @22
+  %38 = const.float 0  ; float @12
+  store.slot s6, %38  ; @12
+  %40 = const.float 1  ; float @13
+  store.slot s5, %40  ; @13
+  %42 = const.int 0  ; int @14
+  store.slot s8, %42  ; @14
+  %50 = const.float 1  ; float @15
+  %60 = const.int 1  ; int @16
+  jump bb7
+bb7 (inline.for.cond):
+  %45 = load.slot s8  ; int @14
+  %46 = cmp.lt %45, %11  ; bool @14
+  branch %46, bb8, bb10  ; @14
+bb8 (inline.for.body):
+  %49 = load.slot s5  ; float @15
+  %51 = bin.add %49, %50  ; float @15
+  store.slot s5, %51  ; @15
+  %53 = load.slot s6  ; float @16
+  %54 = load.slot s5  ; float @16
+  %55 = call.rt pa_math_sqrt(%54)  ; float @16
+  %56 = load.slot s5  ; float @16
+  %57 = bin.div %55, %56  ; float @16
+  %58 = bin.add %53, %57  ; float @16
+  store.slot s6, %58  ; @16
+  %59 = load.slot s8  ; int @16
+  %61 = bin.add %59, %60  ; int @16
+  store.slot s8, %61  ; @16
+  jump bb9  ; @16
+bb9 (rot.latch):
+  %66 = load.slot s8  ; int @14
+  %67 = cmp.lt %66, %11  ; bool @14
+  branch %67, bb8, bb10  ; @14
+bb10 (inline.for.end):
+  %12 = load.slot s6  ; float @17
+  _ = call.rt pa_print_lock()  ; @22
+  %13 = const.int 1  ; int @22
+  store.slot s1, %13  ; @22
+  %14 = load.slot s1  ; int @22
+  branch %14, bb12, bb11  ; @22
+bb11 (print.sep):
+  _ = call.rt pa_print_sep()  ; @22
+  jump bb12  ; @22
+bb12 (print.item):
+  _ = call.rt pa_print_f64(%12)  ; @22
+  %15 = const.int 0  ; int @22
+  store.slot s1, %15  ; @22
+  _ = call.rt pa_print_end()  ; @22
+  _ = call.rt pa_print_unlock()  ; @22
+  return none  ; @22
+}
+

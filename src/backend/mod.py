@@ -267,6 +267,13 @@ def emit_module_tail(st: EmitState, m: Module, rows: list[str], count: int) -> N
         asm_emit_main(st, m)
     else:
         asm_emit_module_init(st, m)
+    if st.vect_dbg != 0:
+        emit(st, "\t# VECT_DBG vect_hits=" + str(st.vect_hits) +
+             " vect_target_gated=" + str(st.vect_gated) +
+             " vect_scalar_blocks=" + str(st.vect_scalar) +
+             " fpwin_packed_windows=" + str(st.fpwin_hits) +
+             " fpwin_pairs=" + str(st.fpwin_pairs) +
+             " fpwin_scalar_windows=" + str(st.fpwin_scalar))
 
 def emit_module(m: Module) -> list[str]:
     pgo_validate_profile(m)

@@ -143,14 +143,16 @@ def pa_bytes_from_list(items: ptr[PaList]) -> ptr[PaStr]:
     if n > 0:
         src: ptr[int] = items.data
         dst: ptr[u8] = s.data
+        oob = 0
         i = 0
         while i < n:
             v = src[i]
-            if v < 0 or v > 255:
-                rt.pa_rc_dec(s)
-                rt.pa_raise_c("ValueError", "bytes must be in range(0, 256)")
+            oob = oob | v
             dst[i] = v & 255
             i += 1
+        if (oob & (-256)) != 0:
+            rt.pa_rc_dec(s)
+            rt.pa_raise_c("ValueError", "bytes must be in range(0, 256)")
     return rt.str_seal_n(s, n)
 
 

@@ -1018,6 +1018,21 @@ def pa_any_to_f64_t(v: int, tag: int) -> float:
 
 
 def pa_any_to_i64(v: int) -> int:
+    # Inline fast path: avoid helper call frames for raw small ints and nanbox tags.
+    if rt.pa_any_stats_on == 0:
+        if v >= 0 and v < 65536:
+            return v
+        if rt.pa_nanbox_int_tag != 0:
+            hi = (v >> 48) & 65535
+            if hi == 65529:
+                return (v << 16) >> 16
+            if hi == 65530:
+                p = v & 281474976710655
+                if p == 0:
+                    return 0
+                return p - 1
+            if v < 0 and hi != 65528:
+                return v
     k = _kind_of(v)
     if k == 1:
         f = _f64_from_bits(_word_of(v, 1))

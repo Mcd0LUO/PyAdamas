@@ -239,7 +239,9 @@ typedef struct {
     int64_t magic;
     int64_t elem_kind;       /* 0 scalar word / 1 known heap / 2 unknown */
     int64_t cap;
-    PyAdamasList* buf;       /* Owned FIFO list (scanned precisely as LIST by GC). */
+    int64_t head;            /* Ring buffer read cursor into buf->data[0..buf->len). */
+    int64_t count;           /* Live items currently in ring buffer. */
+    PyAdamasList* buf;       /* Owned ring backing list (scanned precisely as LIST by GC). */
     PaVt* sendq;             /* Borrowed waiters (kept alive by scheduler ref). */
     PaVt* recvq;
     /* Per-channel mutex used only when vt_mt_concurrent is enabled. */
@@ -1528,14 +1530,51 @@ void* pa_chan_new(int64_t kind, int64_t cap) {
     vt_mutex_init(&c->lock);
     c->elem_kind = kind;
     c->cap = cap;
+    c->head = 0;
+    c->count = 0;
     pa_gc_pin(c);
-    /* Back buffer with PyAdamasList for exact GC scanning and ownership handling. */
-    c->buf = pa_list_new(cap > 0 && cap < 8 ? cap : 8, kind == 0 ? 0 : 2);
+    /* Back ring buffer with PyAdamasList for exact GC scanning and ownership handling. */
+    if (cap > 0) {
+        int64_t init_cap = cap < 64 ? cap : 64;
+        c->buf = pa_list_new(init_cap, kind == 0 ? 0 : 2);
+        memset(c->buf->data, 0, (size_t)init_cap * sizeof(int64_t));
+        c->buf->len = init_cap;
+    } else {
+        c->buf = pa_list_new(0, kind == 0 ? 0 : 2);
+    }
     pa_gc_unpin(c);
     return c;
 }
 
-static int chan_heap_hint(PaChan* c) { return (int)c->elem_kind; }
+static void chan_ring_push(PaChan* c, int64_t v) {
+    PyAdamasList* b = c->buf;
+    int64_t rcap = b->len;
+    if (c->count == rcap) {
+        int64_t ncap = rcap * 2;
+        if (ncap < 8) ncap = 8;
+        if (ncap > c->cap) ncap = c->cap;
+        PyAdamasList* nb = pa_list_new(ncap, c->elem_kind == 0 ? 0 : 2);
+        memset(nb->data, 0, (size_t)ncap * sizeof(int64_t));
+        nb->len = ncap;
+        int64_t head = c->head;
+        for (int64_t i = 0; i < c->count; ++i) {
+            int64_t src = head + i;
+            if (src >= rcap) src -= rcap;
+            nb->data[i] = b->data[src];
+            b->data[src] = 0;
+        }
+        pa_gc_insert_barrier((int64_t)(uintptr_t)nb);
+        c->buf = nb;
+        c->head = 0;
+        pa_rc_dec(b);
+        b = nb;
+        rcap = ncap;
+    }
+    int64_t idx = c->head + c->count;
+    if (idx >= rcap) idx -= rcap;
+    b->data[idx] = v;
+    c->count += 1;
+}
 
 /* Takes ownership of caller's heap value ref. */
 void pa_chan_send(void* cp, int64_t v) {
@@ -1555,8 +1594,8 @@ void pa_chan_send(void* cp, int64_t v) {
         CHAN_UNLOCK(c);
         return;
     }
-    if (c->buf->len < c->cap) {
-        pa_list_append(c->buf, v, chan_heap_hint(c));
+    if (c->count < c->cap) {
+        chan_ring_push(c, v);
         CHAN_UNLOCK(c);
         return;
     }
@@ -1575,8 +1614,16 @@ int64_t pa_chan_recv(void* cp) {
     if (vt_mt_concurrent) pa_vt_gc_safepoint();
     PaChan* c = chan_check(cp, "recv() expects a channel");
     CHAN_LOCK(c);
-    if (c->buf->len > 0) {
-        int64_t v = list_take_at(c->buf, 0);
+    if (c->count > 0) {
+        PyAdamasList* b = c->buf;
+        int64_t rcap = b->len;
+        int64_t head = c->head;
+        int64_t v = b->data[head];
+        b->data[head] = 0;
+        head += 1;
+        if (head == rcap) head = 0;
+        c->head = head;
+        c->count -= 1;
         if (c->sendq) {
             /* Move first waiting sender's stashed value into the newly freed buffer slot. */
             PaVt* s = c->sendq;
@@ -1586,7 +1633,7 @@ int64_t pa_chan_recv(void* cp) {
             s->chan_value = 0;
             s->chan_kind = 0;
             s->chan_done = 1;
-            pa_list_append(c->buf, sv, chan_heap_hint(c));
+            chan_ring_push(c, sv);
             rq_push(s);
         }
         CHAN_UNLOCK(c);

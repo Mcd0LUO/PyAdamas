@@ -94,6 +94,12 @@ def pa_obj_new(size: int, dtor: int, release: int) -> int:
     return rt.rc_alloc(size, dtor, release, 5)
 
 
+def pa_obj_new_leaf(size: int) -> int:
+    if size < 8:
+        rt.panic_c("object size too small")
+    return rt.rc_alloc_leaf(size, 0, 0, 5)
+
+
 def pa_struct_new(size: int) -> int:
     if size < 1:
         rt.panic_c("struct size must be positive")
@@ -432,6 +438,7 @@ def pa_attr_set(obj: int, name: int, value: int) -> None:
         return
     d = _rd64(s)
     if d == 0:
+        rt.pa_rc_track(obj)
         d = rt.pa_dict_new(1, 1, 2, -1, -1)
         _wr64(s, d)
     rt.pa_rc_inc(name)

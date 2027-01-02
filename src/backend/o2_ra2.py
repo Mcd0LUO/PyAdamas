@@ -240,10 +240,26 @@ def ra2_scan(f: Func, cands: list[int], regs: list[str], live: list[list[list[in
         i += 1
     live_in: list[list[int]] = live[0]
     live_out: list[list[int]] = live[1]
-    b: int = 0
+    # Compute dominator-based loop depth for spill-cost weighting when opt2 is active.
+    bdepth: list[int] = zero_list(nb)
+    if f.plan.opt2 == 1 and nb >= 3 and nb <= 256:
+        dg: LayCfg = LayCfg()
+        lay_build_succ(f, dg)
+        lay_compute_doms(dg)
+        lay_compute_loop_depth(dg)
+        b = 0
+        while b < nb and b < len(dg.depth):
+            bdepth[b] = dg.depth[b]
+            b += 1
+    cost: list[int] = zero_list(nc)
+    b = 0
     while b < nb:
         blk_lo: int = b * RA2_BLK_STRIDE
         blk_hi: int = blk_lo + len(f.blocks[b].insts)
+        d0: int = bdepth[b]
+        if d0 > 4:
+            d0 = 4
+        wt: int = 1 << (d0 * 4)
         pos: int = blk_lo
         for ins in f.blocks[b].insts:
             if ins.sidx >= 0 and ins.sidx < ns:
@@ -253,6 +269,7 @@ def ra2_scan(f: Func, cands: list[int], regs: list[str], live: list[list[list[in
                         first[ci] = pos
                     if pos > last[ci]:
                         last[ci] = pos
+                    cost[ci] += wt
             pos += 1
         ci = 0
         while ci < nc:
@@ -346,14 +363,18 @@ def ra2_scan(f: Func, cands: list[int], regs: list[str], live: list[list[list[in
             active.append(ci)
             i += 1
             continue
-        # Pick active interval with farthest endpoint (tie-break: earliest added).
+        # Spill the active interval with the lowest loop-depth-weighted cost
+        # (tie-break: farthest endpoint, then earliest added).
         worst: int = 0
         w2 = 1
         while w2 < len(active):
-            if end_of[active[w2]] > end_of[active[worst]]:
+            aw: int = active[worst]
+            a2: int = active[w2]
+            if cost[a2] < cost[aw] or (cost[a2] == cost[aw] and end_of[a2] > end_of[aw]):
                 worst = w2
             w2 += 1
-        if end_of[active[worst]] > end_of[ci]:
+        if cost[ci] > cost[active[worst]] or (
+                cost[ci] == cost[active[worst]] and end_of[active[worst]] > end_of[ci]):
             freed: int = -1
             r = 0
             while r < nreg:
@@ -375,17 +396,17 @@ def ra2_int_slots(m: Module, f: Func, at: list[int], hz: list[int]) -> list[str]
     # Integer-pool linear scan slot assignment (empty string = stack).
     cands: list[int] = ra2_cand_slots(f, at, hz, 0)
     live: list[list[list[int]]] = ra2_liveness(f, cands)
-    return ra2_scan(f, cands, SLOT_REGS, live)
+    return ra2_scan(f, cands, m.plan.abi.slot_regs, live)
 
 
-def ra2_n_saved(slot_reg: list[str]) -> int:
+def ra2_n_saved(slot_reg: list[str], abi: TargetABI) -> int:
     # n_saved_regs is highest register index used + 1 (prefix push covers gaps).
     n_used: int = 0
     r: int = 0
-    while r < MAX_SLOT_REGS:
+    while r < abi.max_slot_regs:
         any_s: bool = False
         for item in slot_reg:
-            if item == SLOT_REGS[r]:
+            if item == abi.slot_regs[r]:
                 any_s = True
         if any_s:
             n_used = r + 1
@@ -457,12 +478,14 @@ def ra2_slot_alias(f: Func) -> list[int]:
                     def_idx[ins.dst] = ins.sidx
                 def_cnt[ins.dst] += 1
     # 2) Require register to be assigned exclusively to one slot across the function.
-    reg_users: list[int] = zero_list(MAX_SLOT_REGS)
+    sregs: list[str] = f.plan.abi.slot_regs
+    msregs: int = f.plan.abi.max_slot_regs
+    reg_users: list[int] = zero_list(msregs)
     s: int = 0
     while s < ns:
         r: int = 0
-        while r < MAX_SLOT_REGS:
-            if f.slot_reg[s] != "" and f.slot_reg[s] == SLOT_REGS[r]:
+        while r < msregs:
+            if f.slot_reg[s] != "" and f.slot_reg[s] == sregs[r]:
                 reg_users[r] += 1
             r += 1
         s += 1
@@ -485,8 +508,8 @@ def ra2_slot_alias(f: Func) -> list[int]:
         if not skip:
             excl: bool = False
             r = 0
-            while r < MAX_SLOT_REGS:
-                if f.slot_reg[s2] == SLOT_REGS[r] and reg_users[r] == 1:
+            while r < msregs:
+                if f.slot_reg[s2] == sregs[r] and reg_users[r] == 1:
                     excl = True
                 r += 1
             if not excl:

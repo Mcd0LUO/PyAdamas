@@ -456,13 +456,51 @@ def pa_bytes_concat(a_addr: int, b_addr: int) -> int:
 
 def pa_bytes_slice(s_addr: int, start: int, stop: int, step: int) -> int:
     slen = _rd64(s_addr + 8)
-    b_buf: int = rt.malloc(24)
-    _slice_bounds(slen, start, stop, step, b_buf)
-    lo = _rd64(b_buf)
-    hi = _rd64(b_buf + 8)
-    st = _rd64(b_buf + 16)
-    rt.free(b_buf)
-    count = _slice_count(lo, hi, st)
+    none_mark = -9223372036854775807 - 1
+    st = 1 if step == none_mark else step
+    if st == 0:
+        rt.pa_raise_c("ValueError", "slice step cannot be zero")
+    lo = start
+    hi = stop
+    if st > 0:
+        if lo == none_mark:
+            lo = 0
+        else:
+            if lo < 0:
+                lo += slen
+            if lo < 0:
+                lo = 0
+            elif lo > slen:
+                lo = slen
+        if hi == none_mark:
+            hi = slen
+        else:
+            if hi < 0:
+                hi += slen
+            if hi < 0:
+                hi = 0
+            elif hi > slen:
+                hi = slen
+    else:
+        if lo == none_mark:
+            lo = slen - 1
+        else:
+            if lo < 0:
+                lo += slen
+            if lo < 0:
+                lo = -1
+            elif lo >= slen:
+                lo = slen - 1
+        if hi == none_mark:
+            hi = -1
+        else:
+            if hi < 0:
+                hi += slen
+            if hi < 0:
+                hi = -1
+            elif hi >= slen:
+                hi = slen - 1
+    count = (hi - lo) if st == 1 and hi > lo else (0 if st == 1 else _slice_count(lo, hi, st))
     if st == 1 and lo == 0 and hi == slen:
         rt.pa_rc_inc(s_addr)
         return s_addr
@@ -827,6 +865,15 @@ def pa_bytes_method(s_addr: int, op: int, a0: int, a1: int, a2: int) -> int:
             return 0
         cnt = 0
         i = start
+        if sublen == 1:
+            needle_b = _rd8(subdata)
+            while i < end:
+                found_p: int = rt.memchr(sdata + i, needle_b, end - i)
+                if found_p == 0:
+                    break
+                cnt += 1
+                i = (found_p - sdata) + 1
+            return cnt
         while i + sublen <= end:
             j = _find_bytes(sdata, end, subdata, sublen, i)
             if j < 0:

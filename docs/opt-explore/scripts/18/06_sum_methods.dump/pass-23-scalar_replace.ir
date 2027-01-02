@@ -1,0 +1,158 @@
+; globals: 6
+global g0 summarize : func(list[int]) -> int
+global g1 main : func() -> None
+global g2 __name__ : str
+global g3 __file__ : str
+global g4 __package__ : str | None
+global g5 __spec__ : None
+string #0 = "__main__" (pub 8)
+string #1 = "D:\\code\\py\\PyAdamas\\docs\\opt-explore\\scripts\\18\\06_sum_methods.py" (pub 65)
+
+func f0 __pa_main() -> int {
+  slots:
+bb0 (entry):
+  %0 = call.rt pa_rc_mark()  ; int
+  %1 = const.str #0  ; str
+  _ = call.rt pa_rc_inc(%1)
+  %2 = load.global g2  ; str
+  store.global g2, %1
+  _ = call.rt pa_rc_dec(%2)
+  %3 = const.str #1  ; str
+  %4 = call.rt pa_os_path_abspath(%3)  ; str
+  _ = call.rt pa_rc_temp(%4)
+  _ = call.rt pa_rc_inc(%4)
+  %5 = load.global g3  ; str
+  store.global g3, %4
+  _ = call.rt pa_rc_dec(%5)
+  %6 = const.none  ; None
+  _ = call.rt pa_rc_inc(%6)
+  %7 = load.global g4  ; str | None
+  store.global g4, %6
+  _ = call.rt pa_rc_dec(%7)
+  %8 = const.none  ; None
+  store.global g5, %8
+  %10 = func.addr f1  ; func(list[int]) -> int @6
+  _ = call.rt pa_rc_inc(%10)  ; @6
+  %11 = load.global g0  ; func(list[int]) -> int @6
+  store.global g0, %10  ; @6
+  _ = call.rt pa_rc_dec(%11)  ; @6
+  %13 = func.addr f2  ; func() -> None @10
+  _ = call.rt pa_rc_inc(%13)  ; @10
+  %14 = load.global g1  ; func() -> None @10
+  store.global g1, %13  ; @10
+  _ = call.rt pa_rc_dec(%14)  ; @10
+  %15 = const.int 0  ; int @10
+  _ = call.rt pa_rc_cleanup(%0)  ; @10
+  _ = call.rt pa_vt_shutdown()  ; @10
+  %16 = load.global g0  ; func(list[int]) -> int @10
+  _ = call.rt pa_rc_dec(%16)  ; @10
+  %17 = load.global g1  ; func() -> None @10
+  _ = call.rt pa_rc_dec(%17)  ; @10
+  %18 = load.global g2  ; str @10
+  _ = call.rt pa_rc_dec(%18)  ; @10
+  %19 = load.global g3  ; str @10
+  _ = call.rt pa_rc_dec(%19)  ; @10
+  %20 = load.global g4  ; str | None @10
+  _ = call.rt pa_rc_dec(%20)  ; @10
+  _ = call.rt pa_gc_shutdown()  ; @10
+  _ = call.rt pa_rc_shutdown()  ; @10
+  return %15  ; @10
+}
+
+func f1 summarize_1(s0:list[int]) -> int {
+  slots: s0=list[int] s1=int s2=list[int] s3=int s4=int
+bb0 (entry):
+  %0 = call.rt pa_rc_mark()  ; int @1
+  %2 = load.slot s0  ; list[int] @1
+  %3 = const.int 0  ; int @1
+  _ = call.rt pa_dyn_list_arg_check(%2, %3)  ; @1
+  %4 = const.int 5  ; int @1
+  %5 = const.int 2  ; int @1
+  _ = call.rt pa_dyn_check(%2, %4, %5)  ; @1
+  %7 = load.slot s0  ; list[int] @2
+  %8 = const.int 0  ; int @2
+  %9 = call.rt pa_list_sum_i64(%7, %8)  ; int @2
+  store.slot s3, %9  ; @2
+  %11 = list.new{}  ; list[int] @3
+  _ = call.rt pa_rc_temp(%11)  ; @3
+  _ = call.rt pa_rc_temp_take(%11)  ; @3
+  %12 = load.slot s2  ; list[int] @3
+  store.slot s2, %11  ; @3
+  _ = call.rt pa_rc_dec(%12)  ; @3
+  %13 = call.rt pa_rc_mark()  ; int @4
+  %14 = load.slot s0  ; list[int] @4
+  _ = call.rt pa_rc_inc(%14)  ; @4
+  _ = call.rt pa_rc_temp(%14)  ; @4
+  %16 = const.int 0  ; int @4
+  store.slot s4, %16  ; @4
+  %25 = const.int 2  ; int @5
+  %27 = const.int 0  ; int @5
+  %31 = const.int 1  ; int @5
+  jump bb1
+bb1 (for.cond):
+  %18 = load.slot s4  ; int @4
+  %29 = len %14  ; int
+  %19 = cmp.lt %18, %29  ; bool @4
+  branch %19, bb2, bb4  ; @4
+bb2 (for.body):
+  %20 = load.slot s4  ; int @4
+  %21 = index.get.unchecked %14[%20]  ; int @4
+  store.slot s1, %21  ; @4
+  %23 = load.slot s2  ; list[int] @5
+  %24 = load.slot s1  ; int @5
+  %26 = bin.mul %24, %25  ; int @5
+  _ = call.rt pa_list_append(%23, %26, %27)  ; @5
+  %30 = load.slot s4  ; int @5
+  %32 = bin.add %30, %31  ; int @5
+  store.slot s4, %32  ; @5
+  jump bb3  ; @5
+bb3 (rot.latch):
+  %41 = load.slot s4  ; int @4
+  %42 = len %14  ; int
+  %43 = cmp.lt %41, %42  ; bool @4
+  branch %43, bb2, bb4  ; @4
+bb4 (for.end):
+  _ = call.rt pa_rc_cleanup(%13)  ; @5
+  %34 = load.slot s3  ; int @6
+  %35 = load.slot s2  ; list[int] @6
+  %36 = len %35  ; int @6
+  %37 = bin.add %34, %36  ; int @6
+  _ = call.rt pa_rc_cleanup(%0)  ; @6
+  %39 = const.int 0  ; int @6
+  %40 = load.slot s2  ; list[int] @6
+  _ = call.rt pa_rc_dec(%40)  ; @6
+  store.slot s2, %39  ; @6
+  return %37  ; @6
+}
+
+func f2 main_2() -> None {
+  slots: s0=int
+bb0 (entry):
+  %0 = call.rt pa_rc_mark()  ; int @9
+  %1 = call.rt pa_rc_mark()  ; int @10
+  %3 = const.int 1  ; int @10
+  %4 = const.int 2  ; int @10
+  %5 = const.int 3  ; int @10
+  %6 = const.int 4  ; int @10
+  %7 = list.new{%3, %4, %5, %6}  ; list[int] @10
+  _ = call.rt pa_rc_temp(%7)  ; @10
+  %8 = call.direct f1(%7)  ; int @10
+  _ = call.rt pa_print_lock()  ; @10
+  %9 = const.int 1  ; int @10
+  store.slot s0, %9  ; @10
+  %10 = load.slot s0  ; int @10
+  branch %10, bb2, bb1  ; @10
+bb1 (print.sep):
+  _ = call.rt pa_print_sep()  ; @10
+  jump bb2  ; @10
+bb2 (print.item):
+  _ = call.rt pa_print_i64(%8)  ; @10
+  %11 = const.int 0  ; int @10
+  store.slot s0, %11  ; @10
+  _ = call.rt pa_print_end()  ; @10
+  _ = call.rt pa_print_unlock()  ; @10
+  _ = call.rt pa_rc_cleanup(%1)  ; @10
+  _ = call.rt pa_rc_cleanup(%0)  ; @10
+  return none  ; @10
+}
+

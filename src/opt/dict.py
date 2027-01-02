@@ -651,12 +651,12 @@ def dh_count_function(f: IRFunc) -> int:
         if not dh_dict_val_is_int(vt[a0]):
             ci += 1
             continue
-        # Primitive keys only (str/int/bool) to avoid user dunder side effects.
+        # Primitive keys only (str/bytes/int/bool) to avoid user dunder side effects.
         if a1 < 0 or a1 >= len(vt):
             ci += 1
             continue
         kty: str = vt[a1]
-        if kty not in ("str", "int", "bool"):
+        if kty not in ("str", "bytes", "int", "bool"):
             ci += 1
             continue
         cond: int = call.dst
@@ -791,11 +791,229 @@ def dh_count_function(f: IRFunc) -> int:
     return changed
 
 
+# Fuse pa_bytes_slice(buf, lo, hi, 1|None) feeding only pa_dict_bump(dict[bytes, int], tok, pre, delta)
+# into pa_dict_bump_bytes_range so hits allocate and copy nothing.
+def dh_is_slice_step_one(has: list[int], vals: list[int], v: int) -> bool:
+    if v < 0 or v >= len(has) or has[v] == 0:
+        return False
+    return vals[v] == 1 or vals[v] == (-9223372036854775807 - 1)
+
+
+def dh_is_rc_temp_op(ins: IRInst) -> bool:
+    if ins.op != "call.rt" or len(ins.uses) != 1:
+        return False
+    nm: str = dh_rt_name(ins)
+    return nm in ("pa_rc_temp", "pa_rc_temp_take", "pa_rc_inc", "pa_rc_dec")
+
+
+def dh_slice_range_bump_function(f: IRFunc) -> int:
+    if ir_func_has_handlers(f) == 1:
+        return 0
+    nb: int = len(f.blocks)
+    nv: int = ir_func_vreg_count(f)
+    vt: list[str] = dh_vreg_tys(f, nv)
+    cm: tuple[list[int], list[int]] = dh_bump_const_map(f)
+    has: list[int] = cm[0]
+    vals: list[int] = cm[1]
+    ns: int = len(f.slot_tys)
+    addr_taken: list[int] = ir_zero_list(ns)
+    bi: int = 0
+    while bi < nb:
+        for ins in f.blocks[bi].insts:
+            if ins.op == "slot.addr":
+                s0: int = dh_mem_slot(ins)
+                if s0 >= 0 and s0 < ns:
+                    addr_taken[s0] = 1
+        bi += 1
+    changed: int = 0
+    bi = 0
+    while bi < nb:
+        insts: list[IRInst] = f.blocks[bi].insts
+        k: int = 0
+        while k < len(insts):
+            bump: IRInst = insts[k]
+            if not (bump.op == "call.rt" and dh_rt_name(bump) == DH_RT_BUMP and len(bump.uses) == 4):
+                k += 1
+                continue
+            d_v: int = bump.uses[0]
+            k_v: int = bump.uses[1]
+            if d_v < 0 or d_v >= len(vt) or vt[d_v] != "dict[bytes, int]":
+                k += 1
+                continue
+            # Case A: k_v is directly the dst of pa_bytes_slice in this block.
+            sl_i: int = -1
+            p: int = k - 1
+            while p >= 0:
+                if insts[p].dst == k_v and insts[p].op == "call.rt" and dh_rt_name(insts[p]) == "pa_bytes_slice" and len(insts[p].uses) == 4:
+                    sl_i = p
+                    break
+                p -= 1
+            if sl_i >= 0:
+                sl: IRInst = insts[sl_i]
+                if not dh_is_slice_step_one(has, vals, sl.uses[3]):
+                    k += 1
+                    continue
+                ok_a: bool = True
+                drop_a: list[int] = [sl_i]
+                mid: int = sl_i + 1
+                while mid < k:
+                    mi: IRInst = insts[mid]
+                    if mi.op == "store.slot" or mi.op == "store.global" or mi.op == "slot.addr":
+                        ok_a = False
+                        break
+                    if mi.op.startswith("call") and not (dh_is_rc_temp_op(mi) or (mi.op == "call.rt" and dh_rt_name(mi) in ("pa_rc_mark", "pa_rc_cleanup"))):
+                        ok_a = False
+                        break
+                    if dh_is_rc_temp_op(mi) and mi.uses[0] == k_v:
+                        drop_a.append(mid)
+                    mid += 1
+                if ok_a and dh_only_used_by(f, k_v, bi, drop_a + [k]):
+                    buf_v: int = sl.uses[0]
+                    lo_v: int = sl.uses[1]
+                    hi_v: int = sl.uses[2]
+                    pre_v: int = bump.uses[2]
+                    del_v: int = bump.uses[3]
+                    insts[k] = ir_void_runtime("pa_dict_bump_bytes_range", [d_v, buf_v, lo_v, hi_v, pre_v, del_v])
+                    dmask: list[int] = ir_zero_list(len(insts))
+                    for di in drop_a:
+                        dmask[di] = 1
+                    nin: list[IRInst] = []
+                    ii: int = 0
+                    while ii < len(insts):
+                        if dmask[ii] == 0:
+                            nin.append(insts[ii])
+                        ii += 1
+                    f.blocks[bi].insts = nin
+                    insts = nin
+                    changed += 1
+                    k = 0
+                    continue
+            # Case B: k_v is loaded from a local slot s_tok fed solely by one pa_bytes_slice in this block.
+            ld_i: int = -1
+            p = k - 1
+            while p >= 0:
+                if insts[p].dst == k_v:
+                    if insts[p].op == "load.slot":
+                        ld_i = p
+                    break
+                p -= 1
+            if ld_i < 0:
+                k += 1
+                continue
+            s_tok: int = dh_mem_slot(insts[ld_i])
+            if s_tok < 0 or s_tok >= ns or addr_taken[s_tok] != 0:
+                k += 1
+                continue
+            # Scan block backwards for the store into s_tok and the pa_bytes_slice producing it.
+            st_i: int = -1
+            p = ld_i - 1
+            while p >= 0:
+                if insts[p].op == "store.slot" and dh_mem_slot(insts[p]) == s_tok and len(insts[p].uses) == 1:
+                    st_i = p
+                    break
+                p -= 1
+            if st_i < 0:
+                k += 1
+                continue
+            tok_v: int = insts[st_i].uses[0]
+            sl_i = -1
+            p = st_i - 1
+            while p >= 0:
+                if insts[p].dst == tok_v and insts[p].op == "call.rt" and dh_rt_name(insts[p]) == "pa_bytes_slice" and len(insts[p].uses) == 4:
+                    sl_i = p
+                    break
+                p -= 1
+            if sl_i < 0 or not dh_is_slice_step_one(has, vals, insts[sl_i].uses[3]):
+                k += 1
+                continue
+            # Between sl_i and k only s_tok bookkeeping, loads, consts, and RC ops are allowed.
+            ok_b: bool = True
+            drop_b: list[int] = [sl_i, st_i, ld_i]
+            tok_uses: list[int] = [sl_i, st_i]
+            mid = sl_i + 1
+            while mid < k:
+                mi = insts[mid]
+                if mid != st_i and mid != ld_i:
+                    if mi.op == "store.slot" or mi.op == "store.global" or mi.op == "slot.addr":
+                        ok_b = False
+                        break
+                    if mi.op == "load.slot" and dh_mem_slot(mi) == s_tok:
+                        # Allow only the old-value load consumed immediately by pa_rc_dec.
+                        if mid + 1 < k and insts[mid + 1].op == "call.rt" and dh_rt_name(insts[mid + 1]) == "pa_rc_dec" and len(insts[mid + 1].uses) == 1 and insts[mid + 1].uses[0] == mi.dst and dh_only_used_by(f, mi.dst, bi, [mid, mid + 1]):
+                            drop_b.append(mid)
+                            drop_b.append(mid + 1)
+                        elif mid + 2 < k and insts[mid + 2].op == "call.rt" and dh_rt_name(insts[mid + 2]) == "pa_rc_dec" and len(insts[mid + 2].uses) == 1 and insts[mid + 2].uses[0] == mi.dst and dh_only_used_by(f, mi.dst, bi, [mid, mid + 2]):
+                            drop_b.append(mid)
+                            drop_b.append(mid + 2)
+                        else:
+                            ok_b = False
+                            break
+                    elif dh_is_rc_temp_op(mi) and mi.uses[0] == tok_v:
+                        drop_b.append(mid)
+                        tok_uses.append(mid)
+                    elif mi.op.startswith("call") and not (mi.op == "call.rt" and dh_rt_name(mi) in ("pa_rc_mark", "pa_rc_cleanup", "pa_rc_dec")):
+                        ok_b = False
+                        break
+                mid += 1
+            if not ok_b:
+                k += 1
+                continue
+            if not dh_only_used_by(f, tok_v, bi, tok_uses):
+                k += 1
+                continue
+            if not dh_only_used_by(f, k_v, bi, [ld_i, k]):
+                k += 1
+                continue
+            # Ensure s_tok has no other non-zero stores and no non-pa_rc_dec loads in the function.
+            s_ok: bool = True
+            bj: int = 0
+            while bj < nb and s_ok:
+                bi2: list[IRInst] = f.blocks[bj].insts
+                j: int = 0
+                while j < len(bi2):
+                    x: IRInst = bi2[j]
+                    if bj == bi and dh_pos_in(drop_b, j) == 1:
+                        j += 1
+                        continue
+                    if x.op == "store.slot" and dh_mem_slot(x) == s_tok:
+                        if len(x.uses) != 1 or x.uses[0] < 0 or x.uses[0] >= len(has) or has[x.uses[0]] == 0 or vals[x.uses[0]] != 0:
+                            s_ok = False
+                            break
+                    elif x.op == "load.slot" and dh_mem_slot(x) == s_tok:
+                        if not (j + 1 < len(bi2) and bi2[j + 1].op == "call.rt" and dh_rt_name(bi2[j + 1]) == "pa_rc_dec" and len(bi2[j + 1].uses) == 1 and bi2[j + 1].uses[0] == x.dst and dh_only_used_by(f, x.dst, bj, [j, j + 1])):
+                            s_ok = False
+                            break
+                    j += 1
+                bj += 1
+            if not s_ok:
+                k += 1
+                continue
+            sl2: IRInst = insts[sl_i]
+            insts[k] = ir_void_runtime("pa_dict_bump_bytes_range", [d_v, sl2.uses[0], sl2.uses[1], sl2.uses[2], bump.uses[2], bump.uses[3]])
+            dmask = ir_zero_list(len(insts))
+            for di in drop_b:
+                dmask[di] = 1
+            nin = []
+            ii = 0
+            while ii < len(insts):
+                if dmask[ii] == 0:
+                    nin.append(insts[ii])
+                ii += 1
+            f.blocks[bi].insts = nin
+            insts = nin
+            changed += 1
+            k = 0
+            continue
+        bi += 1
+    return changed
+
+
 # Returns [tryget_n, count_n].
 def dh_tryget_and_count(f: IRFunc) -> list[int]:
     n1: int = dh_tryget_function(f)
     n2: int = dh_count_function(f)
-    return [n1, n2]
+    n3: int = dh_slice_range_bump_function(f)
+    return [n1, n2 + n3]
 
 
 def opt_pass_dict_bump(m: IRModule) -> list[int]:

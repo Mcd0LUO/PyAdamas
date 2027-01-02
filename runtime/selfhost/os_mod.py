@@ -366,17 +366,26 @@ def pa_os_open(path: int, flags: int, mode: int) -> int:
 def pa_os_read(fd: int, n: int) -> int:
     if n < 0:
         n = 0
-    buf: int = rt.malloc(n + 1)
-    if buf == 0:
-        rt.panic_c("out of memory")
-    got: int = rt.read(fd, buf, n)
+    s: int = rt.str_alloc_raw(n)
+    sp: ptr[PaStr] = s
+    sd: int = sp.data
+    if n == 0:
+        sp.pub = 0
+        return s
+    got: int = rt.read(fd, sd, n)
     if got < 0:
         err = _errno()
-        rt.free(buf)
+        rt.pa_rc_dec(s)
         _os_raise("read", err)
         return 0
-    s: int = rt.str_new_bytes(buf, got)
-    rt.free(buf)
+    if got * 2 < n:
+        s2: int = rt.str_new_bytes(sd, got)
+        rt.pa_rc_dec(s)
+        return s2
+    sp.pub = got
+    sp.len = got
+    p: ptr[u8] = sd + got
+    p[0] = 0
     return s
 
 

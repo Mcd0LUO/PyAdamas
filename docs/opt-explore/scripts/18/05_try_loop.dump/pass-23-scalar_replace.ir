@@ -1,0 +1,179 @@
+; globals: 6
+global g0 parse_sum : func(list[str]) -> int
+global g1 main : func() -> None
+global g2 __name__ : str
+global g3 __file__ : str
+global g4 __package__ : str | None
+global g5 __spec__ : None
+string #0 = "__main__" (pub 8)
+string #1 = "D:\\code\\py\\PyAdamas\\docs\\opt-explore\\scripts\\18\\05_try_loop.py" (pub 62)
+string #2 = "ValueError" (pub 10)
+string #3 = "1" (pub 1)
+string #4 = "2" (pub 1)
+string #5 = "bad" (pub 3)
+string #6 = "3" (pub 1)
+
+func f0 __pa_main() -> int {
+  slots:
+bb0 (entry):
+  %0 = call.rt pa_rc_mark()  ; int
+  %1 = const.str #0  ; str
+  _ = call.rt pa_rc_inc(%1)
+  %2 = load.global g2  ; str
+  store.global g2, %1
+  _ = call.rt pa_rc_dec(%2)
+  %3 = const.str #1  ; str
+  %4 = call.rt pa_os_path_abspath(%3)  ; str
+  _ = call.rt pa_rc_temp(%4)
+  _ = call.rt pa_rc_inc(%4)
+  %5 = load.global g3  ; str
+  store.global g3, %4
+  _ = call.rt pa_rc_dec(%5)
+  %6 = const.none  ; None
+  _ = call.rt pa_rc_inc(%6)
+  %7 = load.global g4  ; str | None
+  store.global g4, %6
+  _ = call.rt pa_rc_dec(%7)
+  %8 = const.none  ; None
+  store.global g5, %8
+  %10 = func.addr f1  ; func(list[str]) -> int @8
+  _ = call.rt pa_rc_inc(%10)  ; @8
+  %11 = load.global g0  ; func(list[str]) -> int @8
+  store.global g0, %10  ; @8
+  _ = call.rt pa_rc_dec(%11)  ; @8
+  %13 = func.addr f2  ; func() -> None @12
+  _ = call.rt pa_rc_inc(%13)  ; @12
+  %14 = load.global g1  ; func() -> None @12
+  store.global g1, %13  ; @12
+  _ = call.rt pa_rc_dec(%14)  ; @12
+  %15 = const.int 0  ; int @12
+  _ = call.rt pa_rc_cleanup(%0)  ; @12
+  _ = call.rt pa_vt_shutdown()  ; @12
+  %16 = load.global g0  ; func(list[str]) -> int @12
+  _ = call.rt pa_rc_dec(%16)  ; @12
+  %17 = load.global g1  ; func() -> None @12
+  _ = call.rt pa_rc_dec(%17)  ; @12
+  %18 = load.global g2  ; str @12
+  _ = call.rt pa_rc_dec(%18)  ; @12
+  %19 = load.global g3  ; str @12
+  _ = call.rt pa_rc_dec(%19)  ; @12
+  %20 = load.global g4  ; str | None @12
+  _ = call.rt pa_rc_dec(%20)  ; @12
+  _ = call.rt pa_gc_shutdown()  ; @12
+  _ = call.rt pa_rc_shutdown()  ; @12
+  return %15  ; @12
+}
+
+func f1 parse_sum_1(s0:list[str]) -> int {
+  slots: s0=list[str] s1=str s2=int s3=int s4=int
+bb0 (entry):
+  %0 = call.rt pa_rc_mark()  ; int @1
+  %2 = load.slot s0  ; list[str] @1
+  %3 = const.int 1  ; int @1
+  _ = call.rt pa_dyn_list_arg_check(%2, %3)  ; @1
+  %4 = const.int 6  ; int @1
+  %5 = const.int 4  ; int @1
+  _ = call.rt pa_dyn_check(%2, %4, %5)  ; @1
+  %7 = const.int 0  ; int @2
+  store.slot s2, %7  ; @2
+  %8 = call.rt pa_rc_mark()  ; int @3
+  %9 = load.slot s0  ; list[str] @3
+  _ = call.rt pa_rc_inc(%9)  ; @3
+  _ = call.rt pa_rc_temp(%9)  ; @3
+  %11 = const.int 0  ; int @3
+  store.slot s3, %11  ; @3
+  jump bb1  ; @3
+bb1 (for.cond):
+  %13 = load.slot s3  ; int @3
+  %34 = len %9  ; int
+  %14 = cmp.lt %13, %34  ; bool @3
+  branch %14, bb2, bb4  ; @3
+bb2 (for.body):
+  %15 = load.slot s3  ; int @3
+  %16 = index.get.unchecked %9[%15]  ; str @3
+  _ = call.rt pa_rc_inc(%16)  ; @3
+  %17 = load.slot s1  ; str @3
+  store.slot s1, %16  ; @3
+  _ = call.rt pa_rc_dec(%17)  ; @3
+  %19 = call.rt pa_handler_push()  ; int @4
+  store.slot s4, %19  ; @4
+  %20 = load.slot s4  ; int @4
+  %21 = setjmp %20  ; int @4
+  branch %21, bb6, bb5  ; @4
+bb3 (for.incr):
+  %35 = load.slot s3  ; int @7
+  %36 = const.int 1  ; int @7
+  %37 = bin.add %35, %36  ; int @7
+  store.slot s3, %37  ; @7
+  jump bb1  ; @7
+bb4 (for.end):
+  _ = call.rt pa_rc_cleanup(%8)  ; @7
+  %39 = load.slot s2  ; int @8
+  _ = call.rt pa_rc_cleanup(%0)  ; @8
+  %41 = const.int 0  ; int @8
+  %42 = load.slot s1  ; str @8
+  _ = call.rt pa_rc_dec(%42)  ; @8
+  store.slot s1, %41  ; @8
+  return %39  ; @8
+bb5 (try.body):
+  %23 = load.slot s2  ; int @5
+  %24 = load.slot s1  ; str @5
+  %25 = const.int 10  ; int @5
+  %26 = call.rt pa_str_to_i64(%24, %25)  ; int @5
+  %27 = bin.add %23, %26  ; int @5
+  store.slot s2, %27  ; @5
+  %28 = load.slot s4  ; int @5
+  _ = call.rt pa_handler_leave(%28)  ; @5
+  jump bb7  ; @5
+bb6 (try.land):
+  %29 = load.slot s4  ; int @5
+  _ = call.rt pa_handler_leave(%29)  ; @5
+  %30 = const.str #2  ; str @5
+  %31 = call.rt pa_exc_matches(%30)  ; bool @5
+  branch %31, bb8, bb9  ; @5
+bb7 (try.end):
+  jump bb3  ; @7
+bb8 (except.body):
+  %32 = call.rt pa_exc_accept()  ; str @5
+  _ = call.rt pa_rc_dec(%32)  ; @5
+  _ = call.rt pa_exc_done()  ; @7
+  jump bb7  ; @7
+bb9 (except.next):
+  _ = call.rt pa_exc_reraise()  ; @5
+}
+
+func f2 main_2() -> None {
+  slots: s0=int
+bb0 (entry):
+  %0 = call.rt pa_rc_mark()  ; int @11
+  %1 = call.rt pa_rc_mark()  ; int @12
+  %3 = const.str #3  ; str @12
+  _ = call.rt pa_rc_inc(%3)  ; @12
+  %4 = const.str #4  ; str @12
+  _ = call.rt pa_rc_inc(%4)  ; @12
+  %5 = const.str #5  ; str @12
+  _ = call.rt pa_rc_inc(%5)  ; @12
+  %6 = const.str #6  ; str @12
+  _ = call.rt pa_rc_inc(%6)  ; @12
+  %7 = list.new{%3, %4, %5, %6}  ; list[str] @12
+  _ = call.rt pa_rc_temp(%7)  ; @12
+  %8 = call.direct f1(%7)  ; int @12
+  _ = call.rt pa_print_lock()  ; @12
+  %9 = const.int 1  ; int @12
+  store.slot s0, %9  ; @12
+  %10 = load.slot s0  ; int @12
+  branch %10, bb2, bb1  ; @12
+bb1 (print.sep):
+  _ = call.rt pa_print_sep()  ; @12
+  jump bb2  ; @12
+bb2 (print.item):
+  _ = call.rt pa_print_i64(%8)  ; @12
+  %11 = const.int 0  ; int @12
+  store.slot s0, %11  ; @12
+  _ = call.rt pa_print_end()  ; @12
+  _ = call.rt pa_print_unlock()  ; @12
+  _ = call.rt pa_rc_cleanup(%1)  ; @12
+  _ = call.rt pa_rc_cleanup(%0)  ; @12
+  return none  ; @12
+}
+

@@ -6,6 +6,8 @@
 /* External symbols called directly by generated code (header defines static inline variants). */
 void pa_rc_inc(void* p);
 void pa_rc_dec(void* p);
+/* Defined by the self-hosted core runtime (core_finish); removes leaf index entries. */
+void rc_index_del_leaf(PyAdamasRc* h);
 
 /* Slow path for stats/trace/atomic modes; normal inc is inlined in the header. */
 int pa_rc_atomic_enabled;   /* atomic RC for shared objects in M>1 mode */
@@ -186,6 +188,20 @@ static void rc_release_zeroed(PyAdamasRc* h, void* p) {
                              !pa_has_del_classes && pa_weak_hook == NULL,
                          1)) {
         str_sso_free_fast(h);
+        return;
+    }
+    /* Slab leaf strings (SPECIAL|LEAF) in index-enabled programs: drop the index
+       entry and return the slab slot directly. Views use STR_VIEW_SIZE and strings
+       with a Unicode index (pub != len) stay on the generic release path. */
+    if (__builtin_expect(h->kind == PYADAMAS_RC_STR, 1) &&
+        __builtin_expect(h->marked == (PYADAMAS_STR_SPECIAL | PYADAMAS_RC_LEAF) &&
+                             h->size != (uint32_t)STR_VIEW_SIZE &&
+                             ((PyAdamasStr*)p)->pub == ((PyAdamasStr*)p)->len &&
+                             mstat_on == 0 && !rc_stats_on && pa_diag_rc_on == 0 &&
+                             pa_weak_hook == NULL,
+                         1)) {
+        if (__builtin_expect(rc_index_off == 0, 1)) rc_index_del_leaf(h);
+        str_return_slot(h);
         return;
     }
     /* Keep self alive (0->1) during __del__ and call at most once (DEL_CALLED).

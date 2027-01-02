@@ -410,6 +410,16 @@ class EmitState:
         self.cur_loc: int = 0
         self.cur_fi: int = -1
         self.outline_reads: int = 0
+        # Intra-block verified PaBuffer slots: encoded as slot*2 + is_int (cleared on block/call/store).
+        self.buf_ok: list[int] = []
+        # PYADAMAS_VECT_DBG guard/emission counters (zero when diagnostics are off).
+        self.vect_dbg: int = 0
+        self.vect_hits: int = 0
+        self.vect_gated: int = 0
+        self.vect_scalar: int = 0
+        self.fpwin_hits: int = 0
+        self.fpwin_pairs: int = 0
+        self.fpwin_scalar: int = 0
         self.index_misses: list[IndexMiss] = []
         self.dst_loc: str = ""
         self.cur_pos: int = 0
@@ -450,6 +460,9 @@ def new_state_for_plan(nv: int, plan: OutputPlan) -> EmitState:
     st: EmitState = EmitState(nv)
     st.abi = plan.abi
     st.canonical_serialization = plan.policy.canonical_serialization
+    vdbg: str = os.getenv("PYADAMAS_VECT_DBG") or ""
+    if vdbg != "" and vdbg != "0":
+        st.vect_dbg = 1
     return st
 
 

@@ -110,7 +110,7 @@ def emit_epilogue(st: EmitState, f: Func) -> None:
         abi_cfi(st, "\t.cfi_def_cfa_offset " + str(cfa))
     i: int = f.n_saved - 1
     while i >= 0:
-        rg: str = SLOT_REGS[i]
+        rg: str = st.abi.slot_regs[i]
         if i < len(f.saved_regs):
             rg = f.saved_regs[i]
         emit1(st, "popq", rg)
@@ -720,6 +720,255 @@ def gen_native_rt(st: EmitState, f: Func, ins: Inst) -> None:
                 emit2(st, "movq", "%rax", nd)
             emit_call_dst_tag(st, f, ins)
 
+def gen_buffer_rt_slot(f: Func, st: EmitState, v: int) -> int:
+    # Return the named slot if v is loaded from a named slot inside the current block
+    # with no intervening store/addr to that slot.
+    if st.cur_block < 0 or st.cur_block >= len(f.blocks):
+        return -1
+    bi_insts: list[Inst] = f.blocks[st.cur_block].insts
+    k: int = st.cur_pos - 1
+    while k >= 0:
+        x: Inst = bi_insts[k]
+        if x.dst == v:
+            if x.op == "load.slot" and x.sidx >= 0 and x.sidx < f.n_named:
+                s: int = x.sidx
+                j: int = k + 1
+                while j < st.cur_pos:
+                    y: Inst = bi_insts[j]
+                    if (y.op == "store.slot" or y.op == "slot.addr") and y.sidx == s:
+                        return -1
+                    j += 1
+                return s
+            return -1
+        k -= 1
+    return -1
+
+
+def gen_buffer_rt(st: EmitState, f: Func, ins: Inst) -> bool:
+    # Inline -O2 fast path for PaBuffer (magic +0, data +8, len +16, elem_kind +24).
+    # Falls back to runtime for null/bad magic, negative/OOB index, or other elem_kind.
+    if f.plan.opt2 != 1:
+        return False
+    rt: str = ins.rt
+    if rt in ("pa_buffer_get_f64_h", "pa_buffer_set_f64_h",
+              "pa_buffer_get_i64_h", "pa_buffer_set_i64_h"):
+        is_set_h: int = 1 if (rt == "pa_buffer_set_f64_h" or rt == "pa_buffer_set_i64_h") else 0
+        is_int_h: int = 1 if (rt == "pa_buffer_get_i64_h" or rt == "pa_buffer_set_i64_h") else 0
+        if len(ins.uses) != (5 if is_set_h == 1 else 4):
+            return False
+        base_rt: str = rt[:len(rt) - 2]
+        a1_h: str = st.abi.arg_int[1]
+        abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
+        len_op: str = src_mop(f, st, ins.uses[4 if is_set_h == 1 else 3])
+        data_op: str = src_mop(f, st, ins.uses[3 if is_set_h == 1 else 2])
+        slow_h: str = fresh_label(st, "bufslow")
+        done_h: str = fresh_label(st, "bufdone")
+        emit2(st, "cmpq", len_op, a1_h)
+        emit1(st, "jae", slow_h)
+        if data_op.startswith("%"):
+            dreg: str = data_op
+        else:
+            emit2(st, "movq", data_op, "%r10")
+            dreg = "%r10"
+        if rt == "pa_buffer_get_f64_h":
+            emit2(st, "movsd", "(" + dreg + "," + a1_h + ",8)", "%xmm0")
+        elif rt == "pa_buffer_set_f64_h":
+            move_fp(st, "%xmm0", src_mop(f, st, ins.uses[2]))
+            emit2(st, "movsd", "%xmm0", "(" + dreg + "," + a1_h + ",8)")
+        elif rt == "pa_buffer_get_i64_h":
+            emit2(st, "movslq", "(" + dreg + "," + a1_h + ",4)", "%rax")
+        else:
+            vop_h: str = src_mop(f, st, ins.uses[2])
+            if vop_h.startswith("$"):
+                vi_h: int = int(vop_h[1:])
+                if vi_h >= -2147483648 and vi_h <= 2147483647:
+                    emit2(st, "movl", vop_h, "(" + dreg + "," + a1_h + ",4)")
+                else:
+                    emit1(st, "movabsq", "$" + hex64(vi_h) + ", %rax")
+                    emit2(st, "movl", "%eax", "(" + dreg + "," + a1_h + ",4)")
+            else:
+                move_to(st, "%rax", vop_h)
+                emit2(st, "movl", "%eax", "(" + dreg + "," + a1_h + ",4)")
+        emit1(st, "jmp", done_h)
+        emit(st, slow_h + ":")
+        abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
+        abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
+        if is_set_h == 1:
+            if is_int_h == 1:
+                abi_emit_arg(st, 2, 0, 2, src_mop(f, st, ins.uses[2]))
+            else:
+                abi_emit_arg(st, 2, 1, 0, src_mop(f, st, ins.uses[2]))
+        emit_machine_call(st, base_rt)
+        emit(st, done_h + ":")
+        if is_set_h == 0 and ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            if is_int_h == 1:
+                emit_rt_rax_result(st, f, ins)
+            else:
+                move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+        return True
+    if rt not in ("pa_buffer_get_f64", "pa_buffer_set_f64",
+                  "pa_buffer_get_i64", "pa_buffer_set_i64"):
+        return False
+    is_set: int = 1 if (rt == "pa_buffer_set_f64" or rt == "pa_buffer_set_i64") else 0
+    is_int: int = 1 if (rt == "pa_buffer_get_i64" or rt == "pa_buffer_set_i64") else 0
+    if len(ins.uses) != (3 if is_set == 1 else 2):
+        return False
+    a0: str = st.abi.arg_int[0]
+    a1: str = st.abi.arg_int[1]
+    abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
+    abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
+    if is_set == 1:
+        if is_int == 1:
+            abi_emit_arg(st, 2, 0, 2, src_mop(f, st, ins.uses[2]))
+        else:
+            abi_emit_arg(st, 2, 1, 0, src_mop(f, st, ins.uses[2]))
+    slow: str = fresh_label(st, "bufslow")
+    done: str = fresh_label(st, "bufdone")
+    want_kind: str = "$1" if is_int == 1 else "$0"
+    bslot: int = gen_buffer_rt_slot(f, st, ins.uses[0])
+    bkey: int = bslot * 4 + is_int if bslot >= 0 else -1
+    hdr_ok: int = 0
+    if bkey >= 0:
+        for bk in st.buf_ok:
+            if bk == bkey:
+                hdr_ok = 1
+                break
+    if hdr_ok == 0:
+        emit2(st, "testq", a0, a0)
+        emit1(st, "je", slow)
+        emit1(st, "movabsq", "$0x4255464600000001, %rax")
+        emit2(st, "cmpq", "%rax", "(" + a0 + ")")
+        emit1(st, "jne", slow)
+    emit2(st, "cmpq", "16(" + a0 + ")", a1)
+    emit1(st, "jae", slow)
+    if hdr_ok == 0:
+        emit2(st, "cmpq", want_kind, "24(" + a0 + ")")
+        emit1(st, "jne", slow)
+        if bkey >= 0:
+            st.buf_ok.append(bkey)
+    emit2(st, "movq", "8(" + a0 + ")", "%r10")
+    if rt == "pa_buffer_get_f64":
+        emit2(st, "movsd", "(%r10," + a1 + ",8)", "%xmm0")
+    elif rt == "pa_buffer_set_f64":
+        fp_arg: str = "%xmm2" if st.abi.win64 == 1 else "%xmm0"
+        emit2(st, "movsd", fp_arg, "(%r10," + a1 + ",8)")
+    elif rt == "pa_buffer_get_i64":
+        emit2(st, "movslq", "(%r10," + a1 + ",4)", "%rax")
+    else:
+        i32_arg: str = "%r8d" if st.abi.win64 == 1 else "%edx"
+        emit2(st, "movl", i32_arg, "(%r10," + a1 + ",4)")
+    emit1(st, "jmp", done)
+    emit(st, slow + ":")
+    emit_machine_call(st, rt)
+    emit(st, done + ":")
+    if is_set == 0 and ins.dst >= 0 and f.use_count[ins.dst] > 0:
+        if is_int == 1:
+            emit_rt_rax_result(st, f, ins)
+        else:
+            move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+    return True
+
+
+def gen_bytes_rt(st: EmitState, f: Func, ins: Inst) -> bool:
+    # Inline -O2 fast path for pa_bytes_at (PaStr layout: len +8, data +24).
+    # Falls back to runtime for null pointer, negative index, or out-of-range.
+    if f.plan.opt2 != 1:
+        return False
+    if ins.rt == "pa_bytes_at_h" and len(ins.uses) == 4:
+        a1_b: str = st.abi.arg_int[1]
+        abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
+        len_b: str = src_mop(f, st, ins.uses[3])
+        data_b: str = src_mop(f, st, ins.uses[2])
+        slow_b: str = fresh_label(st, "bytesslow")
+        done_b: str = fresh_label(st, "bytesdone")
+        emit2(st, "cmpq", len_b, a1_b)
+        emit1(st, "jae", slow_b)
+        if data_b.startswith("%"):
+            dreg_b: str = data_b
+        else:
+            emit2(st, "movq", data_b, "%r10")
+            dreg_b = "%r10"
+        emit2(st, "movzbq", "(" + dreg_b + "," + a1_b + ")", "%rax")
+        emit1(st, "jmp", done_b)
+        emit(st, slow_b + ":")
+        abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
+        abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
+        emit_machine_call(st, "pa_bytes_at")
+        emit(st, done_b + ":")
+        if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            emit_rt_rax_result(st, f, ins)
+        return True
+    if ins.rt != "pa_bytes_at" or len(ins.uses) != 2:
+        return False
+    a0: str = st.abi.arg_int[0]
+    a1: str = st.abi.arg_int[1]
+    abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
+    abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
+    slow: str = fresh_label(st, "bytesslow")
+    done: str = fresh_label(st, "bytesdone")
+    bslot: int = gen_buffer_rt_slot(f, st, ins.uses[0])
+    bkey: int = bslot * 4 + 2 if bslot >= 0 else -1
+    hdr_ok: int = 0
+    if bkey >= 0:
+        for bk in st.buf_ok:
+            if bk == bkey:
+                hdr_ok = 1
+                break
+    if hdr_ok == 0:
+        emit2(st, "testq", a0, a0)
+        emit1(st, "je", slow)
+        if bkey >= 0:
+            st.buf_ok.append(bkey)
+    emit2(st, "cmpq", "8(" + a0 + ")", a1)
+    emit1(st, "jae", slow)
+    emit2(st, "movq", "24(" + a0 + ")", "%r10")
+    emit2(st, "movzbq", "(%r10," + a1 + ")", "%rax")
+    emit1(st, "jmp", done)
+    emit(st, slow + ":")
+    emit_machine_call(st, "pa_bytes_at")
+    emit(st, done + ":")
+    if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+        emit_rt_rax_result(st, f, ins)
+    return True
+
+
+def gen_str_encode_rt(st: EmitState, f: Func, ins: Inst) -> bool:
+    # Inline -O2 fast path for ASCII str.encode() (s->pub == s->len):
+    # retain s in place without calling pa_str_encode.
+    if f.plan.opt2 != 1 or ins.rt != "pa_str_encode" or len(ins.uses) != 1:
+        return False
+    a0: str = st.abi.arg_int[0]
+    abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
+    slow: str = fresh_label(st, "encslow")
+    ret_l: str = fresh_label(st, "encret")
+    done: str = fresh_label(st, "encdone")
+    emit2(st, "testq", a0, a0)
+    emit1(st, "je", slow)
+    emit2(st, "movq", "(" + a0 + ")", "%rax")
+    emit2(st, "cmpq", "8(" + a0 + ")", "%rax")
+    emit1(st, "jne", slow)
+    emit2(st, "movl", "-16(" + a0 + ")", "%eax")
+    emit2(st, "cmpl", "$0x80000000", "%eax")
+    emit1(st, "je", ret_l)
+    emit2(st, "cmpl", "$0", "pa_rc_stats_on_fast(%rip)")
+    emit1(st, "jne", slow)
+    emit2(st, "cmpl", "$0", "pa_rc_atomic_enabled(%rip)")
+    emit1(st, "jne", slow)
+    emit2(st, "testl", "%eax", "%eax")
+    emit1(st, "jle", slow)
+    emit2(st, "addl", "$1", "%eax")
+    emit2(st, "movl", "%eax", "-16(" + a0 + ")")
+    emit(st, ret_l + ":")
+    emit2(st, "movq", a0, "%rax")
+    emit1(st, "jmp", done)
+    emit(st, slow + ":")
+    emit_machine_call(st, "pa_str_encode")
+    emit(st, done + ":")
+    if ins.dst >= 0 and f.use_count[ins.dst] > 0:
+        emit_rt_rax_result(st, f, ins)
+    return True
+
+
 def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if tag_rt_call(st, f, ins):
         return
@@ -727,6 +976,12 @@ def gen_call_rt(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
         gen_dict_tryget(st, m, f, ins)
         return
     if gen_rc_rt(st, f, ins):
+        return
+    if gen_buffer_rt(st, f, ins):
+        return
+    if gen_bytes_rt(st, f, ins):
+        return
+    if gen_str_encode_rt(st, f, ins):
         return
     if gen_fp_rt(st, f, ins):
         return
@@ -771,7 +1026,7 @@ def strdict_fast_shape(ty: str) -> bool:
         return False
     kt: str = ty[5:cpos]
     vt: str = ty[cpos + 2:len(ty) - 1]
-    if kt != "str":
+    if kt != "str" and kt != "bytes":
         return False
     if vt in ("int", "float", "bool"):
         return True

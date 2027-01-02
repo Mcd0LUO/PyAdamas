@@ -218,9 +218,20 @@ def gen_obj_new(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     if m.cls_dict_off[ins.ival] != 0:
         nf += 1
     emit2(st, "movq", "$" + str(8 * (nf + 1)), st.abi.arg_int[0])
-    emit1(st, "xorl", st.abi.arg_int32[1] + ", " + st.abi.arg_int32[1])
-    emit1(st, "xorl", st.abi.arg_int32[2] + ", " + st.abi.arg_int32[2])
-    emit_machine_call(st, "pa_obj_new")
+    leaf_cls: int = 1
+    if ins.ival >= 0 and ins.ival < len(m.cls_field_heap):
+        for fh in m.cls_field_heap[ins.ival]:
+            if fh != 0:
+                leaf_cls = 0
+                break
+    else:
+        leaf_cls = 0
+    if leaf_cls == 1:
+        emit_machine_call(st, "pa_obj_new_leaf")
+    else:
+        emit1(st, "xorl", st.abi.arg_int32[1] + ", " + st.abi.arg_int32[1])
+        emit1(st, "xorl", st.abi.arg_int32[2] + ", " + st.abi.arg_int32[2])
+        emit_machine_call(st, "pa_obj_new")
     emit2(st, "leaq", ".Lvt" + str(ins.ival) + "(%rip)", "%rcx")
     emit2(st, "movq", "%rcx", "(%rax)")
     move_to(st, dst_mop(f, st, ins.dst), "%rax")
@@ -840,10 +851,27 @@ def emit_block_rows(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> Non
     nv: int = f.nv
     # Invalidate block-local state lazily with a generation counter (gen + 1).
     st.gen += 1
+    st.buf_ok = []
     # A versioned block already has a fast path. Leave its fallback intact.
     versioned: int = 0
     if m.plan.opt2 == 1:
         versioned = o2_vec_try(st, m, f, b, bi)
+        if versioned == 0:
+            versioned = o2_buf_axpy_try(st, m, f, b, bi)
+        if versioned == 0:
+            versioned = o2_buf_i32_fill_try(st, m, f, b, bi)
+        if versioned == 0:
+            versioned = o2_fp_sqrt_div_sum_try(st, m, f, b, bi)
+        if versioned == 0:
+            versioned = o2_escape4_try(st, m, f, b, bi)
+        if st.vect_dbg != 0:
+            if versioned != 0:
+                st.vect_hits += 1
+            elif bi < len(f.loop_depth) and f.loop_depth[bi] > 0:
+                if st.abi.win64 == 1:
+                    st.vect_gated += 1
+                else:
+                    st.vect_scalar += 1
     st.outline_reads = 1 if versioned == 0 and bi < len(f.loop_depth) and f.loop_depth[bi] > 0 else 0
     st.cur_insts = b.insts
     st.alias_set = []
@@ -924,11 +952,35 @@ def emit_block_rows(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> Non
         set_loc(st, f, ins.line, ins.origin)
         comment(st, ins.text)
         gen_inst(st, m, f, selected)
+        if ins.op == "store.slot" or ins.op == "slot.addr":
+            if st.buf_ok:
+                nb_ok: list[int] = []
+                for bk in st.buf_ok:
+                    if (bk >> 2) != ins.sidx:
+                        nb_ok.append(bk)
+                st.buf_ok = nb_ok
+        elif ins.op.startswith("call") or ins.op == "vcall" or ins.op == "vcall.static" or ins.op == "super.vcall":
+            if not (ins.op == "call.rt" and ins.rt in ("pa_buffer_get_f64", "pa_buffer_set_f64", "pa_buffer_get_i64", "pa_buffer_set_i64", "pa_buffer_get_f64_h", "pa_buffer_set_f64_h", "pa_buffer_get_i64_h", "pa_buffer_set_i64_h", "pa_bytes_at", "pa_bytes_at_h", "pa_math_sqrt")):
+                if st.buf_ok:
+                    st.buf_ok = []
         if o2_fuse_after(st, m, b, i, fuse_code):
+            if b.insts[i + 1].op == "store.slot" and st.buf_ok:
+                fs2: int = b.insts[i + 1].sidx
+                nb_ok2: list[int] = []
+                for bk2 in st.buf_ok:
+                    if (bk2 >> 2) != fs2:
+                        nb_ok2.append(bk2)
+                st.buf_ok = nb_ok2
             i += 2
             continue
         if fused_slot >= 0:
             invalidate_slot(st, f, fused_slot)
+            if st.buf_ok:
+                nb_ok3: list[int] = []
+                for bk3 in st.buf_ok:
+                    if (bk3 >> 2) != fused_slot:
+                        nb_ok3.append(bk3)
+                st.buf_ok = nb_ok3
             i += 2
         else:
             i += 1

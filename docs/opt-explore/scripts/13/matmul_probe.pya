@@ -1,0 +1,29 @@
+def matmul(n: int) -> float:
+    total: int = n * n
+    a = buffer(total)
+    b = buffer(total)
+    c = buffer(total)
+    i: int = 0
+    while i < n:
+        row_i: int = i * n
+        k: int = 0
+        while k < n:
+            aik: float = a[row_i + k]
+            row_k: int = k * n
+            j: int = 0
+            while j < n:
+                c[row_i + j] = c[row_i + j] + aik * b[row_k + j]
+                j += 1
+            k += 1
+        i += 1
+    return c[0]
+
+
+def list_sum(n: int) -> float:
+    xs: list[float] = [0.0] * n
+    total: float = 0.0
+    i: int = 0
+    while i < n:
+        total = total + xs[i]
+        i += 1
+    return total

@@ -29,6 +29,10 @@ class TargetABI:
         self.setjmp_sym: str = "pa_win_setjmp" if is_w == 1 else "_setjmp"
         self.longjmp_sym: str = "pa_win_longjmp" if is_w == 1 else "_longjmp"
         self.var_caller: list[str] = [] if is_w == 1 else ["%r11"]
+        # Win64 treats %rsi and %rdi as callee-saved, providing 8 GPR slot registers.
+        self.slot_regs: list[str] = (["%rbx", "%r12", "%r13", "%r14", "%r15", "%rbp", "%rsi", "%rdi"]
+                                     if is_w == 1 else ["%rbx", "%r12", "%r13", "%r14", "%r15", "%rbp"])
+        self.max_slot_regs: int = len(self.slot_regs)
         if self.arch == "aarch64":
             self.n_arg_int = 8
             self.arg_int = ["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"]

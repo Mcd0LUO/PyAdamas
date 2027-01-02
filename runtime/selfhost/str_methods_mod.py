@@ -1731,6 +1731,10 @@ def pa_strvec_split_read(s_a: int, op: int, a0: int, a1: int, a2: int) -> int:
 
 
 def pa_str_method(s_a: int, op: int, a0: int, a1: int, a2: int) -> int:
+    if op == 10:
+        jr: int = rt.pa_str_join_fast(s_a, a0)
+        if jr >= 0:
+            return jr
     slen = _rd64(s_a + 8)
     spub = _rd64(s_a)
     sdata = _rd64(s_a + 24)
