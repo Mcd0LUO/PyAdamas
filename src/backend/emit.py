@@ -795,17 +795,37 @@ def gen_buffer_rt(st: EmitState, f: Func, ins: Inst) -> bool:
             else:
                 move_to(st, "%rax", vop_h)
                 emit2(st, "movl", "%eax", "(" + dreg + "," + a1_h + ",4)")
-        emit1(st, "jmp", done_h)
-        emit(st, slow_h + ":")
-        abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
-        abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
-        if is_set_h == 1:
-            if is_int_h == 1:
-                abi_emit_arg(st, 2, 0, 2, src_mop(f, st, ins.uses[2]))
-            else:
-                abi_emit_arg(st, 2, 1, 0, src_mop(f, st, ins.uses[2]))
-        emit_machine_call(st, base_rt)
-        emit(st, done_h + ":")
+        if not st.in_step:
+            saved_out_h: list[str] = st.out
+            saved_rax_h: int = st.rax_store_end
+            saved_cmt_h: int = st.comment_end
+            st.out = st.cold_out
+            emit(st, slow_h + ":")
+            abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
+            abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
+            if is_set_h == 1:
+                if is_int_h == 1:
+                    abi_emit_arg(st, 2, 0, 2, src_mop(f, st, ins.uses[2]))
+                else:
+                    abi_emit_arg(st, 2, 1, 0, src_mop(f, st, ins.uses[2]))
+            emit_machine_call(st, base_rt)
+            emit1(st, "jmp", done_h)
+            st.out = saved_out_h
+            st.rax_store_end = saved_rax_h
+            st.comment_end = saved_cmt_h
+            emit(st, done_h + ":")
+        else:
+            emit1(st, "jmp", done_h)
+            emit(st, slow_h + ":")
+            abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
+            abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
+            if is_set_h == 1:
+                if is_int_h == 1:
+                    abi_emit_arg(st, 2, 0, 2, src_mop(f, st, ins.uses[2]))
+                else:
+                    abi_emit_arg(st, 2, 1, 0, src_mop(f, st, ins.uses[2]))
+            emit_machine_call(st, base_rt)
+            emit(st, done_h + ":")
         if is_set_h == 0 and ins.dst >= 0 and f.use_count[ins.dst] > 0:
             if is_int_h == 1:
                 emit_rt_rax_result(st, f, ins)
@@ -863,10 +883,23 @@ def gen_buffer_rt(st: EmitState, f: Func, ins: Inst) -> bool:
     else:
         i32_arg: str = "%r8d" if st.abi.win64 == 1 else "%edx"
         emit2(st, "movl", i32_arg, "(%r10," + a1 + ",4)")
-    emit1(st, "jmp", done)
-    emit(st, slow + ":")
-    emit_machine_call(st, rt)
-    emit(st, done + ":")
+    if not st.in_step:
+        saved_out_b: list[str] = st.out
+        saved_rax_b: int = st.rax_store_end
+        saved_cmt_b: int = st.comment_end
+        st.out = st.cold_out
+        emit(st, slow + ":")
+        emit_machine_call(st, rt)
+        emit1(st, "jmp", done)
+        st.out = saved_out_b
+        st.rax_store_end = saved_rax_b
+        st.comment_end = saved_cmt_b
+        emit(st, done + ":")
+    else:
+        emit1(st, "jmp", done)
+        emit(st, slow + ":")
+        emit_machine_call(st, rt)
+        emit(st, done + ":")
     if is_set == 0 and ins.dst >= 0 and f.use_count[ins.dst] > 0:
         if is_int == 1:
             emit_rt_rax_result(st, f, ins)
@@ -895,12 +928,27 @@ def gen_bytes_rt(st: EmitState, f: Func, ins: Inst) -> bool:
             emit2(st, "movq", data_b, "%r10")
             dreg_b = "%r10"
         emit2(st, "movzbq", "(" + dreg_b + "," + a1_b + ")", "%rax")
-        emit1(st, "jmp", done_b)
-        emit(st, slow_b + ":")
-        abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
-        abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
-        emit_machine_call(st, "pa_bytes_at")
-        emit(st, done_b + ":")
+        if not st.in_step:
+            saved_out_bh: list[str] = st.out
+            saved_rax_bh: int = st.rax_store_end
+            saved_cmt_bh: int = st.comment_end
+            st.out = st.cold_out
+            emit(st, slow_b + ":")
+            abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
+            abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
+            emit_machine_call(st, "pa_bytes_at")
+            emit1(st, "jmp", done_b)
+            st.out = saved_out_bh
+            st.rax_store_end = saved_rax_bh
+            st.comment_end = saved_cmt_bh
+            emit(st, done_b + ":")
+        else:
+            emit1(st, "jmp", done_b)
+            emit(st, slow_b + ":")
+            abi_emit_arg(st, 0, 0, 0, src_mop(f, st, ins.uses[0]))
+            abi_emit_arg(st, 1, 0, 1, src_mop(f, st, ins.uses[1]))
+            emit_machine_call(st, "pa_bytes_at")
+            emit(st, done_b + ":")
         if ins.dst >= 0 and f.use_count[ins.dst] > 0:
             emit_rt_rax_result(st, f, ins)
         return True
@@ -929,10 +977,23 @@ def gen_bytes_rt(st: EmitState, f: Func, ins: Inst) -> bool:
     emit1(st, "jae", slow)
     emit2(st, "movq", "24(" + a0 + ")", "%r10")
     emit2(st, "movzbq", "(%r10," + a1 + ")", "%rax")
-    emit1(st, "jmp", done)
-    emit(st, slow + ":")
-    emit_machine_call(st, "pa_bytes_at")
-    emit(st, done + ":")
+    if not st.in_step:
+        saved_out_bs: list[str] = st.out
+        saved_rax_bs: int = st.rax_store_end
+        saved_cmt_bs: int = st.comment_end
+        st.out = st.cold_out
+        emit(st, slow + ":")
+        emit_machine_call(st, "pa_bytes_at")
+        emit1(st, "jmp", done)
+        st.out = saved_out_bs
+        st.rax_store_end = saved_rax_bs
+        st.comment_end = saved_cmt_bs
+        emit(st, done + ":")
+    else:
+        emit1(st, "jmp", done)
+        emit(st, slow + ":")
+        emit_machine_call(st, "pa_bytes_at")
+        emit(st, done + ":")
     if ins.dst >= 0 and f.use_count[ins.dst] > 0:
         emit_rt_rax_result(st, f, ins)
     return True

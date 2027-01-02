@@ -596,7 +596,7 @@ def count_batches(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     top: list[int] = count_header(f, outer)
     if len(top) == 0 or top[2] != bi or not count_increment(f, latch, top[0], outer):
         return 0
-    if init[0].sidx != top[0] or init[0].typ != "int" or not vec_c_func_gate_ok(m, f):
+    if init[0].sidx != top[0] or init[0].typ != "int" or not vec_c_func_gate_ok_core(m, f):
         return 0
     for pin in f.pin_entry:
         if vec_scratch_unsafe(pin) == 1:
@@ -714,7 +714,8 @@ def emit_count_ops(st: EmitState, ops: list[BatchOp], regs: list[int], masked: i
         if x.op == "vbroadcastsd":
             if wide == 0:
                 if fpslot_is_xmm(src):
-                    src = str((int(src[4:]) - 3) * 8) + "(%rsp)"
+                    stride_x: int = 16 if st.abi.win64 == 1 else 8
+                    src = str((int(src[4:]) - 3) * stride_x) + "(%rsp)"
                 elif strip_end(src, "(%rsp)") != src:
                     src = strip_end(src, "(%rsp)") + "(%rdi)"
             emit2(st, x.op, src, dest)
@@ -834,6 +835,8 @@ def count_plan_fp(st: EmitState, f: Func, region: list[int], counter: int,
             if slots[t] in start:
                 return 0
             phases[2].append(BatchOp("vmovapd", start[t], slots[t], 0, ""))
+    if st.abi.win64 == 1 and len(count_regs(phases)) == 0:
+        return 0
     emit_count_batch(st, cursor, total, limits, phases)
     return 1
 
@@ -845,14 +848,20 @@ def emit_count_four(st: EmitState, phases: list[list[BatchOp]], regs: list[int],
     batch: str = fresh_label(st, "count_four")
     loop: str = fresh_label(st, "count_live4")
     advance: str = fresh_label(st, "count_next4")
-    # Keep original frame references stable while saving the low qwords
-    # of XMM3..15. No call or other exit between stack adjustments.
+    # Keep original frame references stable while saving XMM3..15.
+    # Win64 ABI requires full 128-bit preservation for callee-saved XMM6..15.
+    # No call or other exit between stack adjustments.
+    win64_f: int = st.abi.win64
+    save_sz: int = 208 if win64_f == 1 else 112
     emit2(st, "movq", "%rsp", "%rdi")
-    emit2(st, "subq", "$112", "%rsp")
+    emit2(st, "subq", "$" + str(save_sz), "%rsp")
     if st.abi.gnu_cfi == 1:
-        emit(st, "\t.cfi_adjust_cfa_offset 112")
+        emit(st, "\t.cfi_adjust_cfa_offset " + str(save_sz))
     for k in range(3, 16):
-        emit2(st, "vmovsd", "%xmm" + str(k), str(8*(k-3)) + "(%rsp)")
+        if win64_f == 1:
+            emit2(st, "vmovdqu", "%xmm" + str(k), str(16*(k-3)) + "(%rsp)")
+        else:
+            emit2(st, "vmovsd", "%xmm" + str(k), str(8*(k-3)) + "(%rsp)")
     emit(st, "\tvpxor %ymm3, %ymm3, %ymm3")
     emit(st, batch + ":")
     emit(st, "\tvmovd %esi, %xmm0")
@@ -878,10 +887,13 @@ def emit_count_four(st: EmitState, phases: list[list[BatchOp]], regs: list[int],
     emit1(st, "jg", batch)
     emit(st, "\tvmovdqa %ymm3, %ymm0")
     for j in range(3, 16):
-        emit2(st, "vmovsd", str(8*(j-3)) + "(%rsp)", "%xmm" + str(j))
-    emit2(st, "addq", "$112", "%rsp")
+        if win64_f == 1:
+            emit2(st, "vmovdqu", str(16*(j-3)) + "(%rsp)", "%xmm" + str(j))
+        else:
+            emit2(st, "vmovsd", str(8*(j-3)) + "(%rsp)", "%xmm" + str(j))
+    emit2(st, "addq", "$" + str(save_sz), "%rsp")
     if st.abi.gnu_cfi == 1:
-        emit(st, "\t.cfi_adjust_cfa_offset -112")
+        emit(st, "\t.cfi_adjust_cfa_offset -" + str(save_sz))
 
 
 def emit_count_batch(st: EmitState, cursor: str, total: str, limits: list[str], phases: list[list[BatchOp]]) -> None:

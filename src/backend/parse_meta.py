@@ -377,6 +377,7 @@ class EmitState:
     def __init__(self, nv: int) -> None:
         self.abi: TargetABI = ABI_SYSV
         self.out: list[str] = []
+        self.cold_out: list[str] = []
         self.trace_steps: bool = False
         self.in_step: bool = False
         self.steps: list[EmissionStep] = []

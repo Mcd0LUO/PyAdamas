@@ -49,6 +49,7 @@ def emit_func_blocks(st: EmitState, m: Module, f: Func, skip0: int) -> int:
     order: list[int] = f.layout_order
     reordered: bool = len(order) == len(f.blocks)
     last: int = -1
+    st.cold_out = []
     for k in range(len(f.blocks)):
         bi: int = order[k] if reordered else k
         if bi == 0 and skip0 == 1:
@@ -537,6 +538,10 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         emit1(st, "jmp", ok)
     if len(st.index_misses) > 0:
         emit_index_misses(st, f)
+    if len(st.cold_out) > 0:
+        for cold_ln in st.cold_out:
+            st.out.append(cold_ln)
+        st.cold_out = []
     if peel[0] == 1:
         o2_peel_tail(st, f, peel)
     emit(st, ".LdbgEnd" + str(f.idx) + ":")

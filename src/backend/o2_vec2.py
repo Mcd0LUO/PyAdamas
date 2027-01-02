@@ -975,8 +975,11 @@ def try_scaled_stream(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> b
 
 def o2_vec_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int:
     # Try -O2 loop vectorization templates; return 1 if prologue + tail label emitted, else 0.
-    if m.plan.opt2 != 1 or st.abi.win64 == 1:
+    if m.plan.opt2 != 1:
         return 0
+    if st.abi.win64 == 1:
+        # count_batches preserves Win64 callee-saved GPRs and full 128-bit XMM3..15.
+        return 1 if count_batches(st, m, f, b, bi) == 1 else 0
     if word_reverse(st, m, f, b, bi):
         return 1
     if word_loop(st, m, f, b, bi):
