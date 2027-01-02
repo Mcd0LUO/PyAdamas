@@ -18,6 +18,7 @@ RC_ANY_RT: list[str] = [
 # Pure memory writes that neither allocate nor decrement references.
 RC_SAFE_WRITE_OPS: list[str] = [
     "store.slot", "store.global", "store.extern", "field.set", "ptr.store",
+    "ptr.store1", "ptr.store2", "ptr.store4", "ptr.store4f",
     "index.set.unchecked",
 ]
 
@@ -26,7 +27,7 @@ RC_PURE_OPS: list[str] = [
     "func.addr", "func.code", "mov", "load.slot", "load.global",
     "load.extern", "un.neg", "un.pos", "un.bitnot", "un.not",
     "cmp.eq", "cmp.ne", "cmp.lt", "cmp.le", "cmp.gt", "cmp.ge",
-    "len", "index.get.unchecked", "field.get", "ptr.load",
+    "len", "index.get.unchecked", "field.get", "ptr.load", "ptr.load4f",
 ]
 RC_SAFE_INT_BINS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and",
                                "bin.or", "bin.xor"]

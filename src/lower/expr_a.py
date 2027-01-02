@@ -33,12 +33,124 @@ def ptr_none_guard(m: IrMod, f: IrFn, base: int) -> int:
     fn_switch(f, ok)
     return base
 
+def ptr_elem_norm(nm: str) -> str:
+    if nm in ("int8", "i8", "char"):
+        return "i8"
+    if nm in ("uint8", "u8", "uchar"):
+        return "u8"
+    if nm in ("int16", "i16", "short"):
+        return "i16"
+    if nm in ("uint16", "u16", "ushort"):
+        return "u16"
+    if nm in ("int32", "i32"):
+        return "i32"
+    if nm in ("uint32", "u32"):
+        return "u32"
+    if nm in ("float32", "f32"):
+        return "f32"
+    if nm in ("int64", "i64", "int"):
+        return IR_INT
+    if nm in ("float64", "f64", "double", "float"):
+        return IR_FLOAT
+    if nm in ("uint64", "u64"):
+        return "u64"
+    if nm == "bool":
+        return IR_BOOL
+    if nm == "ptr":
+        return "ptr"
+    return ""
+
+def ptr_idx_ty(ty: str) -> bool:
+    return ty in (IR_INT, "u64", "i32", "u32", "i16", "u16", "i8", "u8", IR_BOOL)
+
+def ptr_arith_ty(op: str, lt: str, rt: str) -> str:
+    if op == "+" or op == "-":
+        if ty_ptr_inner(lt) != "" and ptr_idx_ty(rt):
+            return ty_opt_strip(lt)
+    if op == "+" and ptr_idx_ty(lt) and ty_ptr_inner(rt) != "":
+        return ty_opt_strip(rt)
+    if op == "-" and ty_ptr_inner(lt) != "" and ty_ptr_inner(rt) != "":
+        return IR_INT
+    return ""
+
+def ptr_elem_size(m: IrMod, elem: str) -> int:
+    ss: int = struct_size(m.semantic.c_imports, elem)
+    if ss >= 0:
+        return ss
+    norm: str = ptr_elem_norm(elem)
+    if norm != "":
+        return ty_elem_size(norm)
+    return ty_elem_size(elem)
+
+def ptr_addr_container_off(ty: str) -> int:
+    if ty == "list[int]" or ty == "list[float]":
+        return 16
+    if ty == "buffer[int]" or ty == "buffer[float]":
+        return 8
+    if ty == "bytes" or ty == IR_STR:
+        return 24
+    return -1
+
+def ptr_addr_container_ty(ty: str) -> str:
+    if ty == "list[int]" or ty == "buffer[int]":
+        return "ptr[int]"
+    if ty == "list[float]" or ty == "buffer[float]":
+        return "ptr[float]"
+    if ty == "bytes" or ty == IR_STR:
+        return "ptr[u8]"
+    return ""
+
+def ptr_arith_gen(m: IrMod, f: IrFn, env: Env, n: Node, op: str, lt: str, rt: str) -> int:
+    rty: str = ptr_arith_ty(op, lt, rt)
+    if rty == "":
+        return -1
+    a: int = eval_before_effect(m, f, env, n.kids[0], n.kids[1])
+    b: int = gen_expr(m, f, env, n.kids[1])
+    if op == "-" and ty_ptr_inner(lt) != "" and ty_ptr_inner(rt) != "":
+        sl: int = ptr_elem_size(m, ty_ptr_inner(lt))
+        sr: int = ptr_elem_size(m, ty_ptr_inner(rt))
+        if sl != sr:
+            unsup("pointer subtraction element size mismatch")
+        if ty_opt_inner(lt) != "":
+            a = ptr_none_guard(m, f, a)
+        if ty_opt_inner(rt) != "":
+            b = ptr_none_guard(m, f, b)
+        diff: int = e_bin_ty(m, f, "sub", IR_INT, a, b)
+        if sl <= 1:
+            return diff
+        return e_bin_ty(m, f, "floordiv", IR_INT, diff, e_const_int(m, f, sl))
+    pv: int = a
+    iv: int = b
+    pty: str = lt
+    ity: str = rt
+    if op == "+" and ty_ptr_inner(lt) == "" and ty_ptr_inner(rt) != "":
+        pv = b
+        iv = a
+        pty = rt
+        ity = lt
+    if ty_opt_inner(pty) != "":
+        pv = ptr_none_guard(m, f, pv)
+    iv = coerce(m, f, iv, ity, IR_INT)
+    scale: int = ptr_elem_size(m, ty_ptr_inner(pty))
+    off: int = iv
+    if scale != 1:
+        off = e_bin_ty(m, f, "mul", IR_INT, iv, e_const_int(m, f, scale))
+    bop: str = "add" if op == "+" else "sub"
+    res: int = e_bin_ty(m, f, bop, IR_INT, pv, off)
+    return e_mov(m, f, res, rty)
+
 def ptr_elem_load(m: IrMod, f: IrFn, base: int, idx: int, elem: str) -> int:
     if elem in ("f32", "float32"):
         return builder_def(m, f, IR_FLOAT, rec_index("ptr.load4f", base, idx, -1))
+    norm: str = ptr_elem_norm(elem)
+    if norm != "":
+        elem = norm
     return builder_def(m, f, elem, rec_index("ptr.load", base, idx, -1))
 
 def ptr_elem_store(m: IrMod, f: IrFn, base: int, idx: int, v: int, elem: str) -> None:
+    norm: str = ptr_elem_norm(elem)
+    if norm != "":
+        elem = norm
     sz: int = ty_elem_size(elem)
     op: str = "ptr.store"
     if elem in ("f32", "float32"):

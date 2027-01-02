@@ -26,8 +26,14 @@ def _gen_call_special(m: IrMod, f: IrFn, env: Env, n: Node, fn0: Node) -> int:
         cbn0: str = head_args(fn0.head)
         if cbn0 == "sizeof" and struct_builtin_free(m, env, cbn0):
             return sizeof_call(m, f, env, n)
+        if cbn0 == "offsetof" and struct_builtin_free(m, env, cbn0):
+            return offsetof_call(m, f, env, n)
         if cbn0 == "addr" and struct_builtin_free(m, env, cbn0):
             return addr_call(m, f, env, n)
+        if cbn0 == "cast" and struct_builtin_free(m, env, cbn0):
+            cp_ty: str = cast_ptr_result_ty(m, env, n)
+            if cp_ty != "":
+                return cast_ptr_call(m, f, env, n, cp_ty)
         if struct_find(m.semantic.c_imports, cbn0) >= 0 and fn_slot_find(f, cbn0) < 0 and gfind(m, cbn0) < 0:
             return struct_construct(m, f, env, n, cbn0)
     # In @classmethod, cls(...) constructs the runtime class, not the static owner.

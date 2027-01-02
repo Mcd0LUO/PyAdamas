@@ -273,11 +273,18 @@ def gen_expr_inner(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
                 return e_index_get(m, f, base, idx, IR_INT)
             pe: str = ty_ptr_inner(bt)
             if pe != "":
-                # C pointer dereference p[i]: null-check then *(p+i).
-                if struct_find(m.semantic.c_imports, pe) >= 0:
-                    unsup("ptr[struct] scalar load " + pe)
-                base = ptr_none_guard(m, f, base)
+                # Pointer dereference p[i]: null-check only Optional pointers; ptr[Struct] yields &p[i].
+                raw_bt: str = expr_type(m, env, n.kids[0])
+                if ty_opt_inner(raw_bt) != "":
+                    base = ptr_none_guard(m, f, base)
                 idx = coerce(m, f, idx, it5, IR_INT)
+                ssz: int = struct_size(m.semantic.c_imports, pe)
+                if ssz >= 0:
+                    soff: int = idx
+                    if ssz != 1:
+                        soff = e_bin_ty(m, f, "mul", IR_INT, idx, e_const_int(m, f, ssz))
+                    saddr: int = e_bin_ty(m, f, "add", IR_INT, base, soff)
+                    return e_mov(m, f, saddr, "ptr[" + pe + "]")
                 return ptr_elem_load(m, f, base, idx, pe)
             et: str = container_elem_ty_unk(m.imports, bt)
             if et == "":

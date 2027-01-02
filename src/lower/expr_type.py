@@ -114,9 +114,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 return IR_INT
             pe0: str = ty_ptr_inner(bt)
             if pe0 != "":
-                # C pointer element type normalizes f32 to float.
+                # ptr[Struct] subscripts return a pointer to element i; f32 normalizes to float.
                 if struct_find(m.semantic.c_imports, pe0) >= 0:
-                    unsup("ptr[struct] scalar load " + pe0)
+                    return "ptr[" + pe0 + "]"
                 if pe0 in ("f32", "float32"):
                     return IR_FLOAT
                 return pe0
@@ -407,15 +407,24 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             cbn0: str = head_args(fn0.head)
             if cbn0 == "sizeof" and struct_builtin_free(m, env, cbn0):
                 return IR_INT
+            if cbn0 == "offsetof" and struct_builtin_free(m, env, cbn0):
+                return IR_INT
             if cbn0 == "addr" and struct_builtin_free(m, env, cbn0):
                 argsa: list[Node] = maybe_grp(n, "args:")
                 if len(argsa) != 1:
                     return "unknown"
                 ta: str = expr_type(m, env, argsa[0])
+                ct_a: str = ptr_addr_container_ty(ta)
+                if ct_a != "":
+                    return ct_a
                 sba: str = struct_base_ty(m.semantic.c_imports, ta)
                 if sba != "":
                     return "ptr[" + sba + "]"
                 return ta
+            if cbn0 == "cast" and struct_builtin_free(m, env, cbn0):
+                cpt0: str = cast_ptr_result_ty(m, env, n)
+                if cpt0 != "":
+                    return cpt0
             if struct_find(m.semantic.c_imports, cbn0) >= 0:
                 return cbn0
         if is_attribute_expr(fn0):

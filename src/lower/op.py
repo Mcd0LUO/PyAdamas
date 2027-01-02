@@ -1170,6 +1170,9 @@ def gen_binop(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
         uv: int = e_call_rt(m, f, "pa_any_arith", "unknown", [opv, ua, ub, dl, dr])
         rc_temp_push_unknown(m, f, uv)
         return uv
+    pv_pt: int = ptr_arith_gen(m, f, env, n, op, lt, rt)
+    if pv_pt >= 0:
+        return pv_pt
     if is_num_ty(lts) == 0 or is_num_ty(rts) == 0:
         unsup("binary op " + op + " on non-int")
     rty: str = binary_type(m.imports, op, lts, rts)

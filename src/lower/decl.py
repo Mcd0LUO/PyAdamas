@@ -232,13 +232,88 @@ def addr_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if len(args) != 1 or call_has_keywords(n) == 1:
         unsup("addr() takes exactly one positional argument")
     t: str = expr_type(m, env, args[0])
+    coff: int = ptr_addr_container_off(t)
+    if coff >= 0:
+        bv: int = gen_expr(m, f, env, args[0])
+        raw: int = builder_def(m, f, IR_INT, rec_field("field.get", bv, coff, -1))
+        return e_mov(m, f, raw, ptr_addr_container_ty(t))
     sb: str = struct_base_ty(m.semantic.c_imports, t)
     if sb == "" or t.startswith("ptr["):
-        if t.startswith("ptr["):
+        if t.startswith("ptr[") or t == "ptr":
             return gen_expr(m, f, env, args[0])
-        unsup("addr() expects a struct value")
+        unsup("addr() expects a struct value or contiguous container")
     v: int = gen_expr(m, f, env, args[0])
     return e_mov(m, f, v, "ptr[" + sb + "]")
+
+def struct_node_name(m: IrMod, env: Env, n: Node) -> str:
+    if is_name_expr(n):
+        nm: str = head_args(n.head)
+        if struct_find(m.semantic.c_imports, nm) >= 0:
+            return nm
+    sa: str = c_struct_attr_name(m, n)
+    if sa != "" and struct_find(m.semantic.c_imports, sa) >= 0:
+        return sa
+    t: str = expr_type(m, env, n)
+    return struct_base_ty(m.semantic.c_imports, t)
+
+def offsetof_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 2 or call_has_keywords(n) == 1:
+        unsup("offsetof() takes exactly two positional arguments")
+    sb: str = struct_node_name(m, env, args[0])
+    if sb == "":
+        unsup("offsetof() expects a struct type or value")
+    fn_node: Node = args[1]
+    if fn_node.kind != "LEAF" or not fn_node.head.startswith("Constant("):
+        unsup("offsetof() expects a constant string field name")
+    raw: str = const_inner(fn_node.head)
+    if len(raw) < 2 or raw[0] not in ("'", '"') or raw[len(raw) - 1] != raw[0]:
+        unsup("offsetof() expects a constant string field name")
+    fname: str = raw[1:len(raw) - 1]
+    return e_const_int(m, f, struct_field(m.semantic.c_imports, sb, fname).offset)
+
+def ptr_cast_target_ty(m: IrMod, n: Node) -> str:
+    if is_name_expr(n) and head_args(n.head) == "ptr":
+        return "ptr"
+    if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
+        if is_name_expr(n.kids[0]) and head_args(n.kids[0].head) == "ptr":
+            e: Node = n.kids[1]
+            if is_name_expr(e):
+                nm: str = head_args(e.head)
+                if struct_find(m.semantic.c_imports, nm) >= 0:
+                    return "ptr[" + nm + "]"
+                norm: str = ptr_elem_norm(nm)
+                if norm != "":
+                    return "ptr[" + norm + "]"
+            sa: str = c_struct_attr_name(m, e)
+            if sa != "" and struct_find(m.semantic.c_imports, sa) >= 0:
+                return "ptr[" + sa + "]"
+    return ""
+
+def cast_ptr_result_ty(m: IrMod, env: Env, n: Node) -> str:
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) != 2 or call_has_keywords(n) == 1:
+        return ""
+    pt: str = ptr_cast_target_ty(m, args[0])
+    if pt != "":
+        return pt
+    if is_name_expr(args[0]):
+        tn: str = head_args(args[0].head)
+        if tn in ("int", "int64", "i64", "u64", "uint64"):
+            st: str = expr_type(m, env, args[1])
+            if ty_ptr_inner(st) != "":
+                return "u64" if tn in ("u64", "uint64") else IR_INT
+    return ""
+
+def cast_ptr_call(m: IrMod, f: IrFn, env: Env, n: Node, dst_ty: str) -> int:
+    args: list[Node] = maybe_grp(n, "args:")
+    st: str = expr_type(m, env, args[1])
+    v: int = gen_expr(m, f, env, args[1])
+    if m.policy.dynamic_values and ty_opt_inner(st) == IR_INT:
+        v = e_call_rt(m, f, "pa_dyn_to_optional", IR_INT, [v])
+    elif m.policy.dynamic_values and st == IR_NONE:
+        v = e_const_int(m, f, 0)
+    return e_mov(m, f, v, dst_ty)
 
 def e_struct_field_get(m: IrMod, f: IrFn, base: int, off: int, sz: int,
                        ty: str, kind: str) -> int:

@@ -379,7 +379,8 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         if struct_find(m.semantic.c_imports, ptr_elem_ty) >= 0:
             unsup("ptr[struct] scalar store " + ptr_elem_ty)
         base_p: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
-        base_p = ptr_none_guard(m, f, base_p)
+        if ty_opt_inner(base_ty) != "":
+            base_p = ptr_none_guard(m, f, base_p)
         itp: str = expr_type(m, env, tg.kids[1])
         idx_p: int = gen_expr(m, f, env, tg.kids[1])
         idx_p = coerce(m, f, idx_p, itp, IR_INT)

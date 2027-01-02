@@ -171,8 +171,10 @@ def ann_sub_ty(imports_ctx: PyImportContext, n: Node) -> str:
         unsup("annotation " + base.head)
     bn: str = head_args(base.head)
     if bn == "ptr":
-        if arg.kind == "LEAF" and arg.head == "Name(float32)":
-            return "ptr[f32]"
+        if is_name_expr(arg):
+            pn: str = ptr_elem_norm(head_args(arg.head))
+            if pn != "":
+                return "ptr[" + pn + "]"
         return "ptr[" + ann_ty(imports_ctx, arg) + "]"
     if bn == "Chan":
         return "chan[" + ann_ty(imports_ctx, arg) + "]"
@@ -289,7 +291,10 @@ def sup_ty(imports_ctx: PyImportContext, t: str) -> int:
     if t == "ptr":
         return 1
     if t.startswith("ptr[") and t[len(t) - 1:len(t)] == "]":
-        return sup_ty(imports_ctx, t[4:len(t) - 1])
+        pi: str = t[4:len(t) - 1]
+        if pi == "f32" or pi == "float32":
+            return 1
+        return sup_ty(imports_ctx, pi)
     if t == IR_FILE or t == "slice":
         return 1
     if is_fixed_wide_ty(t):

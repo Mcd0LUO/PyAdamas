@@ -1009,7 +1009,7 @@ def fwd_global_safe(ins: IRInst) -> bool:
     if op == "call.rt":
         nm: str = bce_rt_name(ins)
         return ir_op_in(FWD_GLOBAL_SAFE_RT, nm) == 1
-    if op in ("call", "call.direct", "call.extern"):
+    if op in ("call", "call.direct", "call.extern") or op.startswith("ptr.store"):
         return False
     if op in ("vcall", "vcall.static", "super.vcall"):
         return False

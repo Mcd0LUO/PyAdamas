@@ -754,7 +754,7 @@ def cse_bytes_pair_clean(insts: list[IRInst], start: int, end: int, sb: int, si:
         if op == "store.slot" and (ins.operands.slot == sb or ins.operands.slot == si):
             return False
         if op in ("call", "call.direct", "call.extern", "vcall", "vcall.static",
-                  "super.vcall", "setjmp", "gen.yield", "gen.await", "raise"):
+                  "super.vcall", "setjmp", "gen.yield", "gen.await", "raise") or op.startswith("ptr.store"):
             return False
         if op == "call.rt" and (ins.rw_slot == sb or ins.rw_slot == si):
             return False
@@ -775,7 +775,7 @@ def cse_bytes_at_pred_forward(f: IRFunc) -> int:
         return 0
     for blk in f.blocks:
         for ins in blk.insts:
-            if ins.op == "slot.addr":
+            if ins.op == "slot.addr" or ins.op.startswith("ptr.store"):
                 return 0
     succ: list[list[int]] = cse_succ(f)
     pred: list[list[int]] = []
@@ -817,7 +817,7 @@ def cse_bytes_at_pred_forward(f: IRFunc) -> int:
                     si = si_cand
                     break
             if op in ("call", "call.direct", "call.rt", "call.extern", "vcall",
-                      "vcall.static", "super.vcall", "setjmp", "store.slot"):
+                      "vcall.static", "super.vcall", "setjmp", "store.slot") or op.startswith("ptr.store"):
                 break
             k += 1
         if b_idx < 0:
@@ -888,7 +888,7 @@ def cse_bytes_at_dom(f: IRFunc, analyses: FunctionAnalyses) -> int:
         ii: int = 0
         while ii < len(insts):
             ins: IRInst = insts[ii]
-            if ins.op == "slot.addr":
+            if ins.op == "slot.addr" or ins.op.startswith("ptr.store"):
                 return 0
             if ins.dst >= 0 and ins.dst < nv:
                 def_cnt[ins.dst] += 1

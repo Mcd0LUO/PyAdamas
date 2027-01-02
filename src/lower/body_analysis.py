@@ -197,6 +197,10 @@ def resolve_binary_type(imports_ctx: PyImportContext, op: str, lt: str, rt: str)
     nbp: str = natcls_binop_ret(op, lt, rt)
     if nbp != "":
         return nbp
+    if op == "+" or op == "-":
+        pt: str = ptr_arith_ty(op, lt, rt)
+        if pt != "":
+            return pt
     lts: str = ty_opt_strip(lt)  # Optional dispatches by inner type
     rts: str = ty_opt_strip(rt)
     sq: str = binop_seq_ty(imports_ctx, op, lts, rts)
