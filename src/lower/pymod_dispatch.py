@@ -691,6 +691,21 @@ def pymod_heapq_fast(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
         rt_nm: str = "pa_heapq_push" if member == "heappush" else "pa_heapq_push_max"
         e_call_rt_void(m, f, rt_nm, [h0, v1])
         return e_const_none(m, f)
+    if (member == "heappushpop" or member == "heapreplace" or
+            member == "heappushpop_max" or member == "heapreplace_max") and len(args) == 2:
+        t1r: str = expr_type(m, env, args[1])
+        if t1r != IR_INT and t1r != IR_BOOL:
+            return -1
+        h0r: int = gen_expr(m, f, env, args[0])
+        v1r: int = coerce(m, f, gen_expr(m, f, env, args[1]), t1r, IR_INT)
+        rt_r: str = "pa_heapq_pushpop"
+        if member == "heapreplace":
+            rt_r = "pa_heapq_replace"
+        elif member == "heappushpop_max":
+            rt_r = "pa_heapq_pushpop_max"
+        elif member == "heapreplace_max":
+            rt_r = "pa_heapq_replace_max"
+        return e_call_rt(m, f, rt_r, IR_INT, [h0r, v1r])
     if (member == "heappop" or member == "heappop_max") and len(args) == 1:
         h1: int = gen_expr(m, f, env, args[0])
         rt_p: str = "pa_heapq_pop" if member == "heappop" else "pa_heapq_pop_max"

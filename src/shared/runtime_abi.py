@@ -68,7 +68,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_re_lastgroup pa_re_lastindex pa_re_pattern_flags pa_re_pattern_groups pa_re_pattern_str "
     "pa_sem_locked",
     "ipf pa_list_contains_f64",
-    "ipi pa_buffer_get_i64 pa_bytes_at pa_datetime_field pa_dict_contains pa_dict_contains_numeric pa_file_truncate pa_int_from_bytes "
+    "ipi pa_buffer_get_i64 pa_bytes_at pa_datetime_field pa_dict_contains pa_dict_contains_numeric pa_file_truncate pa_heapq_pushpop pa_heapq_pushpop_max pa_heapq_replace pa_heapq_replace_max pa_int_from_bytes "
     "pa_slice_field "
     "pa_is_instance_of pa_list_contains_i64 pa_list_sum_i64 pa_range_contains pa_range_get pa_range_sum_i64 "
     "pa_re_compile pa_re_end pa_re_group pa_re_span pa_re_start pa_str_to_i64 pa_strmap_contains "

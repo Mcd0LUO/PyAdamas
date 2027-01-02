@@ -810,6 +810,66 @@ def pa_heapq_heapify_max(l: int) -> None:
         i -= 1
 
 
+def pa_heapq_pushpop(l: int, item: int) -> int:
+    if l == 0:
+        return item
+    n = _rd64(l + 0)
+    if n == 0:
+        return item
+    data: ptr[int] = _rd64(l + 16)
+    top = data[0]
+    if top < item:
+        _clear_itup(l)
+        data[0] = item
+        _heapq_siftup_min(data, n, 0)
+        return top
+    return item
+
+
+def pa_heapq_replace(l: int, item: int) -> int:
+    if l == 0:
+        rt.pa_raise_c("IndexError", "index out of range")
+    n = _rd64(l + 0)
+    if n == 0:
+        rt.pa_raise_c("IndexError", "index out of range")
+    _clear_itup(l)
+    data: ptr[int] = _rd64(l + 16)
+    top = data[0]
+    data[0] = item
+    _heapq_siftup_min(data, n, 0)
+    return top
+
+
+def pa_heapq_pushpop_max(l: int, item: int) -> int:
+    if l == 0:
+        return item
+    n = _rd64(l + 0)
+    if n == 0:
+        return item
+    data: ptr[int] = _rd64(l + 16)
+    top = data[0]
+    if top > item:
+        _clear_itup(l)
+        data[0] = item
+        _heapq_siftup_max(data, n, 0)
+        return top
+    return item
+
+
+def pa_heapq_replace_max(l: int, item: int) -> int:
+    if l == 0:
+        rt.pa_raise_c("IndexError", "index out of range")
+    n = _rd64(l + 0)
+    if n == 0:
+        rt.pa_raise_c("IndexError", "index out of range")
+    _clear_itup(l)
+    data: ptr[int] = _rd64(l + 16)
+    top = data[0]
+    data[0] = item
+    _heapq_siftup_max(data, n, 0)
+    return top
+
+
 # ── Native list[int] bisect leaf kernels (stdlib/bisect.py fast path) ────────
 
 def pa_bisect_left(l: int, x: int, lo: int, hi: int) -> int:

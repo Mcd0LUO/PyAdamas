@@ -88,11 +88,10 @@ def _re_group_str(m: ptr[PaMatch], n: int) -> ptr[PaStr]:
     m_addr: int = m
     if m_addr == 0:
         return rt.str_new_c("", 0)
-    span: ptr[int] = rt.malloc(16)
+    span: ptr[int] = rt.pa_host_dict_buf()
     ok = _re_group_bounds(m.caps, m.ngroups, n, span)
     a = span[0]
     b = span[1]
-    rt.free(span)
     if ok == 0:
         return rt.str_new_c("", 0)
     txt: ptr[PaStr] = m.text
@@ -119,10 +118,9 @@ def _re_group_start(m: ptr[PaMatch], n: int) -> int:
         return -1
     if n < 0 or n > m.ngroups:
         return -1
-    span: ptr[int] = rt.malloc(16)
+    span: ptr[int] = rt.pa_host_dict_buf()
     _re_group_bounds(m.caps, m.ngroups, n, span)
     a = span[0]
-    rt.free(span)
     return _re_byte_to_char(m.text, a)
 
 
@@ -132,10 +130,9 @@ def _re_group_end(m: ptr[PaMatch], n: int) -> int:
         return -1
     if n < 0 or n > m.ngroups:
         return -1
-    span: ptr[int] = rt.malloc(16)
+    span: ptr[int] = rt.pa_host_dict_buf()
     _re_group_bounds(m.caps, m.ngroups, n, span)
     b = span[1]
-    rt.free(span)
     return _re_byte_to_char(m.text, b)
 
 

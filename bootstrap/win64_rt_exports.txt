@@ -653,6 +653,10 @@ pa_heapq_pop
 pa_heapq_pop_max
 pa_heapq_push
 pa_heapq_push_max
+pa_heapq_pushpop
+pa_heapq_pushpop_max
+pa_heapq_replace
+pa_heapq_replace_max
 pa_heap_drain_all
 pa_heap_per_m_fast
 pa_heap_per_m_mode
