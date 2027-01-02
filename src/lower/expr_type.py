@@ -420,6 +420,8 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 sba: str = struct_base_ty(m.semantic.c_imports, ta)
                 if sba != "":
                     return "ptr[" + sba + "]"
+                if ptr_scalar_addr_ty(ta) and is_name_expr(argsa[0]):
+                    return "ptr[" + ta + "]"
                 return ta
             if cbn0 == "cast" and struct_builtin_free(m, env, cbn0):
                 cpt0: str = cast_ptr_result_ty(m, env, n)

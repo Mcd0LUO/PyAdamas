@@ -819,11 +819,22 @@ def slot_alias_ok(st: EmitState, f: Func, ins: Inst) -> bool:
         kk += 1
     if us <= st.cur_pos or us >= len(bl):
         return False
+    addressed: int = -1
     kk = st.cur_pos + 1
     while kk < us:
         iu: Inst = bl[kk]
-        if iu.op == "store.slot" and slot_write_clobbers(f, ins.sidx, iu.sidx):
+        opk: str = iu.op
+        if opk == "store.slot" and slot_write_clobbers(f, ins.sidx, iu.sidx):
             return False
+        # Memory-aliased stack slots cannot defer loads past indirect writes or calls.
+        if (opk.startswith("ptr.store") or opk.startswith("field.set") or
+                opk in ("call", "call.direct", "call.rt", "call.extern",
+                        "vcall", "vcall.static", "super.vcall",
+                        "gen.yield", "gen.await", "setjmp")):
+            if addressed < 0:
+                addressed = 1 if vec_func_slot_addressed(f, ins.sidx) else 0
+            if addressed == 1:
+                return False
         kk += 1
     return True
 

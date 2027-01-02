@@ -282,6 +282,8 @@ def gen_augassign(m: IrMod, f: IrFn, env: Env, n: Node) -> None:
     if m.policy.single_evaluation and (tty == IR_STR or tty == "bytes"):
         aug_text(m, f, env, tg, val, tty, vty, op)
         return
+    if ptr_augassign_gen(m, f, env, tg, val, tty, vty, op):
+        return
     if tty == IR_STR:
         # concat/repeat return one owned reference. Move it to the destination.
         if op not in ("+=", "*="):

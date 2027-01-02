@@ -139,6 +139,139 @@ def ptr_arith_gen(m: IrMod, f: IrFn, env: Env, n: Node, op: str, lt: str, rt: st
     res: int = e_bin_ty(m, f, bop, IR_INT, pv, off)
     return e_mov(m, f, res, rty)
 
+def ptr_cast_src_ok(st: str) -> bool:
+    if st == IR_NONE or ty_ptr_inner(st) != "" or ptr_idx_ty(st):
+        return True
+    oi: str = ty_opt_inner(st)
+    if oi != "" and (oi == IR_INT or ty_ptr_inner(oi) != ""):
+        return True
+    return False
+
+def ptr_unwrap_none(m: IrMod, f: IrFn, v: int, st: str) -> int:
+    if st == IR_NONE:
+        return e_const_int(m, f, 0) if m.policy.dynamic_values else v
+    if m.policy.dynamic_values:
+        oi: str = ty_opt_inner(st)
+        if oi == IR_INT or oi == "ptr" or oi.startswith("ptr["):
+            return e_call_rt(m, f, "pa_dyn_to_optional", IR_INT, [v])
+    return v
+
+def ptr_scalar_addr_ty(ty: str) -> bool:
+    return ty in (IR_INT, IR_FLOAT, IR_BOOL, "u64", "i32", "u32", "i16", "u16", "i8", "u8")
+
+def ptr_augassign_gen(m: IrMod, f: IrFn, env: Env, tg: Node, val: Node,
+                      tty: str, vty: str, op: str) -> bool:
+    if ty_ptr_inner(tty) == "":
+        return False
+    if op != "+=" and op != "-=":
+        unsup("augassign on ptr: " + op)
+    if not ptr_idx_ty(vty):
+        unsup("pointer augassign rhs " + vty)
+    cur: int = aug_read(m, f, env, tg)
+    iv: int = gen_expr(m, f, env, val)
+    if ty_opt_inner(tty) != "":
+        cur = ptr_none_guard(m, f, cur)
+    iv = coerce(m, f, iv, vty, IR_INT)
+    scale: int = ptr_elem_size(m, ty_ptr_inner(tty))
+    off: int = iv
+    if scale != 1:
+        off = e_bin_ty(m, f, "mul", IR_INT, iv, e_const_int(m, f, scale))
+    bop: str = "add" if op == "+=" else "sub"
+    res: int = e_bin_ty(m, f, bop, IR_INT, cur, off)
+    pv: int = e_mov(m, f, res, ty_opt_strip(tty))
+    gen_assign_to(m, f, env, tg, pv, tty)
+    return True
+
+def struct_scalar_kind(nm: str) -> str:
+    norm: str = ptr_elem_norm(nm)
+    if norm == IR_INT:
+        return "i"
+    if norm == "u64":
+        return "W"
+    if norm == IR_FLOAT:
+        return "f"
+    if norm == "f32":
+        return "F"
+    if norm == "i32":
+        return "d"
+    if norm == "u32":
+        return "u"
+    if norm == "i16":
+        return "h"
+    if norm == "u16":
+        return "H"
+    if norm == "i8":
+        return "x"
+    if norm == "u8":
+        return "X"
+    if norm == IR_BOOL:
+        return "B"
+    if norm == "ptr":
+        return "b"
+    return ""
+
+def struct_field_meta(table: CDeclarations, n: Node, known: list[str]) -> list[str]:
+    if is_name_expr(n):
+        nm: str = head_args(n.head)
+        sk: str = struct_scalar_kind(nm)
+        if sk != "":
+            norm: str = ptr_elem_norm(nm)
+            ft: str = IR_FLOAT if norm == "f32" else norm
+            return [ft, sk]
+        if struct_find(table, nm) >= 0:
+            return [nm, "T" + nm]
+        return ["", ""]
+    if n.kind == "BIN" and n.head == "Subscript" and len(n.kids) == 2:
+        if is_name_expr(n.kids[0]) and head_args(n.kids[0].head) == "ptr":
+            arg: Node = n.kids[1]
+            if is_name_expr(arg):
+                anm: str = head_args(arg.head)
+                pn: str = ptr_elem_norm(anm)
+                if pn != "":
+                    return ["ptr[" + pn + "]", "b"]
+                if struct_find(table, anm) >= 0 or (anm in known):
+                    return ["ptr[" + anm + "]", "b"]
+    return ["", ""]
+
+def struct_collect_names(stmts: list[Node], out: list[str]) -> None:
+    for st in stmts:
+        if st.kind == "STRUCTDEF":
+            out.append(head_args(st.head))
+        else:
+            for grp_n in st.groups:
+                struct_collect_names(grp_n.kids, out)
+            struct_collect_names(st.kids, out)
+            struct_collect_names(st.elsebody, out)
+
+def struct_copy_bytes(m: IrMod, f: IrFn, dst: int, src: int, nbytes: int) -> None:
+    # Snapshot all chunks before storing so overlapping copies and unions stay exact.
+    qoffs: list[int] = []
+    qvals: list[int] = []
+    boffs: list[int] = []
+    bvals: list[int] = []
+    off: int = 0
+    while off + 8 <= nbytes:
+        iv: int = e_const_int(m, f, off // 8)
+        qoffs.append(iv)
+        qvals.append(ptr_elem_load(m, f, src, iv, IR_INT))
+        off += 8
+    while off < nbytes:
+        iv1: int = e_const_int(m, f, off)
+        boffs.append(iv1)
+        bvals.append(ptr_elem_load(m, f, src, iv1, "u8"))
+        off += 1
+    i: int = 0
+    while i < len(qoffs):
+        ptr_elem_store(m, f, dst, qoffs[i], qvals[i], IR_INT)
+        i += 1
+    i = 0
+    while i < len(boffs):
+        ptr_elem_store(m, f, dst, boffs[i], bvals[i], "u8")
+        i += 1
+
+def struct_copy_into(m: IrMod, f: IrFn, dst: int, src: int, layout: CLayout) -> None:
+    struct_copy_bytes(m, f, dst, src, layout.size)
+
 def ptr_elem_load(m: IrMod, f: IrFn, base: int, idx: int, elem: str) -> int:
     if elem in ("f32", "float32"):
         return builder_def(m, f, IR_FLOAT, rec_index("ptr.load4f", base, idx, -1))

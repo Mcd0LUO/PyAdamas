@@ -375,15 +375,24 @@ def gen_assign_subscript(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str
         return
     ptr_elem_ty: str = ty_ptr_inner(base_ty)
     if ptr_elem_ty != "":
-        # C pointer store p[i] = v: rhs already evaluated; null-check then *(p+i).
-        if struct_find(m.semantic.c_imports, ptr_elem_ty) >= 0:
-            unsup("ptr[struct] scalar store " + ptr_elem_ty)
+        # C pointer store p[i] = v: rhs already evaluated; null-check only Optional pointers.
         base_p: int = eval_before_effect(m, f, env, tg.kids[0], tg.kids[1])
         if ty_opt_inner(base_ty) != "":
             base_p = ptr_none_guard(m, f, base_p)
         itp: str = expr_type(m, env, tg.kids[1])
         idx_p: int = gen_expr(m, f, env, tg.kids[1])
         idx_p = coerce(m, f, idx_p, itp, IR_INT)
+        psi: int = struct_find(m.semantic.c_imports, ptr_elem_ty)
+        if psi >= 0:
+            if struct_base_ty(m.semantic.c_imports, vty) != ptr_elem_ty:
+                unsup("ptr[struct] store expects " + ptr_elem_ty)
+            layout_p: CLayout = m.semantic.c_imports.layouts[psi]
+            off_p: int = idx_p
+            if layout_p.size != 1:
+                off_p = e_bin_ty(m, f, "mul", IR_INT, idx_p, e_const_int(m, f, layout_p.size))
+            dst_p: int = e_bin_ty(m, f, "add", IR_INT, base_p, off_p)
+            struct_copy_into(m, f, dst_p, v, layout_p)
+            return
         v = coerce(m, f, v, vty, ptr_elem_ty)
         ptr_elem_store(m, f, base_p, idx_p, v, ptr_elem_ty)
         return
@@ -544,9 +553,17 @@ def gen_assign_attr(m: IrMod, f: IrFn, env: Env, tg: Node, v: int, vty: str) -> 
     if sbw != "":
         write_field: CField = struct_field(m.semantic.c_imports, sbw, attr)
         base_w: int = gen_expr(m, f, env, tg.kids[0])
-        v = coerce(m, f, v, vty, write_field.ty)
-        if m.policy.dynamic_values and write_field.kind == "b" and write_field.ty == "int | None":
-            v = e_call_rt(m, f, "pa_dyn_to_optional", IR_INT, [v])
+        if write_field.kind.startswith("T"):
+            wsi: int = struct_find(m.semantic.c_imports, write_field.kind[1:])
+            if wsi < 0 or struct_base_ty(m.semantic.c_imports, vty) != write_field.kind[1:]:
+                unsup("struct field '" + attr + "' expects " + write_field.ty)
+            dfw: int = builder_def(m, f, write_field.ty, rec_field("field.addr", base_w, write_field.offset, -1))
+            struct_copy_into(m, f, dfw, v, m.semantic.c_imports.layouts[wsi])
+            return
+        if write_field.kind == "b":
+            v = ptr_unwrap_none(m, f, v, vty)
+        else:
+            v = coerce(m, f, v, vty, write_field.ty)
         e_struct_field_set(m, f, base_w, write_field.offset, write_field.size, v, write_field.kind)
         return
     ci: int = cls_find(m.imports, ty_opt_strip(bt))

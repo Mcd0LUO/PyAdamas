@@ -513,6 +513,10 @@ def _gen_call_builtin_core(m: IrMod, f: IrFn, env: Env, n: Node, cnm: str) -> in
             return e_call_rt(m, f, "pa_str_to_i64", IR_INT, [av9s, base9])
         if at9 == "big":
             return gen_expr(m, f, env, args9[0])
+        if ty_ptr_inner(at9) != "":
+            pv9: int = gen_expr(m, f, env, args9[0])
+            pv9 = ptr_unwrap_none(m, f, pv9, at9)
+            return e_mov(m, f, pv9, IR_INT)
         if at9 in ("unknown", ""):
             avu9: int = gen_expr(m, f, env, args9[0])
             return e_call_rt(m, f, "pa_any_to_i64", IR_INT, [avu9])

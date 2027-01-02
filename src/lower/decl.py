@@ -109,61 +109,44 @@ def struct_base_ty(table: CDeclarations, t: str) -> str:
             return inner
     return ""
 
-def struct_field_node_ty(n: Node) -> str:
-    if not is_name_expr(n):
-        return ""
-    nm: str = head_args(n.head)
-    if nm in ("int", "float", "bool"):
-        return nm
-    return ""
-
-def struct_node_kind(ty: str) -> str:
-    if ty == "int":
-        return "i"
-    if ty == "float":
-        return "f"
-    if ty == "bool":
-        return "B"
-    return ""
-
-def struct_prescan_stmts(table: CDeclarations, stmts: list[Node]) -> None:
-    i: int = 0
-    while i < len(stmts):
-        st: Node = stmts[i]
+def struct_prescan_stmts(table: CDeclarations, stmts: list[Node], known: list[str]) -> int:
+    added: int = 0
+    for st in stmts:
         if st.kind == "STRUCTDEF":
+            nm: str = head_args(st.head)
+            if struct_find(table, nm) >= 0:
+                continue
             fnames: list[str] = []
             ftys: list[str] = []
             fkinds: list[str] = []
             ok: bool = True
-            g: int = 0
-            while g < len(st.groups):
-                lab: str = st.groups[g].label
+            for g_n in st.groups:
+                lab: str = g_n.label
                 if lab.startswith("field ") and lab[len(lab) - 1:len(lab)] == ":":
-                    if len(st.groups[g].kids) != 1:
+                    if len(g_n.kids) != 1:
                         ok = False
                     else:
-                        ft: str = struct_field_node_ty(st.groups[g].kids[0])
-                        fk: str = struct_node_kind(ft)
-                        if ft == "" or fk == "":
+                        meta: list[str] = struct_field_meta(table, g_n.kids[0], known)
+                        if meta[0] == "" or meta[1] == "":
                             ok = False
                         else:
                             fnames.append(lab[6:len(lab) - 1])
-                            ftys.append(ft)
-                            fkinds.append(fk)
-                g += 1
-            if ok:
-                struct_define(table, head_args(st.head), fnames, ftys, fkinds)
+                            ftys.append(meta[0])
+                            fkinds.append(meta[1])
+            if ok and struct_define(table, nm, fnames, ftys, fkinds) >= 0:
+                added += 1
         else:
-            g2: int = 0
-            while g2 < len(st.groups):
-                struct_prescan_stmts(table, st.groups[g2].kids)
-                g2 += 1
-            struct_prescan_stmts(table, st.kids)
-            struct_prescan_stmts(table, st.elsebody)
-        i += 1
+            for g2 in st.groups:
+                added += struct_prescan_stmts(table, g2.kids, known)
+            added += struct_prescan_stmts(table, st.kids, known)
+            added += struct_prescan_stmts(table, st.elsebody, known)
+    return added
 
 def struct_prescan(table: CDeclarations, body: list[Node]) -> None:
-    struct_prescan_stmts(table, body)
+    known: list[str] = []
+    struct_collect_names(body, known)
+    while struct_prescan_stmts(table, body, known) > 0:
+        pass
 
 def c_type_size(options: LowerOptions, nm: str) -> int:
     if nm == "int" or nm == "int64" or nm == "i64" or nm == "uint64" or nm == "u64" or nm == "float" or nm == "f64" or nm == "float64" or nm == "double" or nm == "ptr" or ((nm in ("long", "ulong")) and options.target.long_bits == 64):
@@ -241,7 +224,13 @@ def addr_call(m: IrMod, f: IrFn, env: Env, n: Node) -> int:
     if sb == "" or t.startswith("ptr["):
         if t.startswith("ptr[") or t == "ptr":
             return gen_expr(m, f, env, args[0])
-        unsup("addr() expects a struct value or contiguous container")
+        if ptr_scalar_addr_ty(t) and is_name_expr(args[0]):
+            snm: str = head_args(args[0].head)
+            sl: int = fn_slot_find(f, snm)
+            if sl >= 0:
+                return e_mov(m, f, e_slot_addr(m, f, sl), "ptr[" + t + "]")
+            unsup("addr() on module-global scalar not supported")
+        unsup("addr() expects a struct value, local scalar, or contiguous container")
     v: int = gen_expr(m, f, env, args[0])
     return e_mov(m, f, v, "ptr[" + sb + "]")
 
@@ -308,11 +297,10 @@ def cast_ptr_result_ty(m: IrMod, env: Env, n: Node) -> str:
 def cast_ptr_call(m: IrMod, f: IrFn, env: Env, n: Node, dst_ty: str) -> int:
     args: list[Node] = maybe_grp(n, "args:")
     st: str = expr_type(m, env, args[1])
+    if not ptr_cast_src_ok(st):
+        unsup("cast() expects ptr or integer, got " + st)
     v: int = gen_expr(m, f, env, args[1])
-    if m.policy.dynamic_values and ty_opt_inner(st) == IR_INT:
-        v = e_call_rt(m, f, "pa_dyn_to_optional", IR_INT, [v])
-    elif m.policy.dynamic_values and st == IR_NONE:
-        v = e_const_int(m, f, 0)
+    v = ptr_unwrap_none(m, f, v, st)
     return e_mov(m, f, v, dst_ty)
 
 def e_struct_field_get(m: IrMod, f: IrFn, base: int, off: int, sz: int,
@@ -369,8 +357,18 @@ def struct_construct(m: IrMod, f: IrFn, env: Env, n: Node, nm: str) -> int:
         field: CField = layout.fields[i]
         at: str = expr_type(m, env, args[i])
         av: int = gen_expr(m, f, env, args[i])
-        av = coerce(m, f, av, at, field.ty)
-        e_struct_field_set(m, f, obj, field.offset, field.size, av, field.kind)
+        if field.kind.startswith("T"):
+            ssi: int = struct_find(m.semantic.c_imports, field.kind[1:])
+            if ssi < 0 or struct_base_ty(m.semantic.c_imports, at) != field.kind[1:]:
+                unsup("struct field '" + field.name + "' expects " + field.ty)
+            df0: int = builder_def(m, f, field.ty, rec_field("field.addr", obj, field.offset, -1))
+            struct_copy_into(m, f, df0, av, m.semantic.c_imports.layouts[ssi])
+        else:
+            if field.kind == "b":
+                av = ptr_unwrap_none(m, f, av, at)
+            else:
+                av = coerce(m, f, av, at, field.ty)
+            e_struct_field_set(m, f, obj, field.offset, field.size, av, field.kind)
         i += 1
     while i < len(args):
         gen_expr(m, f, env, args[i])
