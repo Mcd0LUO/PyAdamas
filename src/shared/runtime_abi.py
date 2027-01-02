@@ -274,6 +274,10 @@ RT_SPECIAL: list[RuntimeEntry] = [
     RuntimeEntry("pa_buffer_set_f64_h", "vpifii", "", "void", True, "throw", "bufh"),
     RuntimeEntry("pa_buffer_get_i64_h", "ipiii", "", "scalar", True, "throw", "bufh"),
     RuntimeEntry("pa_buffer_set_i64_h", "vpiiii", "", "void", True, "throw", "bufh"),
+    RuntimeEntry("pa_buffer_get_f64_u", "fpiii", "", "scalar", True, "throw", "bufu"),
+    RuntimeEntry("pa_buffer_set_f64_u", "vpifii", "", "void", True, "throw", "bufu"),
+    RuntimeEntry("pa_buffer_get_i64_u", "ipiii", "", "scalar", True, "throw", "bufu"),
+    RuntimeEntry("pa_buffer_set_i64_u", "vpiiii", "", "void", True, "throw", "bufu"),
     RuntimeEntry("pa_bytes_at_h", "ipiii", "", "scalar", True, "throw", "bufh"),
 ]
 

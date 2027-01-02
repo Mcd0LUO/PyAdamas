@@ -69,7 +69,7 @@ IMPORTS = {
             "idx_bptr_kind idx_is_list_or_tuple"
         ),
         "ir": (
-            "AnalysisManager FlowFacts IRCallGraph ir_analysis_manager ir_function_analyses ir_dominates ir_normal_cfg "
+            "AnalysisManager FlowFacts IRCallGraph ir_analysis_manager ir_function_analyses ir_dominators ir_dominates ir_normal_cfg "
             "ir_idoms "
             "ir_add_latch ir_promote_scalars ir_replace_local_tuples IROwnership REF_IMMORTAL REF_OWNED ir_definition_ownership "
             "FunctionAnalyses IRBlock IRFunc IRInst IRModule IRParam IR_BIN_INT_OPS "

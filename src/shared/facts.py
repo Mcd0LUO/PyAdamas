@@ -91,7 +91,7 @@ def idx_container_kind(t: str) -> int:
         return IDX_TUPLE
     if t == "buffer[float]":
         return IDX_BUF_F64
-    if t == "buffer[int]":
+    if t == "buffer[int]" or t == "buffer[i32]":
         return IDX_BUF_I64
     if t == "bytes":
         return IDX_BYTES

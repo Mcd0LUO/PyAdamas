@@ -1,5 +1,5 @@
 # Bounded local integer ALU scheduler for x86_64 SysV/Win64 (O2/O3, linear_ra,
-# non-EH/non-generator, non-loop blocks; operates only on structured machine rows).
+# non-EH/non-generator, pure integer/bool blocks; operates only on structured machine rows).
 
 MSCHED_WINDOW: int = 24
 MSCHED_ALU_OPS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and", "bin.or", "bin.xor"]
@@ -301,13 +301,12 @@ def machine_schedule(m: Module, f: Func) -> int:
         return 0
     if msched_has_run(f) == 0:
         return 0
-    depth: list[int] = block_loop_depth(f)
     changed: int = 0
     bi: int = 0
     while bi < len(f.blocks):
         rows: list[MachineInst] = f.machine.blocks[bi]
         srcs: list[Inst] = f.blocks[bi].insts
-        if depth[bi] == 0 and len(rows) == len(srcs) and msched_block_ok(f, rows):
+        if len(rows) == len(srcs) and msched_block_ok(f, rows):
             i: int = 0
             while i < len(rows):
                 if not msched_node_ok(f, rows[i]):

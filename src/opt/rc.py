@@ -552,6 +552,7 @@ RC_BORROW_RO_RTS: list[str] = [
     "pa_bytes_at", "pa_bytes_at_h", "pa_bytes_method", "pa_bytes_slice",
     "pa_buffer_get_f64", "pa_buffer_get_i64",
     "pa_buffer_get_f64_h", "pa_buffer_get_i64_h",
+    "pa_buffer_get_f64_u", "pa_buffer_get_i64_u",
 ]
 
 

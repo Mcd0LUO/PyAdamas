@@ -762,9 +762,9 @@ def o2_buf_axpy_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> int
                 return 0
             store_j_i = i
         elif op == "call.rt":
-            if x.rt in ("pa_buffer_get_f64", "pa_buffer_get_f64_h") and len(x.uses) in (2, 4) and x.dst >= 0:
+            if x.rt in ("pa_buffer_get_f64", "pa_buffer_get_f64_h", "pa_buffer_get_f64_u") and len(x.uses) in (2, 4) and x.dst >= 0:
                 gets.append(i)
-            elif x.rt in ("pa_buffer_set_f64", "pa_buffer_set_f64_h") and len(x.uses) in (3, 5):
+            elif x.rt in ("pa_buffer_set_f64", "pa_buffer_set_f64_h", "pa_buffer_set_f64_u") and len(x.uses) in (3, 5):
                 if set_i >= 0:
                     return 0
                 set_i = i
@@ -1079,7 +1079,7 @@ def o2_buf_i32_fill_try(st: EmitState, m: Module, f: Func, b: Block, bi: int) ->
     while i < nins - 1:
         x: Inst = ins[i]
         if x.op == "call.rt":
-            if x.rt not in ("pa_buffer_set_i64", "pa_buffer_set_i64_h") or len(x.uses) not in (3, 5) or set_i >= 0:
+            if x.rt not in ("pa_buffer_set_i64", "pa_buffer_set_i64_h", "pa_buffer_set_i64_u") or len(x.uses) not in (3, 5) or set_i >= 0:
                 return 0
             set_i = i
         elif x.op == "store.slot":

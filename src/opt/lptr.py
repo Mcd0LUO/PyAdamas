@@ -1174,6 +1174,8 @@ def opt_pass_list_data_ptr(m: IRModule) -> list[int]:
     while fi < len(m.funcs):
         r: list[int] = lptr_function(m.funcs[fi], ir_function_analyses(m, fi), inert)
         rb: list[int] = bptr_function(m.funcs[fi], ir_function_analyses(m, fi))
+        if rb[0] == 1:
+            bce_buffer_h_function(m.funcs[fi], m.stats)
         rs: int = bslc_elide_function(m.funcs[fi])
         slots += r[1] + rb[1] + rs
         loops += r[2] + rb[2]

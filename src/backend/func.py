@@ -973,7 +973,7 @@ def emit_block_rows(st: EmitState, m: Module, f: Func, b: Block, bi: int) -> Non
                         nb_ok.append(bk)
                 st.buf_ok = nb_ok
         elif ins.op.startswith("call") or ins.op == "vcall" or ins.op == "vcall.static" or ins.op == "super.vcall":
-            if not (ins.op == "call.rt" and ins.rt in ("pa_buffer_get_f64", "pa_buffer_set_f64", "pa_buffer_get_i64", "pa_buffer_set_i64", "pa_buffer_get_f64_h", "pa_buffer_set_f64_h", "pa_buffer_get_i64_h", "pa_buffer_set_i64_h", "pa_bytes_at", "pa_bytes_at_h", "pa_math_sqrt")):
+            if not (ins.op == "call.rt" and ins.rt in ("pa_buffer_get_f64", "pa_buffer_set_f64", "pa_buffer_get_i64", "pa_buffer_set_i64", "pa_buffer_get_f64_h", "pa_buffer_set_f64_h", "pa_buffer_get_i64_h", "pa_buffer_set_i64_h", "pa_buffer_get_f64_u", "pa_buffer_set_f64_u", "pa_buffer_get_i64_u", "pa_buffer_set_i64_u", "pa_bytes_at", "pa_bytes_at_h", "pa_math_sqrt")):
                 if st.buf_ok:
                     st.buf_ok = []
         if o2_fuse_after(st, m, b, i, fuse_code):

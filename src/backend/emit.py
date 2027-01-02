@@ -757,6 +757,46 @@ def gen_buffer_rt(st: EmitState, f: Func, ins: Inst) -> bool:
     if f.plan.opt2 != 1:
         return False
     rt: str = ins.rt
+    if rt in ("pa_buffer_get_f64_u", "pa_buffer_set_f64_u",
+              "pa_buffer_get_i64_u", "pa_buffer_set_i64_u"):
+        is_set_u: int = 1 if (rt == "pa_buffer_set_f64_u" or rt == "pa_buffer_set_i64_u") else 0
+        is_int_u: int = 1 if (rt == "pa_buffer_get_i64_u" or rt == "pa_buffer_set_i64_u") else 0
+        if len(ins.uses) != (5 if is_set_u == 1 else 4):
+            return False
+        idx_op_u: str = src_mop(f, st, ins.uses[1])
+        ireg_u: str = idx_op_u if (idx_op_u.startswith("%") and idx_op_u != "%r10") else st.abi.arg_int[1]
+        if ireg_u != idx_op_u:
+            abi_emit_arg(st, 1, 0, 1, idx_op_u)
+        data_op_u: str = src_mop(f, st, ins.uses[3 if is_set_u == 1 else 2])
+        dreg_u: str = data_op_u if data_op_u.startswith("%") else "%r10"
+        if dreg_u != data_op_u:
+            emit2(st, "movq", data_op_u, "%r10")
+        if rt == "pa_buffer_get_f64_u":
+            emit2(st, "movsd", "(" + dreg_u + "," + ireg_u + ",8)", "%xmm0")
+        elif rt == "pa_buffer_set_f64_u":
+            vop_fu: str = src_mop(f, st, ins.uses[2])
+            if not vop_fu.startswith("%xmm"):
+                move_fp(st, "%xmm0", vop_fu)
+                vop_fu = "%xmm0"
+            emit2(st, "movsd", vop_fu, "(" + dreg_u + "," + ireg_u + ",8)")
+        elif rt == "pa_buffer_get_i64_u":
+            emit2(st, "movslq", "(" + dreg_u + "," + ireg_u + ",4)", "%rax")
+        else:
+            vop_iu: str = src_mop(f, st, ins.uses[2])
+            if vop_iu.startswith("$") and -2147483648 <= int(vop_iu[1:]) <= 2147483647:
+                emit2(st, "movl", vop_iu, "(" + dreg_u + "," + ireg_u + ",4)")
+            else:
+                if vop_iu.startswith("$"):
+                    emit1(st, "movabsq", "$" + hex64(int(vop_iu[1:])) + ", %rax")
+                else:
+                    move_to(st, "%rax", vop_iu)
+                emit2(st, "movl", "%eax", "(" + dreg_u + "," + ireg_u + ",4)")
+        if is_set_u == 0 and ins.dst >= 0 and f.use_count[ins.dst] > 0:
+            if is_int_u == 1:
+                emit_rt_rax_result(st, f, ins)
+            else:
+                move_fp(st, dst_mop(f, st, ins.dst), "%xmm0")
+        return True
     if rt in ("pa_buffer_get_f64_h", "pa_buffer_set_f64_h",
               "pa_buffer_get_i64_h", "pa_buffer_set_i64_h"):
         is_set_h: int = 1 if (rt == "pa_buffer_set_f64_h" or rt == "pa_buffer_set_i64_h") else 0

@@ -589,3 +589,411 @@ def bce_lists_eq(a: list[int], b: list[int]) -> bool:
         if item != b[i]:
             return False
     return True
+
+
+def bce_buf_u_name(rt: str) -> str:
+    if rt == "pa_buffer_get_f64_h":
+        return "pa_buffer_get_f64_u"
+    if rt == "pa_buffer_set_f64_h":
+        return "pa_buffer_set_f64_u"
+    if rt == "pa_buffer_get_i64_h":
+        return "pa_buffer_get_i64_u"
+    if rt == "pa_buffer_set_i64_h":
+        return "pa_buffer_set_i64_u"
+    return ""
+
+
+def bce_buf_want_kind(rt: str) -> int:
+    if rt == "pa_buffer_get_f64_h" or rt == "pa_buffer_set_f64_h":
+        return 0
+    if rt == "pa_buffer_get_i64_h" or rt == "pa_buffer_set_i64_h":
+        return 1
+    return -1
+
+
+def bce_buf_reaching_store(f: IRFunc, pred: list[list[int]], dom: list[list[int]],
+                           in_loop: list[int], h: int, base_slot: int) -> tuple[int, int]:
+    # Find the unique last store.slot(base_slot) reaching h backwards outside the loop.
+    # Post-loop RC-zeroing stores (e.g. epilogue `s = 0`) cannot reach h and are ignored.
+    nb: int = len(f.blocks)
+    seen: list[int] = ir_zero_list(nb)
+    work: list[int] = []
+    for p in pred[h]:
+        if in_loop[p] == 0 and seen[p] == 0:
+            seen[p] = 1
+            work.append(p)
+    hit_blk: int = -1
+    hit_val: int = -1
+    while work:
+        cur: int = work.pop()
+        insts: list[IRInst] = f.blocks[cur].insts
+        last_val: int = -1
+        found_s: int = 0
+        for ins in insts:
+            if ins.op == "store.slot" and bce_slot_index(ins) == base_slot:
+                found_s = 1
+                last_val = ins.uses[0] if len(ins.uses) >= 1 else -1
+        if found_s == 1:
+            if hit_blk >= 0 and hit_blk != cur:
+                return (-1, -1)
+            hit_blk = cur
+            hit_val = last_val
+            continue
+        if cur == 0 or not pred[cur]:
+            return (-1, -1)
+        for p2 in pred[cur]:
+            if seen[p2] == 0:
+                seen[p2] = 1
+                work.append(p2)
+    if hit_blk < 0 or not ir_dominates(dom, hit_blk, h):
+        return (-1, -1)
+    return (hit_blk, hit_val)
+
+
+def bce_buf_new_kind(f: IRFunc, def_blk: list[int], def_pos: list[int], ndefs: list[int],
+                     nv: int, val_v: int) -> int:
+    if val_v < 0 or val_v >= nv or ndefs[val_v] != 1:
+        return -1
+    ins: IRInst = bce_def_ins(f, def_blk, def_pos, ndefs, nv, val_v)
+    if ins.op != "call.rt" or bce_rt_name(ins) != "pa_buffer_new" or len(ins.uses) < 2:
+        return -1
+    kv: int = ins.uses[1]
+    if kv < 0 or kv >= nv or ndefs[kv] != 1:
+        return -1
+    ki: IRInst = bce_def_ins(f, def_blk, def_pos, ndefs, nv, kv)
+    if ki.op != "const.int":
+        return -1
+    return ir_parse_int_text(ki.operands.immediate, "bce buf kind")
+
+
+def bce_buf_data_slot_ok(f: IRFunc, def_blk: list[int], def_pos: list[int], ndefs: list[int],
+                         nv: int, ds: int, base_slot: int, slot_addr: list[int]) -> bool:
+    if ds < 0 or ds >= len(f.slot_tys) or slot_addr[ds] == 1:
+        return False
+    seen_ok: int = 0
+    for blk in f.blocks:
+        for ins in blk.insts:
+            if ins.op == "store.slot" and bce_slot_index(ins) == ds:
+                if len(ins.uses) < 1:
+                    return False
+                sv: int = ins.uses[0]
+                if blk.name == "bptr.chk":
+                    if not bce_is_const(f, def_blk, def_pos, ndefs, nv, sv, 0):
+                        return False
+                elif blk.name == "bptr.ok":
+                    if sv < 0 or sv >= nv or ndefs[sv] != 1:
+                        return False
+                    sd: IRInst = bce_def_ins(f, def_blk, def_pos, ndefs, nv, sv)
+                    if sd.op != "field.get" or len(sd.uses) < 1 or sd.operands.offset != 8:
+                        return False
+                    if not bce_is_slot_load(f, def_blk, def_pos, ndefs, nv, sd.uses[0], base_slot):
+                        return False
+                    seen_ok = 1
+                else:
+                    return False
+    return seen_ok == 1
+
+
+def bce_buf_trace_len(f: IRFunc, def_blk: list[int], def_pos: list[int], ndefs: list[int],
+                      nv: int, ns: int, slot_addr: list[int], stores_loop: list[int],
+                      stores_out: list[int], store_out_block: list[int], store_out_val: list[int],
+                      dom: list[list[int]], in_loop: list[int], h: int, iv_slot: int,
+                      bound_v: int) -> int:
+    cur: int = bound_v
+    depth: int = 0
+    while depth <= 4:
+        if cur < 0 or cur >= nv or ndefs[cur] != 1:
+            return -1
+        d2: IRInst = bce_def_ins(f, def_blk, def_pos, ndefs, nv, cur)
+        if d2.op == "call.rt" and bce_rt_name(d2) == "pa_buffer_len" and len(d2.uses) >= 1:
+            lbv: int = d2.uses[0]
+            if lbv < 0 or lbv >= nv or ndefs[lbv] != 1:
+                return -1
+            lb: IRInst = bce_def_ins(f, def_blk, def_pos, ndefs, nv, lbv)
+            if lb.op != "load.slot":
+                return -1
+            bs: int = bce_slot_index(lb)
+            if bs < 0 or bs >= ns or slot_addr[bs] == 1 or stores_loop[bs] != 0:
+                return -1
+            if not ir_dominates(dom, def_blk[lbv], h) or in_loop[def_blk[lbv]] == 1:
+                return -1
+            return bs
+        if d2.op == "load.slot":
+            ts: int = bce_slot_index(d2)
+            if ts < 0 or ts >= ns or ts == iv_slot or slot_addr[ts] == 1 or stores_loop[ts] != 0:
+                return -1
+            if stores_out[ts] != 1 or not ir_dominates(dom, store_out_block[ts], h):
+                return -1
+            cur = store_out_val[ts]
+            depth += 1
+            continue
+        return -1
+    return -1
+
+
+def bce_buf_iv_ok(f: IRFunc, def_blk: list[int], def_pos: list[int], ndefs: list[int], nv: int,
+                  ns: int, slot_addr: list[int], stores_loop: list[int], stores_out: list[int],
+                  store_out_block: list[int], store_out_val: list[int], dom: list[list[int]],
+                  in_loop: list[int], h: int, iv_slot: int) -> bool:
+    if iv_slot < 0 or iv_slot >= ns or not bce_ty_int(f.slot_tys[iv_slot]):
+        return False
+    if slot_addr[iv_slot] == 1 or stores_loop[iv_slot] < 1 or stores_out[iv_slot] != 1:
+        return False
+    if not ir_dominates(dom, store_out_block[iv_slot], h):
+        return False
+    if not bce_is_const(f, def_blk, def_pos, ndefs, nv, store_out_val[iv_slot], 0):
+        return False
+    nb: int = len(f.blocks)
+    b: int = 0
+    while b < nb:
+        if in_loop[b] == 1:
+            for ins in f.blocks[b].insts:
+                if ins.op == "store.slot" and bce_slot_index(ins) == iv_slot:
+                    if len(ins.uses) < 1:
+                        return False
+                    v: int = ins.uses[0]
+                    if v < 0 or v >= nv or ndefs[v] != 1:
+                        return False
+                    d: IRInst = bce_def_ins(f, def_blk, def_pos, ndefs, nv, v)
+                    if d.op != "bin.add" or len(d.uses) < 2:
+                        return False
+                    ok2: bool = False
+                    if bce_is_slot_load(f, def_blk, def_pos, ndefs, nv, d.uses[0], iv_slot):
+                        if bce_is_const(f, def_blk, def_pos, ndefs, nv, d.uses[1], 1):
+                            ok2 = True
+                    if bce_is_const(f, def_blk, def_pos, ndefs, nv, d.uses[0], 1):
+                        if bce_is_slot_load(f, def_blk, def_pos, ndefs, nv, d.uses[1], iv_slot):
+                            ok2 = True
+                    if not ok2:
+                        return False
+        b += 1
+    return True
+
+
+def bce_buf_guard_ok(f: IRFunc, pred: list[list[int]], dom: list[list[int]], in_loop: list[int],
+                     h: int, iv_slot: int, bound_v: int) -> bool:
+    # Walk outside-loop entry predecessors (through bptr.* trampolines) back to a
+    # single dominating cmp.lt(iv_slot, bound_v) guard whose true edge enters h.
+    nb: int = len(f.blocks)
+    seen: list[int] = ir_zero_list(nb)
+    work: list[int] = []
+    for p in pred[h]:
+        if in_loop[p] == 0:
+            work.append(p)
+            seen[p] = 1
+    if not work:
+        return False
+    while work:
+        cur: int = work.pop()
+        lbl: str = f.blocks[cur].name
+        if lbl in ("bptr.chk", "bptr.mg", "bptr.ek", "bptr.ok"):
+            if not pred[cur]:
+                return False
+            for p2 in pred[cur]:
+                if seen[p2] == 0:
+                    seen[p2] = 1
+                    work.append(p2)
+            continue
+        insts: list[IRInst] = f.blocks[cur].insts
+        if len(insts) < 2:
+            return False
+        br: IRInst = insts[len(insts) - 1]
+        cmp: IRInst = insts[len(insts) - 2]
+        if br.op != "branch" or len(br.uses) < 1 or cmp.op != "cmp.lt" or cmp.dst != br.uses[0]:
+            return False
+        if len(cmp.uses) < 2 or cmp.uses[1] != bound_v:
+            return False
+        # Guard must compare load.slot iv_slot < bound_v and branch true to a bptr/h block.
+        iv_ok: bool = False
+        for g_ins in insts:
+            if g_ins.op == "load.slot" and g_ins.dst == cmp.uses[0] and bce_slot_index(g_ins) == iv_slot:
+                iv_ok = True
+                break
+        if not iv_ok or not ir_dominates(dom, cur, h):
+            return False
+        tb: list[int] = ir_inst_bb_targets(br)
+        t_lbl: str = f.blocks[tb[0]].name if tb[0] >= 0 and tb[0] < nb else ""
+        if tb[0] != h and t_lbl not in ("bptr.chk", "bptr.mg", "bptr.ek", "bptr.ok"):
+            return False
+    return True
+
+
+def bce_buffer_h_function(f: IRFunc, stats: OptStats) -> int:
+    # Promote hoisted pa_buffer_{get,set}_{f64,i64}_h calls to branchless _u when
+    # 0 <= iv < pa_buffer_len(buf) and buf is guaranteed from pa_buffer_new(_, kind).
+    nb: int = len(f.blocks)
+    if nb < 3 or ir_func_has_handlers(f) == 1:
+        return 0
+    has_h: bool = False
+    for blk in f.blocks:
+        for ins in blk.insts:
+            if ins.op == "call.rt":
+                nm: str = bce_rt_name(ins)
+                if nm == "pa_buffer_release_data":
+                    return 0
+                if bce_buf_u_name(nm) != "":
+                    has_h = True
+    if not has_h:
+        return 0
+    (succ, pred, reach) = ir_normal_cfg(f, BCE_NORETURN_RT)
+    dom: list[list[int]] = ir_dominators(pred, reach)
+    nv: int = ir_func_vreg_count(f)
+    ns: int = len(f.slot_tys)
+    def_blk: list[int] = ir_minus_list(nv)
+    def_pos: list[int] = ir_minus_list(nv)
+    ndefs: list[int] = ir_zero_list(nv)
+    slot_addr: list[int] = ir_zero_list(ns)
+    b: int = 0
+    while b < nb:
+        insts: list[IRInst] = f.blocks[b].insts
+        k: int = 0
+        while k < len(insts):
+            ins = insts[k]
+            if ins.dst >= 0 and ins.dst < nv:
+                ndefs[ins.dst] += 1
+                def_blk[ins.dst] = b
+                def_pos[ins.dst] = k
+            if ins.op == "slot.addr":
+                s0: int = bce_slot_index(ins)
+                if s0 >= 0 and s0 < ns:
+                    slot_addr[s0] = 1
+            k += 1
+        b += 1
+    removed: int = 0
+    loops: int = 0
+    h: int = 0
+    while h < nb:
+        # Require a single dominating back-edge latch.
+        back: int = -1
+        for p in pred[h]:
+            if ir_dominates(dom, h, p):
+                if back >= 0:
+                    back = -1
+                    break
+                back = p
+        if back < 0:
+            h += 1
+            continue
+        in_loop: list[int] = ir_zero_list(nb)
+        ir_add_latch(pred, h, back, in_loop)
+        # Try rotated shape (back ends in cmp.lt) first, then unrotated header (h ends in cmp.lt).
+        test_blk: int = -1
+        body_blk: int = -1
+        rotated: int = 0
+        for cand in (back, h):
+            ci: list[IRInst] = f.blocks[cand].insts
+            if len(ci) >= 2 and ci[len(ci) - 1].op == "branch" and ci[len(ci) - 2].op == "cmp.lt":
+                if ci[len(ci) - 2].dst == ci[len(ci) - 1].uses[0] and len(ci[len(ci) - 2].uses) >= 2:
+                    tb: list[int] = ir_inst_bb_targets(ci[len(ci) - 1])
+                    if cand == back and tb[0] == h:
+                        test_blk = back
+                        body_blk = h
+                        rotated = 1
+                        break
+                    if cand == h and tb[0] != h and in_loop[tb[0]] == 1 and len(pred[tb[0]]) == 1 and pred[tb[0]][0] == h:
+                        test_blk = h
+                        body_blk = tb[0]
+                        rotated = 0
+                        break
+        if test_blk < 0:
+            h += 1
+            continue
+        ti: list[IRInst] = f.blocks[test_blk].insts
+        cmp: IRInst = ti[len(ti) - 2]
+        iv_slot: int = -1
+        bound_v: int = cmp.uses[1]
+        for t_ins in ti:
+            if t_ins.op == "load.slot" and t_ins.dst == cmp.uses[0]:
+                iv_slot = bce_slot_index(t_ins)
+                break
+        if iv_slot < 0 or bound_v < 0 or bound_v >= nv or ndefs[bound_v] != 1:
+            h += 1
+            continue
+        if in_loop[def_blk[bound_v]] == 1 or not ir_dominates(dom, def_blk[bound_v], h):
+            h += 1
+            continue
+        if rotated == 1 and not bce_buf_guard_ok(f, pred, dom, in_loop, h, iv_slot, bound_v):
+            h += 1
+            continue
+        stores_loop: list[int] = ir_zero_list(ns)
+        stores_out: list[int] = ir_zero_list(ns)
+        store_out_block: list[int] = ir_minus_list(ns)
+        store_out_val: list[int] = ir_minus_list(ns)
+        b = 0
+        while b < nb:
+            for ins in f.blocks[b].insts:
+                if ins.op == "store.slot":
+                    si: int = bce_slot_index(ins)
+                    if si >= 0 and si < ns:
+                        if in_loop[b] == 1:
+                            stores_loop[si] += 1
+                        else:
+                            stores_out[si] += 1
+                            store_out_block[si] = b
+                            if len(ins.uses) >= 1:
+                                store_out_val[si] = ins.uses[0]
+            b += 1
+        if not bce_buf_iv_ok(f, def_blk, def_pos, ndefs, nv, ns, slot_addr, stores_loop,
+                             stores_out, store_out_block, store_out_val, dom, in_loop, h, iv_slot):
+            h += 1
+            continue
+        base_slot: int = bce_buf_trace_len(f, def_blk, def_pos, ndefs, nv, ns, slot_addr,
+                                           stores_loop, stores_out, store_out_block,
+                                           store_out_val, dom, in_loop, h, iv_slot, bound_v)
+        if base_slot < 0:
+            h += 1
+            continue
+        (base_sblk, base_sval) = bce_buf_reaching_store(f, pred, dom, in_loop, h, base_slot)
+        if base_sblk < 0:
+            h += 1
+            continue
+        buf_kind: int = bce_buf_new_kind(f, def_blk, def_pos, ndefs, nv, base_sval)
+        if buf_kind != 0 and buf_kind != 1:
+            h += 1
+            continue
+        if rotated == 0:
+            iv_stored: bool = False
+            for chk_b in (h, body_blk):
+                for ins in f.blocks[chk_b].insts:
+                    if ins.op == "store.slot" and bce_slot_index(ins) == iv_slot:
+                        iv_stored = True
+            if iv_stored:
+                h += 1
+                continue
+        changed_here: int = 0
+        bi2: list[IRInst] = f.blocks[body_blk].insts
+        k = 0
+        while k < len(bi2):
+            ins = bi2[k]
+            if rotated == 1 and ins.op == "store.slot" and bce_slot_index(ins) == iv_slot:
+                break
+            if ins.op == "call.rt":
+                nm = bce_rt_name(ins)
+                unm: str = bce_buf_u_name(nm)
+                wk: int = bce_buf_want_kind(nm)
+                is_set: int = 1 if (nm == "pa_buffer_set_f64_h" or nm == "pa_buffer_set_i64_h") else 0
+                want_len: int = 5 if is_set == 1 else 4
+                if unm != "" and wk == buf_kind and len(ins.uses) == want_len:
+                    bv: int = ins.uses[0]
+                    iv: int = ins.uses[1]
+                    dv: int = ins.uses[3 if is_set == 1 else 2]
+                    if (bce_is_slot_load(f, def_blk, def_pos, ndefs, nv, bv, base_slot) and
+                            bce_is_slot_load(f, def_blk, def_pos, ndefs, nv, iv, iv_slot) and
+                            (def_blk[iv] == body_blk or def_blk[iv] == h) and
+                            dv >= 0 and dv < nv and ndefs[dv] == 1):
+                        di: IRInst = bce_def_ins(f, def_blk, def_pos, ndefs, nv, dv)
+                        if di.op == "load.slot":
+                            ds: int = bce_slot_index(di)
+                            if bce_buf_data_slot_ok(f, def_blk, def_pos, ndefs, nv, ds, base_slot, slot_addr):
+                                ins.operands.symbol = unm
+                                ir_inst_rebuild(ins)
+                                changed_here += 1
+                                removed += 1
+            k += 1
+        if changed_here > 0:
+            loops += 1
+        h += 1
+    if removed > 0:
+        stats.bce[0] += removed
+        stats.bce[1] += loops
+    return removed

@@ -1739,6 +1739,11 @@ class ReentrantLowerTests(unittest.TestCase):
                 # cold fallback calls the base runtime symbol instead.
                 self.assertTrue(name.endswith("_h") and name[:-2] in catalog.index, name)
                 continue
+            if entry.protocol == "bufu":
+                # Compiler-internal BCE-proven unchecked pseudo-ops lowered inline;
+                # no runtime symbol or cold fallback is emitted.
+                self.assertTrue(name.endswith("_u") and name[:-2] in catalog.index, name)
+                continue
             rows[name] = entry.signature[0], entry.signature[1:]
         probe.check_layout(build.ROOT, ns)
         actual = probe.extract_signatures(build.ROOT)
