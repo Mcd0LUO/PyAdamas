@@ -65,7 +65,8 @@ IMPORTS = {
     "opt": {
         "facts": (
             "RUNTIME_ABI runtime_entry "
-            "InlineFacts inl_unk_fix inline_copy_vreg type_split_args append_inline_slot"
+            "InlineFacts inl_unk_fix inline_copy_vreg type_split_args append_inline_slot "
+            "idx_bptr_kind idx_is_list_or_tuple"
         ),
         "ir": (
             "AnalysisManager FlowFacts IRCallGraph ir_analysis_manager ir_function_analyses ir_dominates ir_normal_cfg "

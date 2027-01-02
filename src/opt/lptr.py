@@ -432,13 +432,19 @@ BPTR_MAGIC: int = 0x4255464600000001
 
 def bptr_slot_kind(t: str) -> int:
     # 0=buffer[float], 1=buffer[int], 2=bytes, -1=unsupported.
-    if t == "buffer[float]":
-        return 0
-    if t == "buffer[int]":
-        return 1
-    if t == "bytes":
-        return 2
-    return -1
+    return idx_bptr_kind(t)
+
+
+def bptr_is_handled(handled: list[list[int]], s: int, h: int) -> bool:
+    if s >= len(handled):
+        return False
+    blks: list[int] = handled[s]
+    bi: int = 0
+    while bi < len(blks):
+        if blks[bi] == h:
+            return True
+        bi += 1
+    return False
 
 
 def bptr_match_rt(nm: str, sk: int) -> str:
@@ -459,7 +465,7 @@ def bptr_match_rt(nm: str, sk: int) -> str:
 
 
 def bptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[int],
-              nv0: int, handled: list[int], budget: list[int]) -> list[int]:
+              nv0: int, handled: list[list[int]], budget: list[int]) -> list[int]:
     h: int = entry[0]
     nb: int = len(f.blocks)
     nb0: int = len(entry) - 1
@@ -524,7 +530,7 @@ def bptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[
                     bv: int = ins.uses[0]
                     if bv >= 0 and bv < nv0:
                         s: int = vreg_slot[bv]
-                        if s >= 0 and slot_written[s] == 0 and (s >= len(handled) or handled[s] == 0):
+                        if s >= 0 and slot_written[s] == 0 and not bptr_is_handled(handled, s, h):
                             sk: int = bptr_slot_kind(f.slot_tys[s])
                             if bptr_match_rt(bce_rt_name(ins), sk) != "":
                                 rewrites[b].append(ii)
@@ -535,7 +541,7 @@ def bptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[
     cands: list[int] = []
     s = 0
     while s < ns:
-        if cand_cnt[s] >= 1 and (s >= len(handled) or handled[s] == 0):
+        if cand_cnt[s] >= 1 and not bptr_is_handled(handled, s, h):
             cands.append(s)
         s += 1
     if not cands:
@@ -701,7 +707,11 @@ def bptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[
     while k < len(cands):
         s = cands[k]
         if s < len(handled):
-            handled[s] = 1
+            hbi: int = 0
+            while hbi < nb0:
+                if entry[1 + hbi] == 1:
+                    handled[s].append(hbi)
+                hbi += 1
         k += 1
     return [1, len(cands), n_access]
 
@@ -732,7 +742,12 @@ def bptr_function(f: IRFunc, analyses: FunctionAnalyses) -> list[int]:
     if not loops:
         return [0, 0, 0]
     # Walk outermost-first (descending body size) so nested loops share one hoist.
-    handled: list[int] = ir_zero_list(ns0)
+    # Track hoisted loop bodies per slot so nested loops share one hoist while sibling loops each hoist.
+    handled: list[list[int]] = []
+    hi0: int = 0
+    while hi0 < ns0:
+        handled.append([])
+        hi0 += 1
     nv0: int = ir_func_vreg_count(f)
     def_cnt: list[int] = ir_zero_list(nv0)
     for blk in f.blocks:

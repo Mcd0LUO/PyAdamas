@@ -73,6 +73,77 @@ def check_inline_facts(dst: InlineFacts) -> None:
         raise ValueError("InlineFacts: vregs/maybe_ptr/nonnegative length mismatch")
 
 
+# Shared indexable container descriptor table (consumed by opt/bce, opt/ilv, opt/vbounds, opt/lptr).
+# Kind codes: 0=list, 1=tuple, 2=buffer[float], 3=buffer[int], 4=bytes, -1=unsupported.
+IDX_LIST: int = 0
+IDX_TUPLE: int = 1
+IDX_BUF_F64: int = 2
+IDX_BUF_I64: int = 3
+IDX_BYTES: int = 4
+
+
+def idx_container_kind(t: str) -> int:
+    if t.find(" | ") >= 0:
+        return -1
+    if t == "list" or (len(t) >= 5 and t[0] == "l" and t.startswith("list[")):
+        return IDX_LIST
+    if t == "tuple" or (len(t) >= 6 and t[0] == "t" and t.startswith("tuple[")):
+        return IDX_TUPLE
+    if t == "buffer[float]":
+        return IDX_BUF_F64
+    if t == "buffer[int]":
+        return IDX_BUF_I64
+    if t == "bytes":
+        return IDX_BYTES
+    return -1
+
+
+def idx_is_list_or_tuple(t: str) -> bool:
+    k: int = idx_container_kind(t)
+    return k == IDX_LIST or k == IDX_TUPLE
+
+
+def idx_bptr_kind(t: str) -> int:
+    k: int = idx_container_kind(t)
+    if k == IDX_BUF_F64:
+        return 0
+    if k == IDX_BUF_I64:
+        return 1
+    if k == IDX_BYTES:
+        return 2
+    return -1
+
+
+def idx_container_data_off(k: int) -> int:
+    if k == IDX_LIST or k == IDX_TUPLE:
+        return 16
+    if k == IDX_BUF_F64 or k == IDX_BUF_I64:
+        return 8
+    if k == IDX_BYTES:
+        return 24
+    return -1
+
+
+def idx_container_len_off(k: int) -> int:
+    if k == IDX_LIST or k == IDX_TUPLE:
+        return 0
+    if k == IDX_BUF_F64 or k == IDX_BUF_I64:
+        return 16
+    if k == IDX_BYTES:
+        return 8
+    return -1
+
+
+def idx_container_elem_width(k: int) -> int:
+    if k == IDX_BUF_I64:
+        return 4
+    if k == IDX_BYTES:
+        return 1
+    if k == IDX_LIST or k == IDX_TUPLE or k == IDX_BUF_F64:
+        return 8
+    return -1
+
+
 def frame_record_vreg_traits(frame: FrameFacts, maybe_ptr: int, nonnegative: int) -> None:
     # Single write point for the vreg-aligned FrameFacts trait vectors.
     frame.maybe_ptr.append(maybe_ptr)

@@ -35,15 +35,7 @@ def bce_ty_int(t: str) -> bool:
 
 # Reject Optional/Union strings instead of matching by prefix.
 def bce_ty_list_or_tuple(t: str) -> bool:
-    if ir_find_sub(t, " | ") >= 0:
-        return False
-    if t in ("list", "tuple"):
-        return True
-    if len(t) >= 5 and t[0] == "l" and t.startswith("list["):
-        return True
-    if len(t) >= 6 and t[0] == "t" and t.startswith("tuple["):
-        return True
-    return False
+    return idx_is_list_or_tuple(t)
 
 
 # Empty type string means untyped (treated as non-heap).

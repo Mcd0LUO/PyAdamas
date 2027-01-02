@@ -22,6 +22,9 @@ def asm_nn_propagate(ins: Inst, nn: list[int]) -> None:
     elif ins.op == "bin.shr":
         if len(ins.uses) > 0 and nn[ins.uses[0]] == 1:
             nn[ins.dst] = 1
+    elif ins.op == "mov":
+        if len(ins.uses) > 0 and nn[ins.uses[0]] == 1:
+            nn[ins.dst] = 1
 
 
 def asm_nn_window_bits(f: Func, nv: int) -> list[int]:
