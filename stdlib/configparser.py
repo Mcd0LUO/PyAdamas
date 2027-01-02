@@ -731,19 +731,53 @@ class RawConfigParser:
     def get(self, section: str, option: str, *, raw: bool = False,
             vars: object = None,
             fallback: object = "__configparser_unset_9f3c__") -> object:
+        opt: str = self.optionxform(option)
+        if vars is None:
+            has_sec: bool = section != self.default_section
+            sec: dict[str, str] = self._defaults
+            if has_sec:
+                if section not in self._sections:
+                    if _is_unset(fallback):
+                        raise NoSectionError("No section: " + _repr_str(section))
+                    return fallback
+                sec = self._sections[section]
+            value: str = ""
+            if has_sec and opt in sec:
+                value = sec[opt]
+            elif opt in self._defaults:
+                value = self._defaults[opt]
+            else:
+                if _is_unset(fallback):
+                    raise NoOptionError("No option " + _repr_str(opt) +
+                                        " in section: " + _repr_str(section))
+                return fallback
+            if _is_novalue(value):
+                return None
+            if raw or not self._interp:
+                return value
+            if self._interp_kind == "extended":
+                if "$" not in value:
+                    return value
+                d_ext: dict[str, str] = self._unify_values(section, None)
+                return self._interp_ext(section, opt, value, d_ext, 1, value)
+            if "%" not in value:
+                return value
+            accum: list[str] = []
+            self._interp_some_fast(section, opt, accum, value, sec, has_sec, 1,
+                                   value)
+            return "".join(accum)
         try:
             d: dict[str, str] = self._unify_values(section, vars)
         except NoSectionError:
             if _is_unset(fallback):
                 raise
             return fallback
-        opt: str = self.optionxform(option)
         if opt not in d:
             if _is_unset(fallback):
                 raise NoOptionError("No option " + _repr_str(opt) +
                                     " in section: " + _repr_str(section))
             return fallback
-        value: str = d[opt]
+        value = d[opt]
         if _is_novalue(value):
             return None
         if raw:
@@ -868,13 +902,14 @@ class RawConfigParser:
                 opt2 = self.optionxform(opt2)
                 val: str = ""
                 found: bool = False
+                d2: dict[str, str] = d
                 if sec2 == section:
                     if opt2 in d:
                         val = d[opt2]
                         found = True
                 else:
                     try:
-                        d2: dict[str, str] = self._unify_values(sec2, None)
+                        d2 = self._unify_values(sec2, None)
                     except NoSectionError:
                         d2 = {}
                     if opt2 in d2:
@@ -888,8 +923,7 @@ class RawConfigParser:
                         " which is not a valid option name. Raw value: " +
                         _repr_str(rawval))
                 if "$" in val:
-                    out.append(self._interp_ext(sec2, opt2, val,
-                                                self._unify_values(sec2, None),
+                    out.append(self._interp_ext(sec2, opt2, val, d2,
                                                 depth + 1, rawval))
                 else:
                     out.append(val)
@@ -898,6 +932,62 @@ class RawConfigParser:
             out.append("$")
             i += 1
         return "".join(out)
+
+    def _interp_some_fast(self, section: str, option: str, accum: list[str],
+                          rest: str, sec: dict[str, str], has_sec: bool,
+                          depth: int, rawval: str) -> None:
+        if depth > 10:
+            raise InterpolationDepthError(
+                "Recursion limit exceeded in value substitution: option " +
+                _repr_str(option) + " in section " + _repr_str(section) +
+                " contains an interpolation key which cannot be substituted " +
+                "in 10 steps. Raw value: " + _repr_str(rawval))
+        while len(rest) > 0:
+            p: int = rest.find("%")
+            if p < 0:
+                accum.append(rest)
+                # break (not return): keep loop-exit slot release (see _interp_some).
+                break
+            if p > 0:
+                accum.append(rest[:p])
+            rest = rest[p:]
+            c: str = rest[1:2]
+            if c == "%":
+                accum.append("%")
+                rest = rest[2:]
+                continue
+            if c == "(":
+                close: int = rest.find(")")
+                ok: bool = False
+                var: str = ""
+                if close > 2 and close + 1 < len(rest) and rest[close + 1] == "s":
+                    ok = True
+                    var = rest[2:close]
+                if not ok:
+                    raise InterpolationSyntaxError(
+                        "bad interpolation variable reference " + _repr_str(rest))
+                rest = rest[close + 2:]
+                var = self.optionxform(var)
+                v: str = ""
+                if has_sec and var in sec:
+                    v = sec[var]
+                elif var in self._defaults:
+                    v = self._defaults[var]
+                else:
+                    raise InterpolationMissingOptionError(
+                        "Bad value substitution: option " + _repr_str(option) +
+                        " in section " + _repr_str(section) +
+                        " contains an interpolation key " + _repr_str(var) +
+                        " which is not a valid option name. Raw value: " +
+                        _repr_str(rawval))
+                if "%" in v:
+                    self._interp_some_fast(section, option, accum, v, sec,
+                                           has_sec, depth + 1, rawval)
+                else:
+                    accum.append(v)
+                continue
+            raise InterpolationSyntaxError(
+                "'%' must be followed by '%' or '(', found: " + _repr_str(rest))
 
     def _interp_some(self, section: str, option: str, accum: list[str],
                      rest: str, d: dict[str, str], depth: int,
@@ -972,21 +1062,25 @@ class RawConfigParser:
         sec[self.optionxform(option)] = value
 
     def _check_interp_syntax(self, value: str) -> None:
+        if "%" not in value:
+            return
         tmp: str = value.replace("%%", "")
-        out: str = ""
         i: int = 0
-        while i < len(tmp):
-            if tmp[i] == "%" and i + 1 < len(tmp) and tmp[i + 1] == "(":
-                close: int = tmp.find(")", i + 2)
-                if close > i + 2 and close + 1 < len(tmp) and tmp[close + 1] == "s":
+        n: int = len(tmp)
+        out_len: int = 0
+        while i < n:
+            pct: int = tmp.find("%", i)
+            if pct < 0:
+                break
+            out_len += pct - i
+            if pct + 1 < n and tmp[pct + 1] == "(":
+                close: int = tmp.find(")", pct + 2)
+                if close > pct + 2 and close + 1 < n and tmp[close + 1] == "s":
                     i = close + 2
                     continue
-            out += tmp[i]
-            i += 1
-        if "%" in out:
             raise ValueError("invalid interpolation syntax in " +
                              _repr_str(value) + " at position " +
-                             str(out.find("%")))
+                             str(out_len))
 
     def _check_interp_syntax_ext(self, value: str) -> None:
         i: int = 0

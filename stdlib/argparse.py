@@ -530,6 +530,7 @@ class ArgumentParser:
     conflict_handler: str
     fromfile_prefix_chars: object
     _actions: list[_Action]
+    _option_index: dict[str, _Action]
     _defaults: dict[str, object]
     _action_groups: list[_ArgumentGroup]
     _mutually_exclusive_groups: list[_MutuallyExclusiveGroup]
@@ -562,6 +563,7 @@ class ArgumentParser:
         self.conflict_handler = conflict_handler
         self.fromfile_prefix_chars = fromfile_prefix_chars
         self._actions = []
+        self._option_index = {}
         self._defaults = {}
         self._action_groups = []
         self._mutually_exclusive_groups = []
@@ -590,20 +592,22 @@ class ArgumentParser:
         return -1
 
     def _check_conflict_for(self, a: _Action) -> None:
-        for prev in self._actions:
-            for os2 in prev.option_strings:
-                for s in a.option_strings:
-                    if os2 == s:
-                        names: list[str] = []
-                        for x in a.option_strings:
-                            names.append(x)
-                        conflicts: list[str] = []
-                        for x in prev.option_strings:
-                            conflicts.append(x)
-                        raise ArgumentError("argument " + "/".join(names) +
-                            ": conflicting option strings: " + ", ".join(conflicts))
+        for s in a.option_strings:
+            if s in self._option_index:
+                prev = self._option_index[s]
+                names: list[str] = []
+                for x in a.option_strings:
+                    names.append(x)
+                conflicts: list[str] = []
+                for x in prev.option_strings:
+                    conflicts.append(x)
+                raise ArgumentError("argument " + "/".join(names) +
+                    ": conflicting option strings: " + ", ".join(conflicts))
 
     def _remove_action(self, target: _Action) -> None:
+        for s in target.option_strings:
+            if s in self._option_index and self._option_index[s] is target:
+                del self._option_index[s]
         _list_remove_action(self._actions, target)
         for g in self._action_groups:
             _list_remove_action(g._group_actions, target)
@@ -626,6 +630,8 @@ class ArgumentParser:
                 else:
                     kept.append(os2)
             if found:
+                if s in self._option_index and self._option_index[s] is a:
+                    del self._option_index[s]
                 a.option_strings = kept
                 if len(kept) == 0:
                     self._remove_action(a)
@@ -647,6 +653,8 @@ class ArgumentParser:
                 target = self.add_argument_group(title, desc)
             target._group_actions.append(pa)
             self._actions.append(pa)
+            for s in pa.option_strings:
+                self._option_index[s] = pa
             pa.container = target
         for dk in parent._defaults:
             self._defaults[dk] = parent._defaults[dk]
@@ -924,6 +932,8 @@ class ArgumentParser:
         target._group_actions.append(a)
         a.container = target
         self._actions.append(a)
+        for s in a.option_strings:
+            self._option_index[s] = a
         return a
 
     def add_subparsers(self, dest: object = SUPPRESS, required: bool = False,
@@ -1238,14 +1248,18 @@ class ArgumentParser:
 
     def format_help(self) -> str:
         width = 78
-        out = self.format_usage()
+        out_parts: list[str] = [self.format_usage()]
         raw_desc: bool = self._fmt_is("RawTextHelpFormatter") or self._fmt_is("RawDescriptionHelpFormatter")
         if not (self.description is None) and len(self.description) > 0:
             dtext: str = str(self.description)
             if raw_desc:
-                out += "\n" + dtext + "\n"
+                out_parts.append("\n")
+                out_parts.append(dtext)
+                out_parts.append("\n")
             else:
-                out += "\n" + self._fill(dtext, width, "") + "\n"
+                out_parts.append("\n")
+                out_parts.append(self._fill(dtext, width, ""))
+                out_parts.append("\n")
         maxlen = 0
         for a in self._actions:
             if str(a.help) != SUPPRESS:
@@ -1261,25 +1275,38 @@ class ArgumentParser:
         if help_pos > 24:
             help_pos = 24
         for g in self._action_groups:
-            body = ""
+            body_parts: list[str] = []
             if len(g.description) > 0 and g.description != SUPPRESS:
-                body += self._fill(g.description, width - 2, "  ") + "\n\n"
+                body_parts.append(self._fill(g.description, width - 2, "  "))
+                body_parts.append("\n\n")
             for a in g._group_actions:
                 if str(a.help) == SUPPRESS:
                     continue
-                body += self._help_entry(a, 2, help_pos, width)
+                body_parts.append(self._help_entry(a, 2, help_pos, width))
+            if len(body_parts) == 0:
+                continue
+            body = "".join(body_parts)
             if len(body) == 0:
                 continue
-            heading = ""
             if not (g.title is None) and g.title != SUPPRESS:
-                heading = str(g.title) + ":\n"
-            out += "\n" + heading + body + "\n"
+                out_parts.append("\n")
+                out_parts.append(str(g.title))
+                out_parts.append(":\n")
+            else:
+                out_parts.append("\n")
+            out_parts.append(body)
+            out_parts.append("\n")
         if not (self.epilog is None) and len(self.epilog) > 0:
             etext: str = str(self.epilog)
             if raw_desc:
-                out += "\n" + etext + "\n"
+                out_parts.append("\n")
+                out_parts.append(etext)
+                out_parts.append("\n")
             else:
-                out += "\n" + self._fill(etext, width, "") + "\n"
+                out_parts.append("\n")
+                out_parts.append(self._fill(etext, width, ""))
+                out_parts.append("\n")
+        out = "".join(out_parts)
         while out.find("\n\n\n") >= 0:
             out = out.replace("\n\n\n", "\n\n")
         while len(out) > 0 and out[len(out) - 1] == "\n":
@@ -1291,19 +1318,16 @@ class ArgumentParser:
         inv = self._invocation(a)
         hs = self._expand_help(a)
         header = " " * indent + inv
+        out_parts: list[str] = []
         if len(hs) == 0:
-            out = header + "\n"
+            out_parts.append(header)
+            out_parts.append("\n")
         else:
             action_width = help_pos - indent - 2
             first = header
             if len(inv) <= action_width:
                 pad = action_width - len(inv) + 2
-                spaces = ""
-                i = 0
-                while i < pad:
-                    spaces += " "
-                    i += 1
-                first = header + spaces
+                first = header + " " * pad
             else:
                 first = header + "\n" + " " * help_pos
             help_width = width - help_pos
@@ -1313,24 +1337,36 @@ class ArgumentParser:
                 rlines = hs.split("\n")
                 if len(rlines) > 1 and rlines[len(rlines) - 1] == "":
                     rlines = rlines[:len(rlines) - 1]
-                out = first + rlines[0] + "\n"
+                out_parts.append(first)
+                out_parts.append(rlines[0])
+                out_parts.append("\n")
+                pad_s = " " * help_pos
                 for rln in rlines[1:]:
-                    out += " " * help_pos + rln + "\n"
+                    out_parts.append(pad_s)
+                    out_parts.append(rln)
+                    out_parts.append("\n")
             else:
                 wrapped = self._fill(hs, help_width, "")
                 nl = wrapped.find("\n")
                 if nl < 0:
-                    out = first + wrapped + "\n"
+                    out_parts.append(first)
+                    out_parts.append(wrapped)
+                    out_parts.append("\n")
                 else:
-                    out = first + wrapped[:nl] + "\n"
+                    out_parts.append(first)
+                    out_parts.append(wrapped[:nl])
+                    out_parts.append("\n")
+                    pad_s = " " * help_pos
                     rest = wrapped[nl + 1:]
                     for ln in rest.split("\n"):
-                        out += " " * help_pos + ln + "\n"
+                        out_parts.append(pad_s)
+                        out_parts.append(ln)
+                        out_parts.append("\n")
         for sub in a.subchoices:
             if str(sub.help) == SUPPRESS:
                 continue
-            out += self._help_entry(sub, indent + 2, help_pos, width)
-        return out
+            out_parts.append(self._help_entry(sub, indent + 2, help_pos, width))
+        return "".join(out_parts)
 
     def print_usage(self, f: file = None) -> None:
         if f is None:
@@ -1356,23 +1392,20 @@ class ArgumentParser:
     # -- Parsing --------------------------------------------------------------
 
     def _find_exact(self, name: str) -> Optional[_Action]:
-        for a in self._actions:
-            for s in a.option_strings:
-                if s == name:
-                    return a
+        if name in self._option_index:
+            return self._option_index[name]
         return None
 
     def _match_long(self, name: str, orig: str = "") -> Optional[_Action]:
-        exact: list[_Action] = []
+        if name in self._option_index:
+            return self._option_index[name]
+        if not self.allow_abbrev:
+            return None
         prefix: list[_Action] = []
         for a in self._actions:
             for s in a.option_strings:
-                if s == name:
-                    exact.append(a)
-                elif self.allow_abbrev and len(s) > len(name) and s[:len(name)] == name:
+                if len(s) > len(name) and s[:len(name)] == name:
                     prefix.append(a)
-        if len(exact) > 0:
-            return exact[0]
         if len(prefix) == 1:
             return prefix[0]
         if len(prefix) > 1:

@@ -122,6 +122,17 @@ class Hash:
     name: str
     digest_size: int
     block_size: int
+    _parts: list[bytes]
+
+    def _flat(self) -> bytes:
+        n = len(self._parts)
+        if n == 0:
+            return b""
+        if n == 1:
+            return self._parts[0]
+        joined = b"".join(self._parts)
+        self._parts = [joined]
+        return joined
 
     def update(self, data: bytes) -> None:
         pass
@@ -334,21 +345,22 @@ class SHA256(Hash):
         self.name = "sha256"
         self.digest_size = 32
         self.block_size = 64
-        self.buf = b""
+        self._parts = []
         self.update(data)
 
     def update(self, data: bytes) -> None:
-        self.buf += data
+        if len(data) > 0:
+            self._parts.append(data)
 
     def digest(self) -> bytes:
-        return __pa_sha256(self.buf)
+        return __pa_sha256(self._flat())
 
     def hexdigest(self) -> str:
-        return __pa_sha256_hex(self.buf)
+        return __pa_sha256_hex(self._flat())
 
     def copy(self) -> "SHA256":
         c = SHA256()
-        c.buf = self.buf
+        c._parts = list(self._parts)
         c.name = self.name
         c.digest_size = self.digest_size
         c.block_size = self.block_size
@@ -450,21 +462,22 @@ class SHA224(Hash):
         self.name = "sha224"
         self.digest_size = 28
         self.block_size = 64
-        self.buf = b""
+        self._parts = []
         self.update(data)
 
     def update(self, data: bytes) -> None:
-        self.buf += data
+        if len(data) > 0:
+            self._parts.append(data)
 
     def digest(self) -> bytes:
-        return _sha256_words(self.buf, _H_SHA224, 7)
+        return _sha256_words(self._flat(), _H_SHA224, 7)
 
     def hexdigest(self) -> str:
         return _hexdigest(self.digest())
 
     def copy(self) -> "SHA224":
         c = SHA224()
-        c.buf = self.buf
+        c._parts = list(self._parts)
         c.name = self.name
         c.digest_size = self.digest_size
         c.block_size = self.block_size
@@ -607,21 +620,22 @@ class SHA384(Hash):
         self.name = "sha384"
         self.digest_size = 48
         self.block_size = 128
-        self.buf = b""
+        self._parts = []
         self.update(data)
 
     def update(self, data: bytes) -> None:
-        self.buf += data
+        if len(data) > 0:
+            self._parts.append(data)
 
     def digest(self) -> bytes:
-        return _sha512_words(self.buf, _H_SHA384, 6)
+        return _sha512_words(self._flat(), _H_SHA384, 6)
 
     def hexdigest(self) -> str:
         return _hexdigest(self.digest())
 
     def copy(self) -> "SHA384":
         c = SHA384()
-        c.buf = self.buf
+        c._parts = list(self._parts)
         c.name = self.name
         c.digest_size = self.digest_size
         c.block_size = self.block_size
@@ -633,21 +647,22 @@ class SHA512(Hash):
         self.name = "sha512"
         self.digest_size = 64
         self.block_size = 128
-        self.buf = b""
+        self._parts = []
         self.update(data)
 
     def update(self, data: bytes) -> None:
-        self.buf += data
+        if len(data) > 0:
+            self._parts.append(data)
 
     def digest(self) -> bytes:
-        return _sha512_words(self.buf, _H_SHA512, 8)
+        return _sha512_words(self._flat(), _H_SHA512, 8)
 
     def hexdigest(self) -> str:
         return _hexdigest(self.digest())
 
     def copy(self) -> "SHA512":
         c = SHA512()
-        c.buf = self.buf
+        c._parts = list(self._parts)
         c.name = self.name
         c.digest_size = self.digest_size
         c.block_size = self.block_size
@@ -783,21 +798,22 @@ class SHA3_224(Hash):
         self.name = "sha3_224"
         self.digest_size = 28
         self.block_size = 144
-        self.buf = b""
+        self._parts = []
         self.update(data)
 
     def update(self, data: bytes) -> None:
-        self.buf += data
+        if len(data) > 0:
+            self._parts.append(data)
 
     def digest(self) -> bytes:
-        return _keccak_squeeze(_keccak_state(self.buf, 144, 6), 144, 28)
+        return _keccak_squeeze(_keccak_state(self._flat(), 144, 6), 144, 28)
 
     def hexdigest(self) -> str:
         return _hexdigest(self.digest())
 
     def copy(self) -> "SHA3_224":
         c = SHA3_224()
-        c.buf = self.buf
+        c._parts = list(self._parts)
         c.name = self.name
         c.digest_size = self.digest_size
         c.block_size = self.block_size
@@ -809,21 +825,22 @@ class SHA3_256(Hash):
         self.name = "sha3_256"
         self.digest_size = 32
         self.block_size = 136
-        self.buf = b""
+        self._parts = []
         self.update(data)
 
     def update(self, data: bytes) -> None:
-        self.buf += data
+        if len(data) > 0:
+            self._parts.append(data)
 
     def digest(self) -> bytes:
-        return _keccak_squeeze(_keccak_state(self.buf, 136, 6), 136, 32)
+        return _keccak_squeeze(_keccak_state(self._flat(), 136, 6), 136, 32)
 
     def hexdigest(self) -> str:
         return _hexdigest(self.digest())
 
     def copy(self) -> "SHA3_256":
         c = SHA3_256()
-        c.buf = self.buf
+        c._parts = list(self._parts)
         c.name = self.name
         c.digest_size = self.digest_size
         c.block_size = self.block_size
@@ -835,21 +852,22 @@ class SHA3_384(Hash):
         self.name = "sha3_384"
         self.digest_size = 48
         self.block_size = 104
-        self.buf = b""
+        self._parts = []
         self.update(data)
 
     def update(self, data: bytes) -> None:
-        self.buf += data
+        if len(data) > 0:
+            self._parts.append(data)
 
     def digest(self) -> bytes:
-        return _keccak_squeeze(_keccak_state(self.buf, 104, 6), 104, 48)
+        return _keccak_squeeze(_keccak_state(self._flat(), 104, 6), 104, 48)
 
     def hexdigest(self) -> str:
         return _hexdigest(self.digest())
 
     def copy(self) -> "SHA3_384":
         c = SHA3_384()
-        c.buf = self.buf
+        c._parts = list(self._parts)
         c.name = self.name
         c.digest_size = self.digest_size
         c.block_size = self.block_size
@@ -861,21 +879,22 @@ class SHA3_512(Hash):
         self.name = "sha3_512"
         self.digest_size = 64
         self.block_size = 72
-        self.buf = b""
+        self._parts = []
         self.update(data)
 
     def update(self, data: bytes) -> None:
-        self.buf += data
+        if len(data) > 0:
+            self._parts.append(data)
 
     def digest(self) -> bytes:
-        return _keccak_squeeze(_keccak_state(self.buf, 72, 6), 72, 64)
+        return _keccak_squeeze(_keccak_state(self._flat(), 72, 6), 72, 64)
 
     def hexdigest(self) -> str:
         return _hexdigest(self.digest())
 
     def copy(self) -> "SHA3_512":
         c = SHA3_512()
-        c.buf = self.buf
+        c._parts = list(self._parts)
         c.name = self.name
         c.digest_size = self.digest_size
         c.block_size = self.block_size
@@ -887,23 +906,24 @@ class SHAKE128(Hash):
         self.name = "shake_128"
         self.digest_size = 0
         self.block_size = 168
-        self.buf = b""
+        self._parts = []
         self.update(data)
 
     def update(self, data: bytes) -> None:
-        self.buf += data
+        if len(data) > 0:
+            self._parts.append(data)
 
     def digest(self, length: int) -> bytes:
         if length < 0:
             raise ValueError("negative digest length")
-        return _keccak_squeeze(_keccak_state(self.buf, 168, 31), 168, length)
+        return _keccak_squeeze(_keccak_state(self._flat(), 168, 31), 168, length)
 
     def hexdigest(self, length: int) -> str:
         return _hexdigest(self.digest(length))
 
     def copy(self) -> "SHAKE128":
         c = SHAKE128()
-        c.buf = self.buf
+        c._parts = list(self._parts)
         c.name = self.name
         c.digest_size = self.digest_size
         c.block_size = self.block_size
@@ -915,23 +935,24 @@ class SHAKE256(Hash):
         self.name = "shake_256"
         self.digest_size = 0
         self.block_size = 136
-        self.buf = b""
+        self._parts = []
         self.update(data)
 
     def update(self, data: bytes) -> None:
-        self.buf += data
+        if len(data) > 0:
+            self._parts.append(data)
 
     def digest(self, length: int) -> bytes:
         if length < 0:
             raise ValueError("negative digest length")
-        return _keccak_squeeze(_keccak_state(self.buf, 136, 31), 136, length)
+        return _keccak_squeeze(_keccak_state(self._flat(), 136, 31), 136, length)
 
     def hexdigest(self, length: int) -> str:
         return _hexdigest(self.digest(length))
 
     def copy(self) -> "SHAKE256":
         c = SHAKE256()
-        c.buf = self.buf
+        c._parts = list(self._parts)
         c.name = self.name
         c.digest_size = self.digest_size
         c.block_size = self.block_size

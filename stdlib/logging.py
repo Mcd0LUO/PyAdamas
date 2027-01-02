@@ -105,32 +105,35 @@ def _checkLevel(level: Any) -> int:
 
 def _format_log_message(msg: str, args: Any) -> str:
     """printf-style formatting of log arguments (avoids the runtime % path, which cannot take unknown numeric arguments)."""
+    if "%" not in msg:
+        return msg
     nargs = len(args)
     mapping: Any = None
     if nargs == 1:
         if isinstance(args[0], dict):
             mapping = args[0]
-    out = ""
+    parts: list[str] = []
     i = 0
     n = len(msg)
     ai = 0
     while i < n:
-        ch = msg[i]
-        if ch != "%":
-            out = out + ch
-            i = i + 1
+        pct = msg.find("%", i)
+        if pct < 0:
+            parts.append(msg[i:])
+            break
+        if pct > i:
+            parts.append(msg[i:pct])
+        if pct + 1 < n and msg[pct + 1] == "%":
+            parts.append("%")
+            i = pct + 2
             continue
-        if i + 1 < n and msg[i + 1] == "%":
-            out = out + "%"
-            i = i + 2
-            continue
-        j = i + 1
+        j = pct + 1
         key = ""
         if j < n and msg[j] == "(":
             close = msg.find(")", j + 1)
             if close < 0:
-                out = out + ch
-                i = i + 1
+                parts.append("%")
+                i = pct + 1
                 continue
             key = msg[j + 1:close]
             j = close + 1
@@ -160,7 +163,7 @@ def _format_log_message(msg: str, args: Any) -> str:
             else:
                 break
         if j >= n:
-            out = out + msg[i:]
+            parts.append(msg[pct:])
             break
         conv = msg[j]
         if mapping is not None and key != "":
@@ -172,24 +175,36 @@ def _format_log_message(msg: str, args: Any) -> str:
             ai = ai + 1
         spec = flags + width + prec
         if conv == "s":
-            out = out + format(str(val), spec + "s")
+            parts.append(str(val) if spec == "" else format(str(val), spec + "s"))
         elif conv == "r":
-            out = out + format(repr(val), spec + "s")
+            parts.append(format(repr(val), spec + "s"))
         elif conv == "c":
             if isinstance(val, str):
-                out = out + format(str(val), spec + "s")
+                parts.append(format(str(val), spec + "s"))
             else:
-                out = out + format(chr(int(val)), spec + "s")
+                parts.append(format(chr(int(val)), spec + "s"))
         elif conv == "d" or conv == "i" or conv == "u":
-            out = out + format(int(val), spec + "d")
+            parts.append(format(int(val), spec + "d"))
         elif conv == "x" or conv == "X" or conv == "o":
-            out = out + format(int(val), spec + conv)
+            parts.append(format(int(val), spec + conv))
         elif conv == "f" or conv == "F" or conv == "e" or conv == "E" or conv == "g" or conv == "G":
-            out = out + format(float(val), spec + conv)
+            parts.append(format(float(val), spec + conv))
         else:
-            out = out + format(str(val), spec + "s")
+            parts.append(format(str(val), spec + "s"))
         i = j + 1
-    return out
+    return "".join(parts)
+
+
+_FMT_LIT = 0
+_FMT_LEVELNAME = 1
+_FMT_NAME = 2
+_FMT_MESSAGE = 3
+_FMT_ASCTIME = 4
+_FMT_LEVELNO = 5
+_FMT_ZERO_INT = 6
+_FMT_ZERO_FLOAT = 7
+_FMT_EMPTY_STR = 8
+_FMT_THREAD_NAME = 9
 
 
 class Formatter:
@@ -197,13 +212,120 @@ class Formatter:
 
     fmt: str
     datefmt: str
+    _compiled_fmt: str
+    _uses_time: bool
+    _tok_kind: list[int]
+    _tok_val: list[str]
+    _tok_conv: list[str]
+    _tok_spec: list[str]
+    _tok_sspec: list[str]
 
     def __init__(self, fmt: str = BASIC_FORMAT, datefmt: str = "") -> None:
         self.fmt = fmt
         self.datefmt = datefmt
+        self._compiled_fmt = ""
+        self._uses_time = False
+        self._tok_kind = []
+        self._tok_val = []
+        self._tok_conv = []
+        self._tok_spec = []
+        self._tok_sspec = []
+        self._compile_fmt(fmt)
+
+    def _compile_fmt(self, fmt: str) -> None:
+        kinds: list[int] = []
+        vals: list[str] = []
+        convs: list[str] = []
+        specs: list[str] = []
+        sspecs: list[str] = []
+        uses_time = False
+        lit_buf: list[str] = []
+        i = 0
+        n = len(fmt)
+        while i < n:
+            pct = fmt.find("%", i)
+            if pct < 0:
+                lit_buf.append(fmt[i:])
+                break
+            if pct > i:
+                lit_buf.append(fmt[i:pct])
+            if pct + 1 < n and fmt[pct + 1] == "%":
+                lit_buf.append("%")
+                i = pct + 2
+                continue
+            if pct + 1 < n and fmt[pct + 1] == "(":
+                close = fmt.find(")", pct + 2)
+                if close < 0:
+                    lit_buf.append(fmt[pct:])
+                    break
+                key = fmt[pct + 2:close]
+                j = close + 1
+                while j < n:
+                    c2 = fmt[j]
+                    if c2 in "diouxXeEfFgGcrsa":
+                        break
+                    j = j + 1
+                if j >= n:
+                    lit_buf.append(fmt[pct:])
+                    break
+                if len(lit_buf) > 0:
+                    kinds.append(_FMT_LIT)
+                    vals.append("".join(lit_buf))
+                    convs.append("")
+                    specs.append("")
+                    sspecs.append("")
+                    lit_buf = []
+                conv = fmt[j]
+                spec = fmt[close + 1:j + 1]
+                sspec = spec[0:len(spec) - 1] + "s"
+                fid = -1
+                if key == "levelname":
+                    fid = _FMT_LEVELNAME
+                elif key == "name":
+                    fid = _FMT_NAME
+                elif key == "message":
+                    fid = _FMT_MESSAGE
+                elif key == "asctime":
+                    fid = _FMT_ASCTIME
+                    uses_time = True
+                elif key == "levelno":
+                    fid = _FMT_LEVELNO
+                elif key == "lineno" or key == "process" or key == "thread" or key == "msecs" or key == "relativeCreated":
+                    fid = _FMT_ZERO_INT
+                elif key == "created":
+                    fid = _FMT_ZERO_FLOAT
+                elif key == "filename" or key == "pathname" or key == "module" or key == "funcName":
+                    fid = _FMT_EMPTY_STR
+                elif key == "threadName" or key == "taskName":
+                    fid = _FMT_THREAD_NAME
+                if fid >= 0:
+                    kinds.append(fid)
+                    vals.append("")
+                    convs.append(conv)
+                    specs.append(spec)
+                    sspecs.append(sspec)
+                i = j + 1
+                continue
+            lit_buf.append("%")
+            i = pct + 1
+        if len(lit_buf) > 0:
+            kinds.append(_FMT_LIT)
+            vals.append("".join(lit_buf))
+            convs.append("")
+            specs.append("")
+            sspecs.append("")
+        self._compiled_fmt = fmt
+        self._uses_time = uses_time
+        self._tok_kind = kinds
+        self._tok_val = vals
+        self._tok_conv = convs
+        self._tok_spec = specs
+        self._tok_sspec = sspecs
 
     def usesTime(self) -> bool:
-        return "%(asctime)" in self.fmt
+        if self.fmt != self._compiled_fmt:
+            self._compile_fmt(self.fmt)
+        return self._uses_time
 
     def _format_time(self) -> str:
         now = time.time()
@@ -221,99 +343,70 @@ class Formatter:
 
     def format(self, levelname: str, name: str, message: str,
                levelno: int = -1) -> str:
+        if self.fmt != self._compiled_fmt:
+            self._compile_fmt(self.fmt)
         if levelno < 0:
             if levelname in _nameToLevel:
                 levelno = _nameToLevel[levelname]
             else:
                 levelno = 0
         asctime = ""
-        if self.usesTime():
+        if self._uses_time:
             asctime = self._format_time()
-        fmt = self.fmt
-        out = ""
+        kinds = self._tok_kind
+        vals = self._tok_val
+        convs = self._tok_conv
+        specs = self._tok_spec
+        sspecs = self._tok_sspec
+        parts: list[str] = []
         i = 0
-        n = len(fmt)
-        while i < n:
-            ch = fmt[i]
-            if ch != "%":
-                out = out + ch
-                i = i + 1
-                continue
-            if i + 1 < n and fmt[i + 1] == "%":
-                out = out + "%"
-                i = i + 2
-                continue
-            if i + 1 < n and fmt[i + 1] == "(":
-                close = fmt.find(")", i + 2)
-                if close < 0:
-                    out = out + fmt[i:]
-                    break
-                key = fmt[i + 2:close]
-                j = close + 1
-                while j < n:
-                    c2 = fmt[j]
-                    if c2 in "diouxXeEfFgGcrsa":
-                        break
-                    j = j + 1
-                if j >= n:
-                    out = out + fmt[i:]
-                    break
-                conv = fmt[j]
-                spec = fmt[close + 1:j + 1]
-                if key == "levelname":
-                    sv = levelname
-                    if conv == "r":
-                        sv = repr(sv)
-                    out = out + format(sv, spec[0:len(spec) - 1] + "s")
-                elif key == "name":
-                    sv = name
-                    if conv == "r":
-                        sv = repr(sv)
-                    out = out + format(sv, spec[0:len(spec) - 1] + "s")
-                elif key == "message":
-                    sv = message
-                    if conv == "r":
-                        sv = repr(sv)
-                    out = out + format(sv, spec[0:len(spec) - 1] + "s")
-                elif key == "asctime":
-                    sv = asctime
-                    if conv == "r":
-                        sv = repr(sv)
-                    out = out + format(sv, spec[0:len(spec) - 1] + "s")
-                elif key == "levelno":
-                    out = out + format(levelno, spec)
-                elif key == "lineno":
-                    out = out + format(0, spec)
-                elif key == "process":
-                    out = out + format(0, spec)
-                elif key == "thread":
-                    out = out + format(0, spec)
-                elif key == "msecs":
-                    out = out + format(0, spec)
-                elif key == "relativeCreated":
-                    out = out + format(0, spec)
-                elif key == "created":
-                    out = out + format(0.0, spec)
-                elif key == "filename" or key == "pathname" or key == "module" or key == "funcName":
-                    sv = ""
-                    if conv == "r":
-                        sv = "''"
-                    out = out + format(sv, spec[0:len(spec) - 1] + "s")
-                elif key == "threadName":
-                    sv2 = "MainThread"
-                    if conv == "r":
-                        sv2 = "'MainThread'"
-                    out = out + format(sv2, spec[0:len(spec) - 1] + "s")
-                elif key == "taskName":
-                    sv3 = "MainThread"
-                    if conv == "r":
-                        sv3 = "'MainThread'"
-                    out = out + format(sv3, spec[0:len(spec) - 1] + "s")
-                i = j + 1
-                continue
-            out = out + ch
+        ntok = len(kinds)
+        while i < ntok:
+            k = kinds[i]
+            if k == _FMT_LIT:
+                parts.append(vals[i])
+            elif k == _FMT_LEVELNAME:
+                sp = sspecs[i]
+                if sp == "s" and convs[i] != "r":
+                    parts.append(levelname)
+                else:
+                    sv = repr(levelname) if convs[i] == "r" else levelname
+                    parts.append(format(sv, sp))
+            elif k == _FMT_NAME:
+                sp = sspecs[i]
+                if sp == "s" and convs[i] != "r":
+                    parts.append(name)
+                else:
+                    sv = repr(name) if convs[i] == "r" else name
+                    parts.append(format(sv, sp))
+            elif k == _FMT_MESSAGE:
+                sp = sspecs[i]
+                if sp == "s" and convs[i] != "r":
+                    parts.append(message)
+                else:
+                    sv = repr(message) if convs[i] == "r" else message
+                    parts.append(format(sv, sp))
+            elif k == _FMT_ASCTIME:
+                sp = sspecs[i]
+                if sp == "s" and convs[i] != "r":
+                    parts.append(asctime)
+                else:
+                    sv = repr(asctime) if convs[i] == "r" else asctime
+                    parts.append(format(sv, sp))
+            elif k == _FMT_LEVELNO:
+                parts.append(format(levelno, specs[i]))
+            elif k == _FMT_ZERO_INT:
+                parts.append(format(0, specs[i]))
+            elif k == _FMT_ZERO_FLOAT:
+                parts.append(format(0.0, specs[i]))
+            elif k == _FMT_EMPTY_STR:
+                sv = "''" if convs[i] == "r" else ""
+                parts.append(format(sv, sspecs[i]))
+            elif k == _FMT_THREAD_NAME:
+                sv2 = "'MainThread'" if convs[i] == "r" else "MainThread"
+                parts.append(format(sv2, sspecs[i]))
             i = i + 1
-        return out
+        return "".join(parts)
 
 
 class Handler:
