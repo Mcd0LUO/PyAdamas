@@ -668,8 +668,47 @@ def pymod_call_value(m: IrMod, f: IrFn, callee: int, argv: list[int], ty: str) -
     return v
 
 
+def pymod_heapq_fast(m: IrMod, f: IrFn, env: Env, n: Node, member: str) -> int:
+    if len(maybe_grp(n, "keywords:")) != 0:
+        return -1
+    args: list[Node] = maybe_grp(n, "args:")
+    if len(args) == 0:
+        return -1
+    ai: int = 0
+    while ai < len(args):
+        if args[ai].kind == "BIN" and args[ai].head == "Starred":
+            return -1
+        ai += 1
+    t0: str = expr_type(m, env, args[0])
+    if t0 != "list[int]":
+        return -1
+    if (member == "heappush" or member == "heappush_max") and len(args) == 2:
+        t1: str = expr_type(m, env, args[1])
+        if t1 != IR_INT and t1 != IR_BOOL:
+            return -1
+        h0: int = gen_expr(m, f, env, args[0])
+        v1: int = coerce(m, f, gen_expr(m, f, env, args[1]), t1, IR_INT)
+        rt_nm: str = "pa_heapq_push" if member == "heappush" else "pa_heapq_push_max"
+        e_call_rt_void(m, f, rt_nm, [h0, v1])
+        return e_const_none(m, f)
+    if (member == "heappop" or member == "heappop_max") and len(args) == 1:
+        h1: int = gen_expr(m, f, env, args[0])
+        rt_p: str = "pa_heapq_pop" if member == "heappop" else "pa_heapq_pop_max"
+        return e_call_rt(m, f, rt_p, IR_INT, [h1])
+    if (member == "heapify" or member == "heapify_max") and len(args) == 1:
+        h2: int = gen_expr(m, f, env, args[0])
+        rt_h: str = "pa_heapq_heapify" if member == "heapify" else "pa_heapq_heapify_max"
+        e_call_rt_void(m, f, rt_h, [h2])
+        return e_const_none(m, f)
+    return -1
+
+
 def pymod_call(m: IrMod, f: IrFn, env: Env, n: Node, mod: str, member: str,
                gi_bind: int) -> int:
+    if mod == "heapq" and gi_bind == -1:
+        hq_r: int = pymod_heapq_fast(m, f, env, n, member)
+        if hq_r >= 0:
+            return hq_r
     fi: int = pymod_fn_row(m.imports, mod, member)
     if fi < 0:
         unsup("import " + mod + " member " + member + " (module member table not modeled)")

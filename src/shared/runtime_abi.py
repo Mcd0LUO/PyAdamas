@@ -60,7 +60,7 @@ RT_PROTOTYPES: list[str] = [
     "pa_big_to_i64 pa_big_truth pa_buffer_len pa_chan_recv pa_class_ctor pa_complex_truth pa_dict_version "
     "pa_dylib_load pa_event_is_set pa_exc_matches pa_exc_value_suppressed pa_file_closed pa_file_fileno "
     "pa_file_isatty pa_file_readable pa_file_seekable pa_file_tell pa_file_writable pa_future_cancel "
-    "pa_future_cancelled pa_future_done pa_future_result pa_gen_close_value pa_gen_next pa_is_complex "
+    "pa_future_cancelled pa_future_done pa_future_result pa_gen_close_value pa_gen_next pa_heapq_pop pa_heapq_pop_max pa_is_complex "
     "pa_is_dict pa_is_seq pa_is_slice pa_is_str pa_json_load pa_json_parse pa_list_max_i64 pa_list_min_i64 "
     "pa_lock_locked pa_obj_class_id pa_ord pa_path_exists pa_path_is_absolute pa_path_is_dir pa_path_is_file "
     "pa_path_touch pa_queue_empty pa_queue_full pa_queue_get_nowait pa_queue_qsize pa_range_all pa_range_any "
@@ -144,10 +144,10 @@ RT_PROTOTYPES: list[str] = [
     "v pa_eh_leave pa_exc_clear pa_exc_done pa_lang_gaps_enable pa_re_purge",
     "vi pa_check_seq_send pa_print_u64 pa_vt_join pa_vt_sleep",
     "vp pa_dict_clear pa_event_set pa_file_close pa_file_flush pa_gen_close pa_handler_rearm "
-    "pa_handler_suspend pa_list_reverse pa_lock_release pa_os_environ_update_dict pa_os_remove "
+    "pa_handler_suspend pa_heapq_heapify pa_heapq_heapify_max pa_list_reverse pa_lock_release pa_os_environ_update_dict pa_os_remove "
     "pa_os_rmdir pa_queue_task_done pa_sem_release",
     "vpf pa_chan_send_f",
-    "vpi pa_dict_mark_flags pa_dict_reserve pa_chan_send pa_future_add_callback pa_future_set_result pa_list_del_index pa_list_inplace_repeat "
+    "vpi pa_dict_mark_flags pa_dict_reserve pa_chan_send pa_future_add_callback pa_future_set_result pa_heapq_push pa_heapq_push_max pa_list_del_index pa_list_inplace_repeat "
     "pa_list_set_len pa_queue_put_nowait pa_set_check_keys pa_dyn_list_arg_check",
     "vpif pa_buffer_set_f64",
     "vpii pa_buffer_set_i64 pa_dict_remove pa_dict_set pa_dyn_check pa_strmap_set",

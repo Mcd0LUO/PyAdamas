@@ -645,6 +645,12 @@ pa_handler_suspend
 pa_has_del_classes
 pa_hash_f64
 pa_hash_value
+pa_heapq_heapify
+pa_heapq_heapify_max
+pa_heapq_pop
+pa_heapq_pop_max
+pa_heapq_push
+pa_heapq_push_max
 pa_heap_drain_all
 pa_heap_per_m_fast
 pa_heap_per_m_mode

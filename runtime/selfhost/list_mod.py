@@ -622,3 +622,189 @@ def pa_list_del_index(l: int, i: int) -> None:
         rt.memmove(data + i * 8, data + (i + 1) * 8, tail_n * 8)
     _wr64(l + 0, ln - 1)
     _own_dec(own, v)
+
+
+# ── Native list[int] binary heap leaf kernels (stdlib/heapq.py fast path) ────
+
+def _heapq_siftup_min(data: ptr[int], n: int, pos: int) -> None:
+    item = data[pos]
+    child = (pos << 1) + 1
+    while child < n:
+        right = child + 1
+        cv = data[child]
+        if right < n:
+            rv = data[right]
+            if rv < cv:
+                child = right
+                cv = rv
+        if cv < item:
+            data[pos] = cv
+            pos = child
+            child = (pos << 1) + 1
+        else:
+            break
+    data[pos] = item
+
+
+def _heapq_siftup_max(data: ptr[int], n: int, pos: int) -> None:
+    item = data[pos]
+    child = (pos << 1) + 1
+    while child < n:
+        right = child + 1
+        cv = data[child]
+        if right < n:
+            rv = data[right]
+            if rv > cv:
+                child = right
+                cv = rv
+        if cv > item:
+            data[pos] = cv
+            pos = child
+            child = (pos << 1) + 1
+        else:
+            break
+    data[pos] = item
+
+
+def pa_heapq_push(l: int, item: int) -> None:
+    if l == 0:
+        return
+    n = _rd64(l + 0)
+    cap = _rd64(l + 8)
+    if n >= cap:
+        ncap = cap * 2 if cap >= 4 else 4
+        list_buf_grow(l, ncap)
+    else:
+        _clear_itup(l)
+    data: ptr[int] = _rd64(l + 16)
+    _wr64(l + 0, n + 1)
+    pos = n
+    while pos > 0:
+        parent = (pos - 1) >> 1
+        pv = data[parent]
+        if item < pv:
+            data[pos] = pv
+            pos = parent
+        else:
+            break
+    data[pos] = item
+
+
+def pa_heapq_push_max(l: int, item: int) -> None:
+    if l == 0:
+        return
+    n = _rd64(l + 0)
+    cap = _rd64(l + 8)
+    if n >= cap:
+        ncap = cap * 2 if cap >= 4 else 4
+        list_buf_grow(l, ncap)
+    else:
+        _clear_itup(l)
+    data: ptr[int] = _rd64(l + 16)
+    _wr64(l + 0, n + 1)
+    pos = n
+    while pos > 0:
+        parent = (pos - 1) >> 1
+        pv = data[parent]
+        if item > pv:
+            data[pos] = pv
+            pos = parent
+        else:
+            break
+    data[pos] = item
+
+
+def pa_heapq_pop(l: int) -> int:
+    if l == 0:
+        rt.pa_raise_c("IndexError", "index out of range")
+    n = _rd64(l + 0)
+    if n == 0:
+        rt.pa_raise_c("IndexError", "index out of range")
+    _clear_itup(l)
+    data: ptr[int] = _rd64(l + 16)
+    n1 = n - 1
+    _wr64(l + 0, n1)
+    last = data[n1]
+    if n1 == 0:
+        return last
+    top = data[0]
+    pos = 0
+    child = 1
+    while child < n1:
+        right = child + 1
+        cv = data[child]
+        if right < n1:
+            rv = data[right]
+            if rv < cv:
+                child = right
+                cv = rv
+        if cv < last:
+            data[pos] = cv
+            pos = child
+            child = (pos << 1) + 1
+        else:
+            break
+    data[pos] = last
+    return top
+
+
+def pa_heapq_pop_max(l: int) -> int:
+    if l == 0:
+        rt.pa_raise_c("IndexError", "index out of range")
+    n = _rd64(l + 0)
+    if n == 0:
+        rt.pa_raise_c("IndexError", "index out of range")
+    _clear_itup(l)
+    data: ptr[int] = _rd64(l + 16)
+    n1 = n - 1
+    _wr64(l + 0, n1)
+    last = data[n1]
+    if n1 == 0:
+        return last
+    top = data[0]
+    pos = 0
+    child = 1
+    while child < n1:
+        right = child + 1
+        cv = data[child]
+        if right < n1:
+            rv = data[right]
+            if rv > cv:
+                child = right
+                cv = rv
+        if cv > last:
+            data[pos] = cv
+            pos = child
+            child = (pos << 1) + 1
+        else:
+            break
+    data[pos] = last
+    return top
+
+
+def pa_heapq_heapify(l: int) -> None:
+    if l == 0:
+        return
+    n = _rd64(l + 0)
+    if n < 2:
+        return
+    _clear_itup(l)
+    data: ptr[int] = _rd64(l + 16)
+    i = (n - 2) >> 1
+    while i >= 0:
+        _heapq_siftup_min(data, n, i)
+        i -= 1
+
+
+def pa_heapq_heapify_max(l: int) -> None:
+    if l == 0:
+        return
+    n = _rd64(l + 0)
+    if n < 2:
+        return
+    _clear_itup(l)
+    data: ptr[int] = _rd64(l + 16)
+    i = (n - 2) >> 1
+    while i >= 0:
+        _heapq_siftup_max(data, n, i)
+        i -= 1

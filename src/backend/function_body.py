@@ -631,11 +631,47 @@ def peep_set_slot(slots: list[str], regs: list[str], s: str, r: str) -> None:
     regs.append(r)
 
 
+def peep_find_alias(adst: list[str], r: str) -> int:
+    i: int = 0
+    while i < len(adst):
+        if adst[i] == r:
+            return i
+        i += 1
+    return -1
+
+
+def peep_drop_alias(adst: list[str], asrc: list[str], r: str) -> None:
+    i: int = 0
+    while i < len(adst):
+        if adst[i] == r or asrc[i] == r:
+            adst.pop(i)
+            asrc.pop(i)
+        else:
+            i += 1
+
+
+def peep_set_alias(adst: list[str], asrc: list[str], dst: str, src: str) -> None:
+    orig: str = src
+    ai: int = peep_find_alias(adst, src)
+    if ai >= 0:
+        orig = asrc[ai]
+    peep_drop_alias(adst, asrc, dst)
+    if orig == dst:
+        return
+    if len(adst) >= 8:
+        adst.pop(0)
+        asrc.pop(0)
+    adst.append(dst)
+    asrc.append(orig)
+
+
 def o2_peep_rsp_fwd(out: list[str], start: int) -> None:
-    # Forward intra-block 64-bit GPR <-> N(%rsp) spills without removing stores,
-    # keeping stack memory exact for later blocks, cold paths, and frame scans.
+    # Forward intra-block 64-bit GPR <-> N(%rsp) spills and GPR copy aliases
+    # without removing stores, keeping stack memory exact for cold paths and GC.
     slots: list[str] = []
     regs: list[str] = []
+    adst: list[str] = []
+    asrc: list[str] = []
     kept: list[str] = []
     i: int = start
     end: int = len(out)
@@ -646,6 +682,8 @@ def o2_peep_rsp_fwd(out: list[str], start: int) -> None:
             if ln != "":
                 slots.clear()
                 regs.clear()
+                adst.clear()
+                asrc.clear()
             kept.append(ln)
             continue
         if ln.startswith("\t# ") or ln.startswith("\t.loc ") or ln.startswith(".Ldbg"):
@@ -654,6 +692,8 @@ def o2_peep_rsp_fwd(out: list[str], start: int) -> None:
         if not ln.startswith("\t"):
             slots.clear()
             regs.clear()
+            adst.clear()
+            asrc.clear()
             kept.append(ln)
             continue
         body: str = ln[1:]
@@ -661,6 +701,8 @@ def o2_peep_rsp_fwd(out: list[str], start: int) -> None:
         if sp <= 0:
             slots.clear()
             regs.clear()
+            adst.clear()
+            asrc.clear()
             kept.append(ln)
             continue
         mn: str = body[0:sp]
@@ -671,10 +713,13 @@ def o2_peep_rsp_fwd(out: list[str], start: int) -> None:
                     mn == "setg" or mn == "setge" or mn == "seta" or mn == "setae" or
                     mn == "setb" or mn == "setbe") and rest == "%al":
                 peep_drop_reg(slots, regs, "%rax")
+                peep_drop_alias(adst, asrc, "%rax")
                 kept.append(ln)
                 continue
             slots.clear()
             regs.clear()
+            adst.clear()
+            asrc.clear()
             kept.append(ln)
             continue
         a: str = rest[0:cm]
@@ -682,12 +727,26 @@ def o2_peep_rsp_fwd(out: list[str], start: int) -> None:
         if b.find(",") >= 0:
             slots.clear()
             regs.clear()
+            adst.clear()
+            asrc.clear()
             kept.append(ln)
             continue
         if mn == "movq":
-            if peep_is_gpr64(a) and peep_is_rsp_slot(b):
-                peep_set_slot(slots, regs, b, a)
+            if peep_is_gpr64(a) and peep_is_gpr64(b):
+                peep_drop_reg(slots, regs, b)
+                peep_set_alias(adst, asrc, b, a)
                 kept.append(ln)
+                continue
+            if peep_is_gpr64(a) and peep_is_rsp_slot(b):
+                sr: str = a
+                ai2: int = peep_find_alias(adst, a)
+                if ai2 >= 0:
+                    sr = asrc[ai2]
+                peep_set_slot(slots, regs, b, sr)
+                if sr != a:
+                    kept.append("\tmovq " + sr + ", " + b)
+                else:
+                    kept.append(ln)
                 continue
             if peep_is_rsp_slot(a) and peep_is_gpr64(b):
                 idx: int = peep_find_slot(slots, a)
@@ -696,17 +755,22 @@ def o2_peep_rsp_fwd(out: list[str], start: int) -> None:
                     if src_r == b:
                         continue
                     peep_drop_reg(slots, regs, b)
+                    peep_set_alias(adst, asrc, b, src_r)
                     kept.append("\tmovq " + src_r + ", " + b)
                     continue
                 peep_drop_reg(slots, regs, b)
+                peep_drop_alias(adst, asrc, b)
                 kept.append(ln)
                 continue
             if peep_is_gpr64(b) and (peep_is_imm_or_gpr(a) or a.find("(%") >= 0):
                 peep_drop_reg(slots, regs, b)
+                peep_drop_alias(adst, asrc, b)
                 kept.append(ln)
                 continue
             slots.clear()
             regs.clear()
+            adst.clear()
+            asrc.clear()
             kept.append(ln)
             continue
         if mn == "cmpq":
@@ -722,6 +786,8 @@ def o2_peep_rsp_fwd(out: list[str], start: int) -> None:
                 continue
             slots.clear()
             regs.clear()
+            adst.clear()
+            asrc.clear()
             kept.append(ln)
             continue
         if mn in ("addq", "subq", "andq", "orq", "xorq", "imulq"):
@@ -731,21 +797,28 @@ def o2_peep_rsp_fwd(out: list[str], start: int) -> None:
                     if idx3 >= 0:
                         src_r3: str = regs[idx3]
                         peep_drop_reg(slots, regs, b)
+                        peep_drop_alias(adst, asrc, b)
                         kept.append("\t" + mn + " " + src_r3 + ", " + b)
                         continue
                 peep_drop_reg(slots, regs, b)
+                peep_drop_alias(adst, asrc, b)
                 kept.append(ln)
                 continue
             slots.clear()
             regs.clear()
+            adst.clear()
+            asrc.clear()
             kept.append(ln)
             continue
         if mn == "movzbq" and a == "%al" and b == "%rax":
             peep_drop_reg(slots, regs, "%rax")
+            peep_drop_alias(adst, asrc, "%rax")
             kept.append(ln)
             continue
         slots.clear()
         regs.clear()
+        adst.clear()
+        asrc.clear()
         kept.append(ln)
     if len(kept) != end - start:
         while len(out) > start:
