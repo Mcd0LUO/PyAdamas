@@ -131,7 +131,10 @@ int64_t pa_any_is_none(int64_t v) {
 MARK(pa_any_is_none);
 
 int64_t pa_dyn_to_optional(int64_t v) {
-    return pa_any_is_none(v) ? 0 : v;
+    if (v == 0) return 0;
+    if (pa_nanbox_is_imm(v)) return pa_nanbox_imm_payload(v) == 0 ? 0 : v;
+    if (pilot_dyn_none_slot != 0 && v == pilot_dyn_none_slot) return 0;
+    return v;
 }
 MARK(pa_dyn_to_optional);
 
