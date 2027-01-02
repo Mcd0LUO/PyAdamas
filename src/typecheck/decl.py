@@ -5,6 +5,7 @@ class Checker:
     err_line: int
     err_msg: str
     scopes: list[list[Var]]
+    scope_maps: list[dict[str, int]]
     funcs: list[FuncSig]
     class_names: list[str]
     star_import: int
@@ -35,8 +36,17 @@ class Checker:
     def cur_scope(self) -> list[Var]:
         return _Checker_cur_scope(self)
 
+    def push_scope(self) -> None:
+        _Checker_push_scope(self)
+
+    def pop_scope(self) -> None:
+        _Checker_pop_scope(self)
+
     def find_in(self, sc: list[Var], name: str) -> Var:
         return _Checker_find_in(self, sc, name)
+
+    def find_in_idx(self, si: int, name: str) -> Var:
+        return _Checker_find_in_idx(self, si, name)
 
     def find_var(self, name: str) -> Var:
         return _Checker_find_var(self, name)

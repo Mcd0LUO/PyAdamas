@@ -282,7 +282,7 @@ def ra2_scan(f: Func, cands: list[int], regs: list[str], live: list[list[list[in
                     last[ci] = blk_hi
             ci += 1
         b += 1
-    # Insertion-sort intervals by (start asc, cand_idx asc).
+    # Bottom-up stable merge sort of intervals by (start asc, cand_idx asc).
     lbeg: list[int] = []
     lend: list[int] = []
     lci: list[int] = []
@@ -294,30 +294,60 @@ def ra2_scan(f: Func, cands: list[int], regs: list[str], live: list[list[list[in
             lci.append(i)
         i += 1
     nl: int = len(lbeg)
-    i = 1
-    while i < nl:
-        j: int = i
-        while j > 0:
-            a3: int = j - 1
-            sw: bool = False
-            if lbeg[j] < lbeg[a3]:
-                sw = True
-            elif lbeg[j] == lbeg[a3] and lci[j] < lci[a3]:
-                sw = True
-            if sw:
-                tb: int = lbeg[j]
-                lbeg[j] = lbeg[a3]
-                lbeg[a3] = tb
-                te: int = lend[j]
-                lend[j] = lend[a3]
-                lend[a3] = te
-                tc: int = lci[j]
-                lci[j] = lci[a3]
-                lci[a3] = tc
-                j -= 1
-            else:
-                j = 0
-        i += 1
+    if nl >= 2:
+        tbeg: list[int] = zero_list(nl)
+        tend: list[int] = zero_list(nl)
+        tci: list[int] = zero_list(nl)
+        width: int = 1
+        while width < nl:
+            lo: int = 0
+            while lo < nl:
+                mid: int = lo + width
+                hi: int = mid + width
+                if mid > nl:
+                    mid = nl
+                if hi > nl:
+                    hi = nl
+                ia: int = lo
+                ib: int = mid
+                ik: int = lo
+                while ia < mid and ib < hi:
+                    take_b: bool = False
+                    if lbeg[ib] < lbeg[ia]:
+                        take_b = True
+                    elif lbeg[ib] == lbeg[ia] and lci[ib] < lci[ia]:
+                        take_b = True
+                    if take_b:
+                        tbeg[ik] = lbeg[ib]
+                        tend[ik] = lend[ib]
+                        tci[ik] = lci[ib]
+                        ib += 1
+                    else:
+                        tbeg[ik] = lbeg[ia]
+                        tend[ik] = lend[ia]
+                        tci[ik] = lci[ia]
+                        ia += 1
+                    ik += 1
+                while ia < mid:
+                    tbeg[ik] = lbeg[ia]
+                    tend[ik] = lend[ia]
+                    tci[ik] = lci[ia]
+                    ia += 1
+                    ik += 1
+                while ib < hi:
+                    tbeg[ik] = lbeg[ib]
+                    tend[ik] = lend[ib]
+                    tci[ik] = lci[ib]
+                    ib += 1
+                    ik += 1
+                lo += width * 2
+            im: int = 0
+            while im < nl:
+                lbeg[im] = tbeg[im]
+                lend[im] = tend[im]
+                lci[im] = tci[im]
+                im += 1
+            width *= 2
     out: list[str] = []
     s: int = 0
     while s < ns:

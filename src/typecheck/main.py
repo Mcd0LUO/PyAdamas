@@ -656,7 +656,7 @@ def _Checker_check_funcdef(self: Checker, st: Node) -> None:
                 v0.deleted = 0
                 saved_del.append(v0)
         si0 += 1
-    self.scopes.append([])
+    self.push_scope()
     self.in_function += 1
     old_depth: int = self.loop_depth
     self.loop_depth = 0
@@ -696,7 +696,7 @@ def _Checker_check_funcdef(self: Checker, st: Node) -> None:
             if str_list_has(nl_names, lv_nl.name) != 0:
                 osi: int = len(self.scopes) - 2
                 while osi >= 0:
-                    ov_nl: Var = self.find_in(self.scopes[osi], lv_nl.name)
+                    ov_nl: Var = self.find_in_idx(osi, lv_nl.name)
                     if ov_nl.name != '':
                         lv_nl.ty = ov_nl.ty
                         lv_nl.declared = ov_nl.declared
@@ -711,7 +711,7 @@ def _Checker_check_funcdef(self: Checker, st: Node) -> None:
         if not self.has_yield_in(body) and tc_assignable(self.classes, sig.ret, Ty('none')) == 0:
             if (tc_flow_block(self, body) & 1) != 0:
                 self.fail(sig.line, q(sig.name) + " may not return a value on all paths")
-    self.scopes.pop()
+    self.pop_scope()
     self.loop_depth = old_depth
     self.in_function -= 1
     for vr in saved_del:
@@ -901,7 +901,7 @@ def _Checker_check_dunder_returns(self: Checker, body: list[Node]) -> None:
         if want == '':
             continue
         sig: FuncSig = self.parse_sig(bst)
-        self.scopes.append([])
+        self.push_scope()
         self.lenient_undef += 1
         i: int = 0
         while i < len(sig.pos_names):
@@ -916,7 +916,7 @@ def _Checker_check_dunder_returns(self: Checker, body: list[Node]) -> None:
                 for stb in g.kids:
                     self.scan_return_node(stb, want, bst.line)
         self.lenient_undef -= 1
-        self.scopes.pop()
+        self.pop_scope()
 
 
 def _Checker_scan_return_node(self: Checker, n: Node, want: str, dline: int) -> None:

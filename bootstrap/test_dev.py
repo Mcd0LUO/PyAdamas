@@ -44,7 +44,7 @@ class FocusTests(unittest.TestCase):
         with patch.object(subprocess, "run") as run:
             run.return_value.returncode = 1
             self.assertEqual(dev.focus(["src/backend/machine_abi.py"]), 1)
-            run.assert_called_once_with(["python3.14", "-B", "bootstrap/test_build.py",
+            run.assert_called_once_with([sys.executable, "-B", "bootstrap/test_build.py",
                                          "ReentrantLowerTests.test_machine_abi_argument_banks"])
 
     def test_empty_and_unmapped(self):
@@ -64,7 +64,7 @@ class FocusTests(unittest.TestCase):
             if args[0] == "bash":
                 batches.append(args)
                 return subprocess.CompletedProcess(args, 0)
-            self.assertEqual(args[:3], ["python3.14", "-B", "-c"])
+            self.assertEqual(args[:3], [sys.executable, "-B", "-c"])
             return real_run(args, **kwargs)
 
         with patch.object(subprocess, "run", side_effect=intercept):

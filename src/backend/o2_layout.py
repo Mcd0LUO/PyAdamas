@@ -473,84 +473,210 @@ def lay_pref_less(av: int, ap: float, bv: int, bp: float, freq: list[int], u: in
 
 
 def lay_sort_pref(vs: list[int], ps: list[float], freq: list[int], u: int, pgo: int) -> None:
-    # Stable insertion sort matching the comparator total order.
-    i: int = 1
-    while i < len(vs):
-        v: int = vs[i]
-        p: float = ps[i]
-        j: int = i - 1
-        while j >= 0 and lay_pref_less(v, p, vs[j], ps[j], freq, u, pgo):
-            vs[j + 1] = vs[j]
-            ps[j + 1] = ps[j]
-            j -= 1
-        vs[j + 1] = v
-        ps[j + 1] = p
-        i += 1
+    # Bottom-up stable merge sort matching the comparator total order.
+    n: int = len(vs)
+    if n < 2:
+        return
+    tv: list[int] = zero_list(n)
+    tp: list[float] = [0.0] * n
+    width: int = 1
+    while width < n:
+        lo: int = 0
+        while lo < n:
+            mid: int = lo + width
+            hi: int = mid + width
+            if mid > n:
+                mid = n
+            if hi > n:
+                hi = n
+            i: int = lo
+            j: int = mid
+            k: int = lo
+            while i < mid and j < hi:
+                if lay_pref_less(vs[j], ps[j], vs[i], ps[i], freq, u, pgo):
+                    tv[k] = vs[j]
+                    tp[k] = ps[j]
+                    j += 1
+                else:
+                    tv[k] = vs[i]
+                    tp[k] = ps[i]
+                    i += 1
+                k += 1
+            while i < mid:
+                tv[k] = vs[i]
+                tp[k] = ps[i]
+                i += 1
+                k += 1
+            while j < hi:
+                tv[k] = vs[j]
+                tp[k] = ps[j]
+                j += 1
+                k += 1
+            lo += width * 2
+        m: int = 0
+        while m < n:
+            vs[m] = tv[m]
+            ps[m] = tp[m]
+            m += 1
+        width *= 2
 
 
 def lay_sort_sources(src: list[int], freq: list[int]) -> None:
-    # Sort source blocks by freq desc, block asc.
-    i: int = 1
-    while i < len(src):
-        v: int = src[i]
-        j: int = i - 1
-        while j >= 0:
-            bv: int = src[j]
-            if freq[v] > freq[bv] or (freq[v] == freq[bv] and v < bv):
-                src[j + 1] = bv
-                j -= 1
-            else:
-                break
-        src[j + 1] = v
-        i += 1
+    # Bottom-up stable merge sort by freq desc, block asc.
+    n: int = len(src)
+    if n < 2:
+        return
+    tmp: list[int] = zero_list(n)
+    width: int = 1
+    while width < n:
+        lo: int = 0
+        while lo < n:
+            mid: int = lo + width
+            hi: int = mid + width
+            if mid > n:
+                mid = n
+            if hi > n:
+                hi = n
+            i: int = lo
+            j: int = mid
+            k: int = lo
+            while i < mid and j < hi:
+                a: int = src[i]
+                b: int = src[j]
+                if freq[b] > freq[a] or (freq[b] == freq[a] and b < a):
+                    tmp[k] = b
+                    j += 1
+                else:
+                    tmp[k] = a
+                    i += 1
+                k += 1
+            while i < mid:
+                tmp[k] = src[i]
+                i += 1
+                k += 1
+            while j < hi:
+                tmp[k] = src[j]
+                j += 1
+                k += 1
+            lo += width * 2
+        m: int = 0
+        while m < n:
+            src[m] = tmp[m]
+            m += 1
+        width *= 2
 
 
 def lay_sort_cyc(cyc: list[int], freq: list[int]) -> None:
-    # Sort cycle source blocks by freq asc.
-    i: int = 1
-    while i < len(cyc):
-        v: int = cyc[i]
-        j: int = i - 1
-        while j >= 0 and freq[cyc[j]] > freq[v]:
-            cyc[j + 1] = cyc[j]
-            j -= 1
-        cyc[j + 1] = v
-        i += 1
+    # Bottom-up stable merge sort by freq asc.
+    n: int = len(cyc)
+    if n < 2:
+        return
+    tmp: list[int] = zero_list(n)
+    width: int = 1
+    while width < n:
+        lo: int = 0
+        while lo < n:
+            mid: int = lo + width
+            hi: int = mid + width
+            if mid > n:
+                mid = n
+            if hi > n:
+                hi = n
+            i: int = lo
+            j: int = mid
+            k: int = lo
+            while i < mid and j < hi:
+                if freq[cyc[j]] < freq[cyc[i]]:
+                    tmp[k] = cyc[j]
+                    j += 1
+                else:
+                    tmp[k] = cyc[i]
+                    i += 1
+                k += 1
+            while i < mid:
+                tmp[k] = cyc[i]
+                i += 1
+                k += 1
+            while j < hi:
+                tmp[k] = cyc[j]
+                j += 1
+                k += 1
+            lo += width * 2
+        m: int = 0
+        while m < n:
+            cyc[m] = tmp[m]
+            m += 1
+        width *= 2
 
 
 def lay_sort_rest(rest: list[int], chains: list[list[int]], freq: list[int]) -> None:
-    # Sort remaining chains by max freq desc, min block asc.
-    i: int = 1
-    while i < len(rest):
-        v: int = rest[i]
+    # Precompute chain (max_freq, min_block) once, then stable merge sort.
+    n: int = len(rest)
+    if n < 2:
+        return
+    fmax: list[int] = zero_list(n)
+    bmin: list[int] = zero_list(n)
+    p: int = 0
+    while p < n:
+        ch: list[int] = chains[rest[p]]
         fv: int = 0
-        mv: int = 0
-        if len(chains[v]) > 0:
-            mv = chains[v][0]
-        for x in chains[v]:
+        mv: int = ch[0] if len(ch) > 0 else 0
+        for x in ch:
             if freq[x] > fv:
                 fv = freq[x]
             if x < mv:
                 mv = x
-        j: int = i - 1
-        while j >= 0:
-            bv: int = rest[j]
-            fb: int = 0
-            mb: int = 0
-            if len(chains[bv]) > 0:
-                mb = chains[bv][0]
-            for x in chains[bv]:
-                if freq[x] > fb:
-                    fb = freq[x]
-                if x < mb:
-                    mb = x
-            if fv > fb or (fv == fb and mv < mb):
-                rest[j + 1] = bv
-                j -= 1
-            else:
-                break
-        rest[j + 1] = v
-        i += 1
+        fmax[p] = fv
+        bmin[p] = mv
+        p += 1
+    tr: list[int] = zero_list(n)
+    tf: list[int] = zero_list(n)
+    tm: list[int] = zero_list(n)
+    width: int = 1
+    while width < n:
+        lo: int = 0
+        while lo < n:
+            mid: int = lo + width
+            hi: int = mid + width
+            if mid > n:
+                mid = n
+            if hi > n:
+                hi = n
+            i: int = lo
+            j: int = mid
+            k: int = lo
+            while i < mid and j < hi:
+                if fmax[j] > fmax[i] or (fmax[j] == fmax[i] and bmin[j] < bmin[i]):
+                    tr[k] = rest[j]
+                    tf[k] = fmax[j]
+                    tm[k] = bmin[j]
+                    j += 1
+                else:
+                    tr[k] = rest[i]
+                    tf[k] = fmax[i]
+                    tm[k] = bmin[i]
+                    i += 1
+                k += 1
+            while i < mid:
+                tr[k] = rest[i]
+                tf[k] = fmax[i]
+                tm[k] = bmin[i]
+                i += 1
+                k += 1
+            while j < hi:
+                tr[k] = rest[j]
+                tf[k] = fmax[j]
+                tm[k] = bmin[j]
+                j += 1
+                k += 1
+            lo += width * 2
+        m: int = 0
+        while m < n:
+            rest[m] = tr[m]
+            fmax[m] = tf[m]
+            bmin[m] = tm[m]
+            m += 1
+        width *= 2
 
 
 def lay_try_aug(pref: list[list[int]], n: int, match: list[int], indeg: list[int],

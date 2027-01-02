@@ -5,6 +5,7 @@ def _Checker___init__(self: Checker, path: str) -> None:
     self.err_line = 0
     self.err_msg = ''
     self.scopes = []
+    self.scope_maps = []
     self.funcs = []
     self.class_names = []
     self.star_import = 0
@@ -40,6 +41,16 @@ def _Checker_cur_scope(self: Checker) -> list[Var]:
     return self.scopes[len(self.scopes) - 1]
 
 
+def _Checker_push_scope(self: Checker) -> None:
+    self.scopes.append([])
+    self.scope_maps.append({})
+
+
+def _Checker_pop_scope(self: Checker) -> None:
+    self.scopes.pop()
+    self.scope_maps.pop()
+
+
 def _Checker_find_in(self: Checker, sc: list[Var], name: str) -> Var:
     i: int = len(sc) - 1
     while i >= 0:
@@ -49,10 +60,17 @@ def _Checker_find_in(self: Checker, sc: list[Var], name: str) -> Var:
     return Var('')
 
 
+def _Checker_find_in_idx(self: Checker, si: int, name: str) -> Var:
+    idx: int = self.scope_maps[si].get(name, -1)
+    if idx >= 0:
+        return self.scopes[si][idx]
+    return Var('')
+
+
 def _Checker_find_var(self: Checker, name: str) -> Var:
     si: int = len(self.scopes) - 1
     while si >= 0:
-        v: Var = self.find_in(self.scopes[si], name)
+        v: Var = self.find_in_idx(si, name)
         if v.name != '':
             return v
         si -= 1
@@ -60,21 +78,23 @@ def _Checker_find_var(self: Checker, name: str) -> Var:
 
 
 def _Checker_bind_scope(self: Checker, name: str, ty: Ty) -> None:
-    sc: list[Var] = self.cur_scope()
-    v: Var = self.find_in(sc, name)
+    si: int = len(self.scopes) - 1
+    sc: list[Var] = self.scopes[si]
+    v: Var = self.find_in_idx(si, name)
     if v.name != '':
         v.ty = ty
         v.deleted = 0
         return
     nv: Var = Var(name)
     nv.ty = ty
+    self.scope_maps[si][name] = len(sc)
     sc.append(nv)
 
 
 def _Checker_bind_param(self: Checker, name: str, ty: Ty) -> None:
     self.bind_scope(name, ty)
-    sc: list[Var] = self.cur_scope()
-    v: Var = self.find_in(sc, name)
+    si: int = len(self.scopes) - 1
+    v: Var = self.find_in_idx(si, name)
     if v.name != '' and ty.k == 'unknown':
         v.dynamic = 1
 
@@ -103,8 +123,7 @@ def _Checker_find_func(self: Checker, name: str) -> FuncSig:
 
 
 def _Checker_check_module(self: Checker, mod: Node) -> None:
-    sc0: list[Var] = []
-    self.scopes.append(sc0)
+    self.push_scope()
     # Resolve forward class names before collecting any signatures.
     for st in mod.kids:
         if st.kind == 'CLASSDEF':
@@ -122,7 +141,7 @@ def _Checker_check_module(self: Checker, mod: Node) -> None:
     self.build_types(mod.kids)
     self.infer_untyped(mod.kids)
     self.check_block(mod.kids)
-    self.scopes.pop()
+    self.pop_scope()
 
 
 def _Checker_collect_module(self: Checker, stmts: list[Node]) -> None:

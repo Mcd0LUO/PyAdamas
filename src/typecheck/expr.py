@@ -786,7 +786,7 @@ def _Checker_check_stmt(self: Checker, st: Node) -> None:
                 found_nl: int = 0
                 si_nl: int = 1
                 while si_nl < len(self.scopes) - 1:
-                    v_nl: Var = self.find_in(self.scopes[si_nl], nn)
+                    v_nl: Var = self.find_in_idx(si_nl, nn)
                     if v_nl.name != '':
                         found_nl = 1
                         break
@@ -1089,7 +1089,7 @@ def _Checker_check_delete_target(self: Checker, t: Node) -> None:
         name: str = harg(t.head)
         si: int = len(self.scopes) - 1
         while si >= 0:
-            v: Var = self.find_in(self.scopes[si], name)
+            v: Var = self.find_in_idx(si, name)
             if v.name != '':
                 v.deleted = 1
                 if len(self.block_dels) > 0:

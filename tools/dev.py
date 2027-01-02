@@ -419,7 +419,7 @@ def plan_cases(paths: list[str], automatic: bool) -> FocusPlan:
         elif not path.startswith("docs/") and not path.endswith(".md"):
             plan.gaps.append(path)
     if automatic and sources:
-        args: list[str] = ["python3.14", "-B", "tools/impact.py", "--signals"]
+        args: list[str] = [sys.executable, "-B", "tools/impact.py", "--signals"]
         result = subprocess.run(args + sources, capture_output=True, text=True)
         if result.returncode != 0:
             plan.gaps.append("symbol/caller index unavailable")
@@ -466,7 +466,7 @@ def select_cases(paths: list[str]) -> list[str]:
 def focus(paths: list[str], automatic: bool = False) -> int:
     plan = plan_cases(paths, automatic)
     if "abi" in plan.risks:
-        model = subprocess.run(["python3.14", "-B", "bootstrap/test_build.py", "ReentrantLowerTests.test_machine_abi_argument_banks"])
+        model = subprocess.run([sys.executable, "-B", "bootstrap/test_build.py", "ReentrantLowerTests.test_machine_abi_argument_banks"])
         if model.returncode != 0:
             return model.returncode
     args: list[str] = ["bash", "tools/checkall.sh"]
@@ -476,7 +476,7 @@ def focus(paths: list[str], automatic: bool = False) -> int:
     if plan.gaps and names:
         # --smoke and --case are exclusive. Expand the runner manifest, not a copy.
         script: str = "import sys; sys.path.insert(0, 'tools'); import selfhost_standalone as s; print(*(p.name for p in s.select_cases(subset='smoke')), sep=chr(10))"
-        smoke = subprocess.run(["python3.14", "-B", "-c", script], capture_output=True, text=True)
+        smoke = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True)
         if smoke.returncode != 0 or not smoke.stdout.strip():
             print("cannot expand smoke:", smoke.stderr[:240])
             return 2
