@@ -571,10 +571,8 @@ and self-host generations use the PE TLS runtime.
   Canonical IR, assembly, and rejection-diagnostic comparisons also use this
   seed. Seed archives are no longer stored in the repository; they are
   downloaded on demand according to `seed_url` / `win64_seed_url` in the lock
-  file: the Linux seed is published in
-  [bootstrap-seeds-20261230](https://github.com/Mcd0LUO/PyAdamas/releases/tag/bootstrap-seeds-20261230)
-  and the Win64 seed remains in
-  [bootstrap-seeds-20261226](https://github.com/Mcd0LUO/PyAdamas/releases/tag/bootstrap-seeds-20261226),
+  file: both the Linux and Win64 seeds are published in
+  [bootstrap-seeds-20270102](https://github.com/Mcd0LUO/PyAdamas/releases/tag/bootstrap-seeds-20270102),
   downloaded into the local cache (Linux `~/.cache/pyadamas/seeds`, Windows
   `%LOCALAPPDATA%\PyAdamas\seeds`).
 - `build.py` extracts into a private temporary directory and verifies chunk by
