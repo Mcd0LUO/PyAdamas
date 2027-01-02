@@ -1,5 +1,6 @@
-# Simple-diamond if-conversion for accumulator updates (`acc +/- 1`) with an
-# empty else branch, followed by single-predecessor tail-block merging.
+# Simple-diamond if-conversion for accumulator updates (`acc +/- delta`,
+# supporting multiple independent int/u64 slot updates) with an empty else
+# branch, followed by single-predecessor tail-block merging.
 
 # Side-effect-free ops allowed inside the then block.
 IFC_SAFE_OPS: list[str] = ["const.int", "const.float", "mov", "load.slot",
@@ -8,6 +9,12 @@ IFC_SAFE_OPS: list[str] = ["const.int", "const.float", "mov", "load.slot",
                            "un.bitnot", "un.not"]
 IFC_SAFE_BINS: list[str] = ["bin.add", "bin.sub", "bin.mul", "bin.and",
                             "bin.or", "bin.xor"]
+IFC_MAX_STORES: int = 4
+IFC_MAX_INSTS: int = 24
+
+
+def ifc_is_int64_ty(t: str) -> bool:
+    return t == "int" or t == "u64"
 
 
 def ifc_safe_inst(ins: IRInst, vt: list[str]) -> bool:
@@ -20,7 +27,14 @@ def ifc_safe_inst(ins: IRInst, vt: list[str]) -> bool:
             return False
         return ins.typ != "float"
     if ins.op == "convert":
-        return (ins.typ == "int" or ins.typ == "bool")
+        if ins.typ == "int" or ins.typ == "bool":
+            return True
+        if ins.typ == "u64" and len(ins.uses) >= 1:
+            sv: int = ins.uses[0]
+            if sv >= 0 and sv < len(vt):
+                st: str = vt[sv]
+                return st == "int" or st == "bool" or st == "u64"
+        return False
     return False
 
 
@@ -91,7 +105,10 @@ def ifc_function(f: IRFunc) -> list[int]:
     if ir_func_has_handlers(f) == 1:
         return [0, 0, 0]
     nv: int = ir_func_vreg_count(f)
+    next_v: int = nv
     vt: list[str] = bce_vreg_tys(f)
+    while len(vt) < nv:
+        vt.append("")
     cv: tuple[list[int], list[int]] = ifc_collect_consts(f, nv)
     has_c: list[int] = cv[0]
     vals_c: list[int] = cv[1]
@@ -118,10 +135,11 @@ def ifc_function(f: IRFunc) -> list[int]:
             ci += 1
             continue
         T: IRBlock = f.blocks[tb]
-        if len(T.insts) < 2:
+        nt: int = len(T.insts)
+        if nt < 2 or nt > IFC_MAX_INSTS:
             ci += 1
             continue
-        tl: IRInst = T.insts[len(T.insts) - 1]
+        tl: IRInst = T.insts[nt - 1]
         if tl.op != "jump" or ir_inst_bb_targets(tl)[0] != mb:
             ci += 1
             continue
@@ -138,109 +156,197 @@ def ifc_function(f: IRFunc) -> list[int]:
         if vt[cond] != "bool":
             ci += 1
             continue
-        store_i: int = -1
+        store_idxs: list[int] = []
+        written_slots: list[int] = []
         ok: bool = True
         k: int = 0
-        while k + 1 < len(T.insts):
+        while k + 1 < nt:
             ins: IRInst = T.insts[k]
-            is_store: int = 1 if (ins.op == "store.slot" or ins.op == "store.global") else 0
-            if is_store == 1:
-                if store_i >= 0:
+            if ins.op == "store.global":
+                ok = False
+                break
+            if ins.op == "store.slot":
+                s_idx: int = ifc_mem_idx(ins)
+                w_dup: int = 0
+                wi: int = 0
+                while wi < len(written_slots):
+                    if written_slots[wi] == s_idx:
+                        w_dup = 1
+                        break
+                    wi += 1
+                if w_dup == 1:
                     ok = False
                     break
-                store_i = k
+                store_idxs.append(k)
+                written_slots.append(s_idx)
                 k += 1
                 continue
             if not ifc_safe_inst(ins, vt):
                 ok = False
                 break
             k += 1
-        if not ok or store_i < 0:
+        n_st: int = len(store_idxs)
+        if not ok or n_st == 0 or n_st > IFC_MAX_STORES:
             ci += 1
             continue
-        if store_i != len(T.insts) - 2:
-            ci += 1
-            continue
-        st: IRInst = T.insts[store_i]
-        st_global: int = 1 if st.op == "store.global" else 0
-        if st_global == 1:
-            ci += 1
-            continue
-        if len(st.uses) < 1:
-            ci += 1
-            continue
-        st_idx: int = ifc_mem_idx(st)
-        vd_i: int = ifc_def_index_in_block(T, st.uses[0])
-        if vd_i < 0:
-            ci += 1
-            continue
-        vd: IRInst = T.insts[vd_i]
-        if vd.op != "bin.add" and vd.op != "bin.sub":
-            ci += 1
-            continue
-        if vd.typ == "" or vd.typ == "float":
-            ci += 1
-            continue
-        if len(vd.uses) < 2:
-            raise ValueError("ifconv: bin without two operands: " + vd.args)
-        load_v: int = -1
-        kv: int = 0
-        have_k: bool = False
-        side: int = 0
-        while side < 2:
-            opv: int = vd.uses[side]
-            if opv < 0:
+        is_acc_load: list[int] = ir_zero_list(nt)
+        is_acc_bin: list[int] = ir_zero_list(nt)
+        is_acc_store: list[int] = ir_zero_list(nt)
+        st_load_i: list[int] = []
+        st_bin_op: list[str] = []
+        st_ty: list[str] = []
+        st_delta_v: list[int] = []
+        st_unit: list[int] = []
+        si: int = 0
+        while si < n_st:
+            spos: int = store_idxs[si]
+            st: IRInst = T.insts[spos]
+            st_slot: int = written_slots[si]
+            if len(st.uses) < 1:
+                ok = False
+                break
+            vd_i: int = ifc_def_index_in_block(T, st.uses[0])
+            if vd_i < 0 or vd_i >= spos or is_acc_bin[vd_i] == 1:
+                ok = False
+                break
+            vd: IRInst = T.insts[vd_i]
+            if vd.op != "bin.add" and vd.op != "bin.sub":
+                ok = False
+                break
+            if not ifc_is_int64_ty(vd.typ):
+                ok = False
+                break
+            if len(vd.uses) < 2:
+                raise ValueError("ifconv: bin without two operands: " + vd.args)
+            load_i: int = -1
+            load_v: int = -1
+            delta_v: int = -1
+            side: int = 0
+            while side < 2:
+                opv: int = vd.uses[side]
+                if opv < 0:
+                    ok = False
+                    break
+                oi: int = ifc_def_index_in_block(T, opv)
+                if oi >= 0 and oi < vd_i:
+                    od: IRInst = T.insts[oi]
+                    if od.op == "load.slot" and ifc_mem_idx(od) == st_slot:
+                        if load_i >= 0 or is_acc_load[oi] == 1 or od.typ != vd.typ:
+                            ok = False
+                            break
+                        load_i = oi
+                        load_v = opv
+                        side += 1
+                        continue
+                if delta_v >= 0:
+                    ok = False
+                    break
+                delta_v = opv
                 side += 1
-                continue
-            oi: int = ifc_def_index_in_block(T, opv)
-            if oi >= 0:
-                od: IRInst = T.insts[oi]
-                if od.op == "load.slot" or od.op == "load.global":
-                    if load_v >= 0:
-                        ok = False
-                        break
-                    same: int = 1 if ((od.op == "load.global") == (st_global == 1)) else 0
-                    if same == 0 or ifc_mem_idx(od) != st_idx:
-                        ok = False
-                        break
-                    if od.typ == "" or od.typ == "float":
-                        ok = False
-                        break
-                    load_v = opv
-                    side += 1
-                    continue
-            if opv >= nv or has_c[opv] == 0:
+            if not ok or load_i < 0 or delta_v < 0 or delta_v == load_v:
                 ok = False
                 break
-            if have_k:
+            if vd.op == "bin.sub" and load_v != vd.uses[0]:
                 ok = False
                 break
-            kv = vals_c[opv]
-            have_k = True
-            side += 1
-        if not ok or load_v < 0 or not have_k:
+            unit_mode: int = 0
+            if delta_v < nv and has_c[delta_v] == 1:
+                kv: int = vals_c[delta_v]
+                if kv == 1:
+                    unit_mode = 1 if vd.op == "bin.add" else -1
+                elif kv == -1:
+                    unit_mode = -1 if vd.op == "bin.add" else 1
+            if unit_mode == 0:
+                if delta_v >= len(vt) or vt[delta_v] != vd.typ:
+                    ok = False
+                    break
+            is_acc_load[load_i] = 1
+            is_acc_bin[vd_i] = 1
+            is_acc_store[spos] = 1
+            st_load_i.append(load_i)
+            st_bin_op.append(vd.op)
+            st_ty.append(vd.typ)
+            st_delta_v.append(delta_v)
+            st_unit.append(unit_mode)
+            si += 1
+        if not ok:
             ci += 1
             continue
-        if kv != 1 and kv != -1:
+        # Ensure helper instructions do not read any mutated slot or consume acc triples.
+        k = 0
+        while k + 1 < nt:
+            ins = T.insts[k]
+            if is_acc_load[k] == 0 and is_acc_bin[k] == 0 and is_acc_store[k] == 0:
+                if ins.op == "load.slot":
+                    rs: int = ifc_mem_idx(ins)
+                    wi = 0
+                    while wi < len(written_slots):
+                        if written_slots[wi] == rs:
+                            ok = False
+                            break
+                        wi += 1
+                    if not ok:
+                        break
+                ui: int = 0
+                while ui < len(ins.uses):
+                    uv: int = ins.uses[ui]
+                    di: int = ifc_def_index_in_block(T, uv)
+                    if di >= 0 and (is_acc_load[di] == 1 or is_acc_bin[di] == 1):
+                        ok = False
+                        break
+                    ui += 1
+                if not ok:
+                    break
+            k += 1
+        if not ok:
             ci += 1
             continue
-        if vd.op == "bin.sub" and load_v != vd.uses[0]:
-            ci += 1
-            continue
-        load_acc: IRInst = ir_inst_clone(T.insts[ifc_def_index_in_block(T, load_v)])
-        plus: int = 1 if ((vd.op == "bin.add") == (kv == 1)) else 0
-        cl_op: str = "bin.add" if plus == 1 else "bin.sub"
-        cl: IRInst = ir_make(cl_op, nv + converted, "int", [load_acc.dst, cond], -1, 0)
-        vt.append("int")
-        sj: IRInst = ir_inst_clone(st)
-        sj.uses = [cl.dst]
-        ir_inst_rebuild(sj)
-        jmp: IRInst = ir_make("jump", -1, "", [], mb, 0)
+        need_mask: int = 0
+        si = 0
+        while si < n_st:
+            if st_unit[si] == 0:
+                need_mask = 1
+            si += 1
         C.insts.pop()
-        C.insts.append(load_acc)
-        C.insts.append(cl)
-        C.insts.append(sj)
-        C.insts.append(jmp)
+        k = 0
+        while k + 1 < nt:
+            if is_acc_load[k] == 0 and is_acc_bin[k] == 0 and is_acc_store[k] == 0:
+                C.insts.append(ir_inst_clone(T.insts[k]))
+            k += 1
+        mask_i: int = -1
+        if need_mask == 1:
+            zv: int = next_v
+            next_v += 1
+            vt.append("int")
+            C.insts.append(ir_make("const.int", zv, "int", [], 0, 0))
+            mask_i = next_v
+            next_v += 1
+            vt.append("int")
+            C.insts.append(ir_make("bin.sub", mask_i, "int", [zv, cond], -1, 0))
+        si = 0
+        while si < n_st:
+            ty_s: str = st_ty[si]
+            load_acc: IRInst = ir_inst_clone(T.insts[st_load_i[si]])
+            C.insts.append(load_acc)
+            res_v: int = next_v
+            next_v += 1
+            vt.append(ty_s)
+            if st_unit[si] != 0:
+                cl_op: str = "bin.add" if st_unit[si] == 1 else "bin.sub"
+                C.insts.append(ir_make(cl_op, res_v, ty_s, [load_acc.dst, cond], -1, 0))
+            else:
+                mv_v: int = res_v
+                res_v = next_v
+                next_v += 1
+                vt.append(ty_s)
+                C.insts.append(ir_make("bin.and", mv_v, ty_s, [st_delta_v[si], mask_i], -1, 0))
+                C.insts.append(ir_make(st_bin_op[si], res_v, ty_s, [load_acc.dst, mv_v], -1, 0))
+            sj: IRInst = ir_inst_clone(T.insts[store_idxs[si]])
+            sj.uses = [res_v]
+            ir_inst_rebuild(sj)
+            C.insts.append(sj)
+            si += 1
+        C.insts.append(ir_make("jump", -1, "", [], mb, 0))
         while len(T.insts) > 0:
             T.insts.pop()
         preds[tb] -= 1

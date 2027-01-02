@@ -22,21 +22,17 @@ def _elem_size(kind: int) -> int:
 
 
 def _f64_to_i64_bits(v: float) -> int:
-    p: ptr[float] = rt.malloc(8)
+    p: ptr[float] = rt.pa_host_dict_buf()
     p[0] = v
     ip: ptr[int] = p
-    b: int = ip[0]
-    rt.free(p)
-    return b
+    return ip[0]
 
 
 def _i64_bits_to_f64(b: int) -> float:
-    p: ptr[int] = rt.malloc(8)
+    p: ptr[int] = rt.pa_host_dict_buf()
     p[0] = b
     fp: ptr[float] = p
-    v: float = fp[0]
-    rt.free(p)
-    return v
+    return fp[0]
 
 
 def _f32_bits_to_f64(bits: u32) -> float:

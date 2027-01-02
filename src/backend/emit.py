@@ -871,8 +871,8 @@ def gen_buffer_rt(st: EmitState, f: Func, ins: Inst) -> bool:
     if hdr_ok == 0:
         emit2(st, "cmpq", want_kind, "24(" + a0 + ")")
         emit1(st, "jne", slow)
-        if bkey >= 0:
-            st.buf_ok.append(bkey)
+        # Do not cache bkey in st.buf_ok: the slow path handles non-default
+        # elem_kind values (e.g. f32) and returns normally to done.
     emit2(st, "movq", "8(" + a0 + ")", "%r10")
     if rt == "pa_buffer_get_f64":
         emit2(st, "movsd", "(%r10," + a1 + ",8)", "%xmm0")

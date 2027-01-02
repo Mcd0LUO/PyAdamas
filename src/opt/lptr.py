@@ -118,7 +118,7 @@ def lptr_find_loops(succ: list[list[int]], pred: list[list[int]], reach: list[in
 
 # Returns [changed, n_slots, n_access]; updates handled and budget in place.
 def lptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[int],
-              nv0: int, inert: list[int], handled: list[int], budget: list[int]) -> list[int]:
+              nv0: int, inert: list[int], handled: list[list[int]], budget: list[int]) -> list[int]:
     h: int = entry[0]
     nb: int = len(f.blocks)
     ns: int = len(f.slot_tys)
@@ -238,7 +238,7 @@ def lptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[
     s = 0
     while s < ns:
         if cand_cnt[s] >= 2 and cand_cnt[s] >= n_calls + 1:
-            if s >= len(handled) or handled[s] == 0:
+            if not bptr_is_handled(handled, s, h):
                 cands.append(s)
         s += 1
     if not cands:
@@ -358,7 +358,11 @@ def lptr_loop(f: IRFunc, entry: list[int], addr_taken: list[int], def_cnt: list[
     while k < len(cands):
         s = cands[k]
         if s < len(handled):
-            handled[s] = 1
+            hbi: int = 0
+            while hbi < nb:
+                if entry[1 + hbi] == 1:
+                    handled[s].append(hbi)
+                hbi += 1
         k += 1
     n_access: int = 0
     k = 0
@@ -394,7 +398,11 @@ def lptr_function(f: IRFunc, analyses: FunctionAnalyses, inert: list[int]) -> li
     loops: list[list[int]] = lptr_find_loops(flow.succ, flow.pred, flow.reach, flow.dominators(), nb0)
     if not loops:
         return [0, 0, 0]
-    handled: list[int] = ir_zero_list(ns0)
+    handled: list[list[int]] = []
+    hi0: int = 0
+    while hi0 < ns0:
+        handled.append([])
+        hi0 += 1
     nv0: int = ir_func_vreg_count(f)
     def_cnt: list[int] = ir_zero_list(nv0)
     b = 0
@@ -411,15 +419,15 @@ def lptr_function(f: IRFunc, analyses: FunctionAnalyses, inert: list[int]) -> li
     any: int = 0
     nslots: int = 0
     nloops: int = 0
-    li: int = 0
-    while li < len(loops):
+    li: int = len(loops) - 1
+    while li >= 0:
         r: list[int] = lptr_loop(f, loops[li], addr_taken, def_cnt, nv0, inert,
                                  handled, budget)
         if r[0] == 1:
             any = 1
             nslots += r[1]
             nloops += 1
-        li += 1
+        li -= 1
     return [any, nslots, nloops]
 
 

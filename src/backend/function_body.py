@@ -526,7 +526,10 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
     if peel[0] == 1:
         o2_peel_body_entry(st, f, peel)
     # Emit blocks in layout order (IR order when unshuffled).
+    peep_start: int = len(st.out)
     last_bi = emit_func_blocks(st, m, f, peel[0])
+    if m.plan.opt2 == 1 and f.is_gen == 0:
+        o2_peep_rsp_fwd(st.out, peep_start)
     # Emit fallback epilogue if the last block is empty or lacks a terminator.
     last_b: Block = f.blocks[last_bi]
     if len(last_b.insts) == 0 or not block_terminated(last_b):
@@ -558,3 +561,201 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
         for w in f.scan_mask:
             emit(st, "\t.quad 0x" + hexpad16(w))
         abi_ro_section_end(st)
+
+
+def peep_is_gpr64(s: str) -> bool:
+    return s in ("%rax", "%rbx", "%rcx", "%rdx", "%rsi", "%rdi", "%rbp",
+                 "%r8", "%r9", "%r10", "%r11", "%r12", "%r13", "%r14", "%r15")
+
+
+def peep_is_rsp_slot(s: str) -> bool:
+    n: int = len(s)
+    if n < 7 or not s.endswith("(%rsp)"):
+        return False
+    i: int = 0
+    end: int = n - 6
+    while i < end:
+        c: int = ord(s[i])
+        if c < 48 or c > 57:
+            return False
+        i += 1
+    return True
+
+
+def peep_is_imm_or_gpr(s: str) -> bool:
+    if peep_is_gpr64(s):
+        return True
+    if len(s) < 2 or s[0] != "$":
+        return False
+    i: int = 1
+    if s[1] == "-":
+        if len(s) < 3:
+            return False
+        i = 2
+    while i < len(s):
+        c: int = ord(s[i])
+        if c < 48 or c > 57:
+            return False
+        i += 1
+    return True
+
+
+def peep_find_slot(slots: list[str], s: str) -> int:
+    i: int = 0
+    while i < len(slots):
+        if slots[i] == s:
+            return i
+        i += 1
+    return -1
+
+
+def peep_drop_reg(slots: list[str], regs: list[str], r: str) -> None:
+    i: int = 0
+    while i < len(regs):
+        if regs[i] == r:
+            slots.pop(i)
+            regs.pop(i)
+        else:
+            i += 1
+
+
+def peep_set_slot(slots: list[str], regs: list[str], s: str, r: str) -> None:
+    idx: int = peep_find_slot(slots, s)
+    if idx >= 0:
+        slots.pop(idx)
+        regs.pop(idx)
+    if len(slots) >= 8:
+        slots.pop(0)
+        regs.pop(0)
+    slots.append(s)
+    regs.append(r)
+
+
+def o2_peep_rsp_fwd(out: list[str], start: int) -> None:
+    # Forward intra-block 64-bit GPR <-> N(%rsp) spills without removing stores,
+    # keeping stack memory exact for later blocks, cold paths, and frame scans.
+    slots: list[str] = []
+    regs: list[str] = []
+    kept: list[str] = []
+    i: int = start
+    end: int = len(out)
+    while i < end:
+        ln: str = out[i]
+        i += 1
+        if ln == "" or ln.find("\n") >= 0:
+            if ln != "":
+                slots.clear()
+                regs.clear()
+            kept.append(ln)
+            continue
+        if ln.startswith("\t# ") or ln.startswith("\t.loc ") or ln.startswith(".Ldbg"):
+            kept.append(ln)
+            continue
+        if not ln.startswith("\t"):
+            slots.clear()
+            regs.clear()
+            kept.append(ln)
+            continue
+        body: str = ln[1:]
+        sp: int = body.find(" ")
+        if sp <= 0:
+            slots.clear()
+            regs.clear()
+            kept.append(ln)
+            continue
+        mn: str = body[0:sp]
+        rest: str = body[sp + 1:]
+        cm: int = rest.find(", ")
+        if cm < 0:
+            if (mn == "sete" or mn == "setne" or mn == "setl" or mn == "setle" or
+                    mn == "setg" or mn == "setge" or mn == "seta" or mn == "setae" or
+                    mn == "setb" or mn == "setbe") and rest == "%al":
+                peep_drop_reg(slots, regs, "%rax")
+                kept.append(ln)
+                continue
+            slots.clear()
+            regs.clear()
+            kept.append(ln)
+            continue
+        a: str = rest[0:cm]
+        b: str = rest[cm + 2:]
+        if b.find(",") >= 0:
+            slots.clear()
+            regs.clear()
+            kept.append(ln)
+            continue
+        if mn == "movq":
+            if peep_is_gpr64(a) and peep_is_rsp_slot(b):
+                peep_set_slot(slots, regs, b, a)
+                kept.append(ln)
+                continue
+            if peep_is_rsp_slot(a) and peep_is_gpr64(b):
+                idx: int = peep_find_slot(slots, a)
+                if idx >= 0:
+                    src_r: str = regs[idx]
+                    if src_r == b:
+                        continue
+                    peep_drop_reg(slots, regs, b)
+                    kept.append("\tmovq " + src_r + ", " + b)
+                    continue
+                peep_drop_reg(slots, regs, b)
+                kept.append(ln)
+                continue
+            if peep_is_gpr64(b) and (peep_is_imm_or_gpr(a) or a.find("(%") >= 0):
+                peep_drop_reg(slots, regs, b)
+                kept.append(ln)
+                continue
+            slots.clear()
+            regs.clear()
+            kept.append(ln)
+            continue
+        if mn == "cmpq":
+            if peep_is_rsp_slot(b) and peep_is_imm_or_gpr(a):
+                idx2: int = peep_find_slot(slots, b)
+                if idx2 >= 0:
+                    kept.append("\tcmpq " + a + ", " + regs[idx2])
+                    continue
+                kept.append(ln)
+                continue
+            if (peep_is_gpr64(b) or b.find("(%") >= 0) and peep_is_imm_or_gpr(a):
+                kept.append(ln)
+                continue
+            slots.clear()
+            regs.clear()
+            kept.append(ln)
+            continue
+        if mn in ("addq", "subq", "andq", "orq", "xorq", "imulq"):
+            if peep_is_gpr64(b):
+                if peep_is_rsp_slot(a):
+                    idx3: int = peep_find_slot(slots, a)
+                    if idx3 >= 0:
+                        src_r3: str = regs[idx3]
+                        peep_drop_reg(slots, regs, b)
+                        kept.append("\t" + mn + " " + src_r3 + ", " + b)
+                        continue
+                peep_drop_reg(slots, regs, b)
+                kept.append(ln)
+                continue
+            slots.clear()
+            regs.clear()
+            kept.append(ln)
+            continue
+        if mn == "movzbq" and a == "%al" and b == "%rax":
+            peep_drop_reg(slots, regs, "%rax")
+            kept.append(ln)
+            continue
+        slots.clear()
+        regs.clear()
+        kept.append(ln)
+    if len(kept) != end - start:
+        while len(out) > start:
+            out.pop()
+        k2: int = 0
+        while k2 < len(kept):
+            out.append(kept[k2])
+            k2 += 1
+    else:
+        k: int = 0
+        while k < len(kept):
+            out[start + k] = kept[k]
+            k += 1
