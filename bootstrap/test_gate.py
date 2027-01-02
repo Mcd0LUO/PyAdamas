@@ -1,11 +1,13 @@
 """Gate invariants. No real corpus builds or compiler generations in these tests."""
 import contextlib
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -584,6 +586,114 @@ class GateTests(unittest.TestCase):
                            dict(fixedpoint=dict(p1_p2_equal=False,binaries_equal=True))):
                 with self.assertRaises(ValueError):
                     gate.check_report(lane,{**doc,**change},"c","r","merge")
+
+    @staticmethod
+    def snapshot_args(mode, allow_dirty=False):
+        return types.SimpleNamespace(mode=mode, allow_dirty=allow_dirty)
+
+    @staticmethod
+    def snapshot_record(**over):
+        record = dict(seed_commit="c" * 40, seed_sha256="s" * 64, shards_sha256="h" * 64,
+                      source_sha256="t" * 64, binary_sha256="b" * 64, rt_sha256="r" * 64)
+        record.update(over)
+        return record
+
+    @staticmethod
+    def write_build_json(directory, record):
+        path = directory / "bootstrap/build.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record), encoding="utf-8")
+
+    def test_snapshot_fingerprint_binds_and_validates(self):
+        with tempfile.TemporaryDirectory() as td:
+            directory = Path(td)
+            self.write_build_json(directory, self.snapshot_record())
+            clean = {"git_head": "a" * 40, "dirty_paths": []}
+            dirty = {"git_head": "a" * 40, "dirty_paths": ["src/lower/expr.py"]}
+            with patch.object(gate, "seed_pins", return_value=[("c" * 40, "s" * 64, "sysv"), ("c" * 40, "w" * 64, "win64")]), \
+                 patch.object(gate, "shards_sha256", return_value="h" * 64), \
+                 patch.object(gate, "_tool_version", return_value="tool 1.0"), \
+                 patch.object(gate, "git_snapshot", return_value=clean):
+                fp = gate.snapshot_fingerprint(self.snapshot_args("merge"), directory)
+                self.assertTrue(fp["clean"])
+                self.assertEqual(fp["git_head"], "a" * 40)
+                self.assertEqual(fp["seed_pin"], "sysv")
+                self.assertEqual(fp["seed_commit"], "c" * 40)
+                self.assertEqual(fp["build_seed_sha256"], "s" * 64)
+                self.assertEqual(fp["shards_sha256"], "h" * 64)
+                self.assertEqual(fp["toolchain"]["cc"], "tool 1.0")
+                # Either pinned seed is accepted regardless of the host running the gate.
+                self.write_build_json(directory, self.snapshot_record(seed_sha256="w" * 64))
+                other = gate.snapshot_fingerprint(self.snapshot_args("merge"), directory)
+                self.assertEqual(other["seed_pin"], "win64")
+                self.assertTrue(other["clean"])
+                self.write_build_json(directory, self.snapshot_record())
+                with patch.object(gate, "git_snapshot", return_value=dirty):
+                    with self.assertRaisesRegex(ValueError, "dirty compiler tree"):
+                        gate.snapshot_fingerprint(self.snapshot_args("full"), directory)
+                    override = gate.snapshot_fingerprint(self.snapshot_args("merge", True), directory)
+                    self.assertTrue(override["dirty_override"])
+                    self.assertFalse(override["clean"])
+                    warned = gate.snapshot_fingerprint(self.snapshot_args("smoke"), directory)
+                    self.assertFalse(warned["clean"])
+                    self.assertFalse(warned["dirty_override"])
+                    self.assertTrue(warned["git_dirty"])
+            for change, needle in ((dict(seed_sha256="x" * 64), "do not match bootstrap/seed.lock"),
+                                   (dict(seed_commit="x" * 40), "do not match bootstrap/seed.lock"),
+                                   (dict(shards_sha256="x" * 64), "shards_sha256"),
+                                   (dict(shards_sha256=None), "shards_sha256 missing")):
+                with self.subTest(needle=needle), \
+                     patch.object(gate, "seed_pins", return_value=[("c" * 40, "s" * 64, "sysv"), ("c" * 40, "w" * 64, "win64")]), \
+                     patch.object(gate, "shards_sha256", return_value="h" * 64), \
+                     patch.object(gate, "_tool_version", return_value="tool 1.0"), \
+                     patch.object(gate, "git_snapshot", return_value=clean):
+                    self.write_build_json(directory, self.snapshot_record(**change))
+                    with self.assertRaisesRegex(ValueError, "stale build snapshot") as ctx:
+                        gate.snapshot_fingerprint(self.snapshot_args("merge"), directory)
+                    self.assertIn(needle, str(ctx.exception))
+            with self.assertRaisesRegex(ValueError, "missing or invalid build manifest"):
+                gate.snapshot_fingerprint(self.snapshot_args("merge"), directory / "absent")
+
+    def test_snapshot_requires_git_on_strict_tiers(self):
+        with tempfile.TemporaryDirectory() as td:
+            directory = Path(td)
+            self.write_build_json(directory, self.snapshot_record())
+            with patch.object(gate, "seed_pins", return_value=[("c" * 40, "s" * 64, "sysv"), ("c" * 40, "w" * 64, "win64")]), \
+                 patch.object(gate, "shards_sha256", return_value="h" * 64), \
+                 patch.object(gate, "_tool_version", return_value="tool 1.0"), \
+                 patch.object(gate, "git_snapshot", return_value={"git_head": None, "dirty_paths": []}):
+                for mode in ("merge", "win64", "full", "fixedpoint"):
+                    with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "git metadata unavailable"):
+                        gate.snapshot_fingerprint(self.snapshot_args(mode), directory)
+                soft = gate.snapshot_fingerprint(self.snapshot_args("smoke"), directory)
+                self.assertFalse(soft["clean"])
+            with patch.object(gate, "seed_pins", return_value=[("c" * 40, "s" * 64, "sysv"), ("c" * 40, "w" * 64, "win64")]), \
+                 patch.object(gate, "shards_sha256", return_value="h" * 64), \
+                 patch.object(gate, "_tool_version", return_value="tool 1.0"), \
+                 patch.object(gate, "git_snapshot", return_value={"git_head": "a" * 40, "dirty_paths": None}):
+                with self.assertRaisesRegex(ValueError, "git status unavailable"):
+                    gate.snapshot_fingerprint(self.snapshot_args("merge"), directory)
+
+    def test_write_report_keeps_stable_name_and_history(self):
+        with tempfile.TemporaryDirectory() as td:
+            directory = Path(td)
+            head = "0123456789abcdef" * 2 + "12345678"
+            payload = {"mode": "win64", "fingerprint": {"git_head": head}}
+            path = gate.write_report(directory, "gate-win64.json", payload)
+            self.assertEqual(path, directory / "gate-win64.json")
+            data = (directory / "gate-win64.json").read_text(encoding="utf-8")
+            self.assertEqual(json.loads(data), payload)
+            hist = directory / "history" / (head[:12] + "-gate-win64.json")
+            self.assertEqual(hist.read_text(encoding="utf-8"), data)
+            second = {"mode": "win64", "fingerprint": {}}
+            gate.write_report(directory, "gate-win64.json", second)
+            self.assertEqual(json.loads((directory / "gate-win64.json").read_text(encoding="utf-8")), second)
+            self.assertTrue((directory / "history" / "nogit-gate-win64.json").is_file())
+
+    def test_allow_dirty_flag_is_explicit(self):
+        self.assertTrue(gate.options(["--merge", "--no-build", "--allow-dirty"]).allow_dirty)
+        self.assertFalse(gate.options(["--merge", "--no-build"]).allow_dirty)
+        self.assertFalse(gate.options(["--win64", "--no-build"]).allow_dirty)
 
 
 if __name__ == "__main__":

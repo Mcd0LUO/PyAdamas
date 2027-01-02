@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import threading
@@ -19,6 +20,167 @@ import build
 ROOT = build.ROOT
 sys.path.insert(0, str(ROOT / "tools"))
 import selfhost_standalone as standalone
+
+
+# Compiler-relevant inputs: uncommitted changes here make a report non-release evidence.
+SNAPSHOT_PATHS = (
+    "src", "runtime", "stdlib",
+    "bootstrap/runtime_selfhost*.py", "bootstrap/runtime_selfhost*.c",
+    "bootstrap/runtime_signatures.py", "bootstrap/seed.lock",
+    "bootstrap/pa_jobs_win.c", "bootstrap/compact_rt.ld",
+    "tools/selfhost_manifest.py", "tools/compiler_layout.py",
+    "CMakeLists.txt",
+)
+# Acceptance/release tiers that require a clean tree and a fresh build snapshot.
+STRICT_SNAPSHOT_MODES = ("merge", "full", "fixedpoint", "win64")
+
+
+def _tool_version(names):
+    for name in names:
+        try:
+            done = subprocess.run([name, "--version"], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        lines = (done.stdout or done.stderr).splitlines()
+        if lines:
+            return lines[0].strip()
+    return "unavailable"
+
+
+def _git_output(*cmd):
+    try:
+        done = subprocess.run(["git", *cmd], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def git_snapshot():
+    head = _git_output("rev-parse", "HEAD")
+    status = _git_output("status", "--porcelain", "--untracked-files=normal", "--", *SNAPSHOT_PATHS)
+    dirty = None if status is None else [line[3:].strip() for line in status.splitlines() if line.strip()]
+    return {"git_head": head.strip() if head else None, "dirty_paths": dirty}
+
+
+def seed_pins():
+    """(commit, digest, kind) pairs pinned by bootstrap/seed.lock; one per target."""
+    pin = build.seed_info()
+    pairs = []
+    if pin.get("seed_sha256"):
+        pairs.append((pin.get("seed_commit"), pin["seed_sha256"], "sysv"))
+    if pin.get("win64_seed_sha256"):
+        pairs.append((pin.get("win64_seed_commit", pin.get("seed_commit")), pin["win64_seed_sha256"], "win64"))
+    return pairs
+
+
+def shards_sha256():
+    import selfhost_manifest
+    return selfhost_manifest.shard_digest()
+
+
+def snapshot_clean(fingerprint):
+    return fingerprint.get("git_dirty") is False and fingerprint.get("git_head") is not None
+
+
+def snapshot_fingerprint(args, directory):
+    """Bind a report to commit, seed pin, source shards and toolchain.
+
+    Raises ValueError when build.json cannot be tied to the current shards and
+    bootstrap/seed.lock, or when a strict tier runs on a dirty tree without
+    --allow-dirty. Non-strict tiers record the facts and only warn.
+    """
+    started = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())
+    build_json = directory / "bootstrap/build.json"
+    try:
+        record = json.loads(build_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"missing or invalid build manifest: {build_json}") from exc
+    pins = seed_pins()
+    if not pins:
+        raise ValueError("bootstrap/seed.lock pins no seed digest")
+    rec_commit, rec_sha = record.get("seed_commit"), record.get("seed_sha256")
+    match = next(((c, s, k) for c, s, k in pins if c == rec_commit and s == rec_sha), None)
+    pin_commit, pin_sha, pin_kind = match or pins[0]
+    current_shards = shards_sha256()
+    git = git_snapshot()
+    dirty = git["dirty_paths"]
+    fingerprint = {
+        "started_at": started,
+        "git_head": git["git_head"],
+        "git_dirty": None if dirty is None else bool(dirty),
+        "dirty_paths": None if dirty is None else dirty[:20],
+        "dirty_count": None if dirty is None else len(dirty),
+        "seed_lock": "bootstrap/seed.lock",
+        "seed_pin": pin_kind if match else None,
+        "seed_commit": pin_commit,
+        "seed_sha256": pin_sha,
+        "build_seed_commit": record.get("seed_commit"),
+        "build_seed_sha256": record.get("seed_sha256"),
+        "shards_sha256": current_shards,
+        "build_shards_sha256": record.get("shards_sha256"),
+        "source_sha256": record.get("source_sha256"),
+        "build_binary_sha256": record.get("binary_sha256"),
+        "build_rt_sha256": record.get("rt_sha256"),
+        "toolchain": {
+            "cc": _tool_version(("cc", "gcc", "clang")),
+            "ld": _tool_version(("ld",)),
+            "cmake": _tool_version(("cmake",)),
+            "python": platform.python_version(),
+            "host": platform.platform(),
+        },
+        "dirty_override": False,
+        "clean": False,
+    }
+    problems = []
+    if match is None:
+        expected = ", ".join(f"{k}={s[:12]}" for _, s, k in pins)
+        problems.append(f"build.json seed_commit/seed_sha256 {str(rec_commit)[:12]}/{str(rec_sha)[:12]} "
+                        f"do not match bootstrap/seed.lock ({expected})")
+    if record.get("shards_sha256") != current_shards:
+        state = ("missing; rebuild with the current build script"
+                 if record.get("shards_sha256") is None
+                 else f"{str(record.get('shards_sha256'))[:12]} != {current_shards[:12]}")
+        problems.append(f"compiler shards changed since the last build (shards_sha256 {state})")
+    if problems:
+        raise ValueError("stale build snapshot: " + "; ".join(problems)
+                         + "; rebuild the compiler (bash bootstrap/bootstrap.sh or cmake --build <build-dir>)")
+    mode = getattr(args, "mode", None)
+    strict = mode in STRICT_SNAPSHOT_MODES
+    allow_dirty = bool(getattr(args, "allow_dirty", False))
+    if strict and git["git_head"] is None:
+        raise ValueError("git metadata unavailable; strict tiers require a git checkout")
+    if dirty is None:
+        if strict:
+            raise ValueError("git status unavailable; strict tiers require a git checkout")
+    elif dirty:
+        if strict and not allow_dirty:
+            shown = ", ".join(dirty[:5]) + (f" (+{len(dirty) - 5} more)" if len(dirty) > 5 else "")
+            raise ValueError(f"dirty compiler tree on strict tier {mode}: {shown}; "
+                             "commit the changes or pass --allow-dirty for a non-release report")
+        if strict:
+            fingerprint["dirty_override"] = True
+        print(f"snapshot warning: compiler-relevant tree is dirty ({len(dirty)} paths); "
+              "report is not release evidence", file=sys.stderr, flush=True)
+    fingerprint["clean"] = snapshot_clean(fingerprint) and not fingerprint["dirty_override"]
+    return fingerprint
+
+
+def write_report(directory, filename, payload):
+    """Write the stable report name atomically and keep a per-commit history copy."""
+    data = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    with tempfile.NamedTemporaryFile("w", dir=directory, encoding="utf-8", delete=False) as tmp:
+        tmp.write(data)
+    os.replace(tmp.name, directory / filename)
+    commit = (payload.get("fingerprint") or {}).get("git_head") or "nogit"
+    history = directory / "history"
+    try:
+        history.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=history, encoding="utf-8", delete=False) as tmp:
+            tmp.write(data)
+        os.replace(tmp.name, history / (commit[:12] + "-" + filename))
+    except OSError as exc:
+        print(f"report history copy skipped: {exc}", file=sys.stderr, flush=True)
+    return directory / filename
 
 
 def reserve_timing_core(masks, mode):
@@ -88,6 +250,8 @@ def options(argv):
     p.add_argument("--jobs", type=int, default=int(os.getenv("BUILD_JOBS", default_jobs)))
     p.add_argument("--no-build", action="store_true")
     p.add_argument("--base", help="validate the named Git baseline; never filters the full suite")
+    p.add_argument("--allow-dirty", action="store_true",
+                   help="record a dirty compiler tree on strict tiers; such reports are marked non-release evidence")
     p.add_argument("--plan", action="store_true")
     p.add_argument("--history-dir", type=Path, help="use prior coverage times for work order (default: build directory)")
     p.add_argument("--linker", choices=["lld"], help="use ld.lld only for the two program-test lanes")
@@ -719,10 +883,12 @@ def verify(args, directory, lanes):
     runtime = sha(directory / "rt.o")
     if candidate != json.loads((directory / "bootstrap/build.json").read_bytes())["binary_sha256"]:
         raise ValueError("compiler hash does not match build manifest")
+    fingerprint = snapshot_fingerprint(args, directory)
     env = dict(os.environ, PYADAMAS_NO_FALLBACK="1", PYTHONUNBUFFERED="1")
     for key in ("PYADAMAS_SELFHOST_BIN", "PYADAMAS_STAGE0_BIN", "PYADAMAS_FORCE_STAGE0"):
         env.pop(key, None)
-    timings = dict(mode=args.mode, jobs=args.jobs, binary_sha256=candidate, rt_sha256=runtime, lanes={})
+    timings = dict(mode=args.mode, jobs=args.jobs, binary_sha256=candidate, rt_sha256=runtime, lanes={},
+                   fingerprint=fingerprint, snapshot_clean=fingerprint["clean"])
     timings["requested_jobs"] = getattr(args, "requested_jobs", args.jobs)
     timings["corpus_linker"] = args.linker or "default"
     timings["resident"] = args.resident
@@ -817,11 +983,8 @@ def verify(args, directory, lanes):
     if args.both:
         timings["production_done"] = max(r["end"] for name,r in rows.items() if name != "l5")
     name = "gate-" + args.mode + ".json"
-    with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as tmp:
-        json.dump(timings, tmp, indent=2)
-        tmp.write("\n")
-    os.replace(tmp.name, directory / name)
-    print(f"Native gate: {timings['seconds']:.2f}s; failed={failed}; {directory / name}")
+    report_path = write_report(directory, name, timings)
+    print(f"Native gate: {timings['seconds']:.2f}s; failed={failed}; {report_path}")
     return int(bool(failed))
 
 
@@ -845,6 +1008,7 @@ def verify_win64(args, directory, lanes):
         want_rt = bm.get("rt_sha256")
         if want_rt and want_rt != runtime:
             raise ValueError("runtime archive hash does not match build manifest")
+    fingerprint = snapshot_fingerprint(args, directory)
     full_files = [p.name for p in standalone.select_cases(True)]
     fast_cc = win_fastcc.prepare_fast_cc()
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYADAMAS_NO_FALLBACK="1")
@@ -947,6 +1111,7 @@ def verify_win64(args, directory, lanes):
         mode="win64", target="x86_64-win64", jobs=args.jobs,
         binary_sha256=candidate, rt_sha256=runtime,
         seconds=time.monotonic() - start, lanes=rows, failures=failed,
+        fingerprint=fingerprint, snapshot_clean=fingerprint["clean"],
         fixedpoint_passed=bool(fp_evidence and fp_evidence.get("passed")) and rows.get("fixedpoint", {}).get("rc") == 0,
         not_equivalent_to_linux_merge=[
             "oracle（Linux SysV .s 种子对照与 --mode=native）",
@@ -954,11 +1119,7 @@ def verify_win64(args, directory, lanes):
             "SysV 后端标签/寄存器分配专属单测与 POSIX-only/外部库语料（语料 skipped 项见 win-corpus-*.json）",
         ],
     )
-    report_path = directory / "gate-win64.json"
-    with tempfile.NamedTemporaryFile("w", dir=directory, encoding="utf-8", delete=False) as tmp:
-        json.dump(timings, tmp, indent=2, ensure_ascii=False)
-        tmp.write("\n")
-    os.replace(tmp.name, report_path)
+    report_path = write_report(directory, "gate-win64.json", timings)
     print(f"Win64 gate: {timings['seconds']:.2f}s; failed={failed}; {report_path}", flush=True)
     return int(bool(failed))
 

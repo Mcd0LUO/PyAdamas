@@ -163,6 +163,15 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+def source_tree_sha256():
+    """Manifest-ordered digest of the compiler shards that feed the build."""
+    tools = str(ROOT / "tools")
+    if tools not in sys.path:
+        sys.path.insert(0, tools)
+    import selfhost_manifest
+    return selfhost_manifest.shard_digest()
+
+
 def ensure_seed(source, cache_dir, expected=None, binary_name="seed"):
     """Return a cached unpacked seed after verifying its SHA-256 on disk."""
     start = time.monotonic()
@@ -333,6 +342,7 @@ def main():
         stats.update(mode="partitioned", link_seconds=time.monotonic()-start, units=len(record["units"]))
     stats["seed_revision"] = args.seed_revision
     stats["seed_commit"] = pin.get("win64_seed_commit", pin["seed_commit"]) if os.name == "nt" else pin["seed_commit"]
+    stats["shards_sha256"] = source_tree_sha256()
     stats["binary_sha256"] = parallel.sha(build / out_name)
     if args.phase != "objects":
         rt_used = req_rt

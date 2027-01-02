@@ -65,6 +65,13 @@ bash tools/checkall.sh --win64   # native Windows only: standalone Win64 accepta
 - **Do not share report directories**: concurrent runs need separate
   `PYADAMAS_BUILD_DIR` values (the gate has no directory lock); `--merge`'s
   `selfbuild.json` is a single self-build (`selfbuilt`), not a fixed-point proof.
+- **Reports carry a snapshot fingerprint**: `gate-*.json` records commit, dirty
+  compiler paths, seed pin, shard digest (`shards_sha256`) and toolchain in
+  `fingerprint` plus `snapshot_clean`. Strict tiers (`--merge/--full/--fixedpoint/--win64`)
+  refuse a `build.json` whose seed or `shards_sha256` no longer matches, and
+  refuse a dirty compiler tree unless `--allow-dirty` is passed explicitly (such
+  a report is marked non-release evidence). See
+  [docs/development/testing.md](docs/development/testing.md#reports-and-artifacts).
 - **Running `--merge` under WSL**: `/mnt/d` (9p) is slow enough that
   `semantic_diff` can exhaust its 120s budget; copy to WSL ext4 (e.g.
   `/tmp/pa-gate`), build and run there, and verify `gate-merge.json`'s

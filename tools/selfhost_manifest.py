@@ -11,6 +11,7 @@ CLI usage:
 """
 import argparse
 import collections
+import hashlib
 import os
 import sys
 
@@ -260,6 +261,28 @@ def group_paths(name, selfhost=SELFHOST):
     return [source_path(f, selfhost) for f in group_files(name)]
 
 
+def shard_digest():
+    """SHA-256 over manifest-ordered (repo-relative path, content) shard pairs.
+
+    Freshness token for build/gate reports. Reads each shard once (~0.2 s for
+    the whole tree) instead of re-emitting or parsing concatenated sources.
+    """
+    digest = hashlib.sha256()
+    seen = set()
+    for group in GROUPS:
+        for path in group_paths(group):
+            real = os.path.realpath(path)
+            if real in seen:
+                continue
+            seen.add(real)
+            rel = os.path.relpath(real, ROOT).replace(os.sep, "/")
+            with open(real, "rb") as stream:
+                data = stream.read()
+            digest.update(rel.encode("utf-8") + b"\0")
+            digest.update(hashlib.sha256(data).digest())
+    return digest.hexdigest()
+
+
 def read_text(path):
     with open(path, "r", encoding="utf-8", errors="surrogateescape") as f:
         return f.read()
@@ -422,7 +445,11 @@ def main(argv=None):
                     help="--emit compiler 时在 lower 与 pc 之间插入的额外源码（裁尾 main）")
     ap.add_argument("--abi-dir", help="在编译器源码同目录写入 Linux 进程声明")
     ap.add_argument("--list", action="store_true", help="列出所有组及文件")
+    ap.add_argument("--shards-sha256", action="store_true", help="打印分片集合摘要（manifest 顺序）")
     args = ap.parse_args(argv)
+    if args.shards_sha256:
+        print(shard_digest())
+        return 0
     if args.group:
         for f in group_files(args.group):
             print(os.path.relpath(source_path(f), ROOT))

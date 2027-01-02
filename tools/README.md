@@ -244,7 +244,12 @@ manual judgment. The checked-in snapshot is
   python3 tools/selfhost_manifest.py --emit compiler
   python3 tools/selfhost_manifest.py --emit asm_ir
   python3 tools/selfhost_manifest.py --emit-modules DIR
+  python3 tools/selfhost_manifest.py --shards-sha256   # freshness digest recorded in build.json
   ```
+  `--shards-sha256` prints the SHA-256 over manifest-ordered
+  `(relative path, shard content)` pairs; `bootstrap/build.py` stores it as
+  `shards_sha256` in `build.json`, and `bootstrap/gate.py` compares it before
+  running any lane (see `docs/development/testing.md`).
   `--emit compiler` accepts repeatable `--extra-src PATH` (inserted between
   `lower` and `pc`, tail `main` trimmed) and `--abi-dir DIR` (writes Linux
   process declarations beside the compiler source). With no arguments it prints
