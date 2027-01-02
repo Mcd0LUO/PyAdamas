@@ -28,7 +28,7 @@ static inline void vt_mutex_unlock(vt_mutex_t* m) { ReleaseSRWLockExclusive(m); 
 typedef CONDITION_VARIABLE vt_cond_t;
 #define VT_COND_INITIALIZER CONDITION_VARIABLE_INIT
 static inline void vt_cond_init(vt_cond_t* c) { InitializeConditionVariable(c); }
-static inline void vt_cond_destroy(vt_cond_t* c) { (void)c; }
+__attribute__((unused)) static inline void vt_cond_destroy(vt_cond_t* c) { (void)c; }
 static inline void vt_cond_wait(vt_cond_t* c, vt_mutex_t* m) { SleepConditionVariableSRW(c, m, INFINITE, 0); }
 static inline void vt_cond_timedwait_ms(vt_cond_t* c, vt_mutex_t* m, int64_t ms) {
     SleepConditionVariableSRW(c, m, ms > 0 ? (DWORD)ms : 0, 0);

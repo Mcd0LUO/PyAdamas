@@ -109,7 +109,7 @@ function(pa_runtime_parts out prefix)
 endfunction()
 
 # ── Runtime targets ──────────────────────────────────────────────────────────
-if(NOT WIN32)
+if(NOT _pa_target_win64)
   pa_runtime_parts(PYADAMAS_RT_OBJS "" -O2 -ftls-model=local-exec)
   file(GLOB _pa_selfhost_bridges CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost*.c")
   file(GLOB _pa_selfhost_kernels CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/selfhost/*.py")
@@ -197,25 +197,44 @@ endif()
 if(_pa_target_win64)
   file(GLOB _pa_selfhost_bridges CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/bootstrap/runtime_selfhost*.c")
   file(GLOB _pa_selfhost_kernels CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/selfhost/*.py")
+  set(_pa_win_rt_cc "${PYADAMAS_WIN64_CC}")
+  set(_pa_win_rt_extra_flags)
+  if(NOT WIN32)
+    set(_pa_tls_probe "${CMAKE_BINARY_DIR}/pa_tls_probe.c")
+    file(WRITE "${_pa_tls_probe}" "__thread int pa_probe; int get(void) { return pa_probe; }\n")
+    execute_process(
+      COMMAND "${PYADAMAS_WIN64_CC}" -S -o - "${_pa_tls_probe}"
+      OUTPUT_VARIABLE _pa_tls_asm
+      ERROR_QUIET)
+    if(_pa_tls_asm MATCHES "emutls")
+      find_program(PYADAMAS_WIN64_CLANG NAMES clang REQUIRED)
+      set(_pa_win_rt_cc "${PYADAMAS_WIN64_CLANG}")
+      set(_pa_win_rt_extra_flags --target=x86_64-w64-windows-gnu -fno-emulated-tls
+                                 -Wno-ignored-attributes -Wno-unknown-attributes)
+    endif()
+  endif()
   set(_pa_win_rt_objs)
   foreach(part IN LISTS PYADAMAS_RT_PARTS)
     set(_obj "${CMAKE_BINARY_DIR}/rt_${part}.o")
-    pa_runtime_object("${PYADAMAS_WIN64_CC}" "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c"
+    pa_runtime_object("${_pa_win_rt_cc}" "${CMAKE_SOURCE_DIR}/runtime/rt_${part}.c"
                       "${_obj}" -std=c11 -O2 -ffp-contract=off -mstackrealign
+                      ${_pa_win_rt_extra_flags}
                       -I "${CMAKE_SOURCE_DIR}/runtime/win_shim")
     list(APPEND _pa_win_rt_objs "${_obj}")
   endforeach()
   foreach(_unit rt_win32_init rt_win_abi)
     set(_obj "${CMAKE_BINARY_DIR}/${_unit}.o")
-    pa_runtime_object("${PYADAMAS_WIN64_CC}" "${CMAKE_SOURCE_DIR}/runtime/${_unit}.c"
+    pa_runtime_object("${_pa_win_rt_cc}" "${CMAKE_SOURCE_DIR}/runtime/${_unit}.c"
                       "${_obj}" -std=c11 -O2 -ffp-contract=off -mstackrealign
+                      ${_pa_win_rt_extra_flags}
                       -I "${CMAKE_SOURCE_DIR}/runtime/win_shim")
     list(APPEND _pa_win_rt_objs "${_obj}")
   endforeach()
   foreach(_unit win_shim posix_compat)
     set(_obj "${CMAKE_BINARY_DIR}/${_unit}.o")
-    pa_runtime_object("${PYADAMAS_WIN64_CC}" "${CMAKE_SOURCE_DIR}/runtime/win_shim/${_unit}.c"
+    pa_runtime_object("${_pa_win_rt_cc}" "${CMAKE_SOURCE_DIR}/runtime/win_shim/${_unit}.c"
                       "${_obj}" -std=c11 -O2 -ffp-contract=off -mstackrealign
+                      ${_pa_win_rt_extra_flags}
                       -I "${CMAKE_SOURCE_DIR}/runtime/win_shim")
     list(APPEND _pa_win_rt_objs "${_obj}")
   endforeach()
@@ -345,7 +364,7 @@ install(DIRECTORY stdlib DESTINATION lib/pyadamas PATTERN "__pycache__" EXCLUDE)
 if(BUILD_TESTING)
   set(_pa_native_checks_deps compiler)
 
-  if(NOT WIN32)
+  if(NOT _pa_target_win64)
     foreach(_rt_test IN ITEMS nanbox_test list_self_suffix_test pending_free_test)
       add_executable(${_rt_test} "${CMAKE_SOURCE_DIR}/tests/runtime/${_rt_test}.c" "${PYADAMAS_RT_OBJ}")
       target_include_directories(${_rt_test} PRIVATE "${CMAKE_SOURCE_DIR}/runtime")
@@ -369,7 +388,7 @@ if(BUILD_TESTING)
   add_test(NAME pyadamas_register_liveness
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_register_liveness.py" "${PYADAMAS_BINARY}")
 
-  if(WIN32)
+  if(_pa_target_win64)
     set_tests_properties(pyadamas_value_and_handoff PROPERTIES TIMEOUT 900)
     set_tests_properties(pyadamas_register_liveness PROPERTIES TIMEOUT 180)
   else()

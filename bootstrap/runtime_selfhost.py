@@ -35,9 +35,8 @@ def tool(name):
     # the x86_64-w64-mingw32- prefix when cross-building elsewhere.
     if TARGET != "win64":
         return name
-    if os.name == "nt":
-        return {"cc": "gcc"}.get(name, name)
-    return "x86_64-w64-mingw32-" + name
+    mapped = {"cc": "gcc"}.get(name, name)
+    return mapped if os.name == "nt" else "x86_64-w64-mingw32-" + mapped
 
 
 def asm_command(source, out):
@@ -995,12 +994,36 @@ def _rt_leaf_cache_prefix(exports):
     return h.hexdigest()
 
 
+_WIN64_C_CACHE = None
+
+
+def _win64_c_compiler():
+    global _WIN64_C_CACHE
+    if _WIN64_C_CACHE is not None:
+        return _WIN64_C_CACHE
+    cc = tool("cc")
+    extra = []
+    if os.name != "nt":
+        probe = subprocess.run(
+            [cc, "-S", "-x", "c", "-o", "-", "-"],
+            input="__thread int pa_probe; int get(void) { return pa_probe; }\n",
+            text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
+        if "emutls" in probe.stdout:
+            # Older MinGW GCC emits __emutls_v.* instead of native PE TLS symbols.
+            cc = "clang"
+            extra = ["--target=x86_64-w64-windows-gnu", "-fno-emulated-tls",
+                     "-Wno-ignored-attributes", "-Wno-unknown-attributes"]
+    _WIN64_C_CACHE = (cc, extra)
+    return _WIN64_C_CACHE
+
+
 def _rt_bridge_cache_prefix(asan):
     h = hashlib.sha256()
     h.update(b"rt-bridge-cache-v1\0")
     h.update(f"target={TARGET}\0os={os.name}\0asan={int(asan)}\0".encode())
     h.update(sh_modules._sha256_file(Path(__file__)).encode())
-    h.update(_rt_tool_version(tool("cc")).encode("utf-8", errors="replace"))
+    cc_name = _win64_c_compiler()[0] if TARGET == "win64" else "cc"
+    h.update(_rt_tool_version(cc_name).encode("utf-8", errors="replace"))
     for hdir in (ROOT / "runtime", ROOT / "runtime/win_shim"):
         if hdir.is_dir():
             for hdr in sorted(hdir.glob("*.h")):
@@ -1037,9 +1060,9 @@ def _build_bridge_one(work, source, asan, cache_prefix):
     obj = work / (source.stem + ".o")
     meta_path = work / (source.stem + ".bridge.json")
     if TARGET == "win64":
-        cc = tool("cc")
+        cc, extra_flags = _win64_c_compiler()
         cflags = ["-std=gnu11", "-Iruntime", "-Iruntime/win_shim", "-O2",
-                  "-fno-optimize-sibling-calls", "-mstackrealign"]
+                  "-fno-optimize-sibling-calls", "-mstackrealign", *extra_flags]
     else:
         cc = "cc"
         # Keep bridge imports independent of distro default -D_FORTIFY_SOURCE (e.g. Ubuntu __*_chk).
@@ -1214,7 +1237,7 @@ def build(work, *, use_reference=True, prefix="", asan=False):
                                          bridge_defined=bridge_defined)
     if orig_refs - renamed:
         raise ValueError(f"unresolved fallback implementations: {sorted(orig_refs - renamed)}")
-    modules = sh_modules.build_modules(work, COMPILER, run, symbols, win64=(TARGET == "win64"))
+    modules = sh_modules.build_modules(work, COMPILER, run, symbols, win64=(TARGET == "win64"), tool_fn=tool)
     if TARGET == "win64":
         candidate = work / "rt_win64_full.a"
         # `ar rcs` updates in place; start from a clean archive so stale members

@@ -1016,9 +1016,9 @@ static void gc_collect_body(int major) {
     if (gc_stats_on) gc_stats_report(0, n_set, freed, gc_now_ms() - st0);
     if (t0)
         fprintf(stderr,
-                "[gc] %s n=%zu freed=%lld live=%lld tab=%.2f trial=%.2f mark=%.2f "
+                "[gc] %s n=%llu freed=%lld live=%lld tab=%.2f trial=%.2f mark=%.2f "
                 "restore=%.2f sweep=%.2f pend=%.2f ms\n",
-                major ? "major" : "minor", n_set, (long long)freed,
+                major ? "major" : "minor", (unsigned long long)n_set, (long long)freed,
                 (long long)old_bytes, t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4,
                 t6 - t5);
 }

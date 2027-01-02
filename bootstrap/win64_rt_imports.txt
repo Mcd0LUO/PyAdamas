@@ -127,6 +127,7 @@ __imp_strtol
 __imp_tolower
 __mingw_fprintf
 __mingw_snprintf
+__mingw_vsnprintf
 _gmtime64_s
 _localtime64_s
 _lseeki64

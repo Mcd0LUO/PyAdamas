@@ -114,6 +114,20 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
         orelse = fn_new_block(f, "for.else")
     pushes_before_loop: int = f.rc_pushes
     loop_mark: list[int] = coro_loop_mark_emit(m, f)
+    bdata_slot: int = -1
+    blen_slot: int = -1
+    if kind == 2 and m.options.level >= 1 and f.is_coro == 0:
+        # Hoist immutable bytes (data, len) once before the loop so the body uses pa_bytes_at_h.
+        bdata_slot = fn_slot_new(f, IR_INT)
+        blen_slot = fn_slot_new(f, IR_INT)
+        z0: int = e_const_int(m, f, 0)
+        e_store_slot(m, f, bdata_slot, z0)
+        e_store_slot(m, f, blen_slot, z0)
+        bh_ok: int = fn_new_block(f, "for.bhdr")
+        e_branch(m, f, e_cmp(m, f, "ne", it, z0), bh_ok, cond)
+        fn_switch(f, bh_ok)
+        e_store_slot(m, f, bdata_slot, e_field_get(m, f, it, 24, IR_INT))
+        e_store_slot(m, f, blen_slot, e_field_get(m, f, it, 8, IR_INT))
     e_jump(m, f, cond)
     fn_switch(f, cond)
     m.cur_line = n.line
@@ -149,7 +163,12 @@ def gen_for_seq_iter(m: IrMod, f: IrFn, env: Env, n: Node, tg: Node, it: int,
     elif kind == 0 or kind == 3:
         ev = e_index_get(m, f, sv, iv, ety)
     elif kind == 2:
-        ev = e_call_rt(m, f, "pa_bytes_at", IR_INT, [sv, iv])
+        if bdata_slot >= 0:
+            ev = e_call_rt(m, f, "pa_bytes_at_h", IR_INT,
+                           [sv, iv, e_load_slot(m, f, bdata_slot, IR_INT),
+                            e_load_slot(m, f, blen_slot, IR_INT)])
+        else:
+            ev = e_call_rt(m, f, "pa_bytes_at", IR_INT, [sv, iv])
     else:
         curp: int = e_slot_addr(m, f, cp)
         ev = e_call_rt(m, f, "pa_str_char_at_cursor", IR_STR, [sv, iv, curp])

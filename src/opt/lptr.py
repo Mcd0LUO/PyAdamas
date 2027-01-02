@@ -56,11 +56,11 @@ def lptr_set_base(ins: IRInst, tv: int) -> None:
     ir_inst_rebuild(ins)
 
 
-# This specialization uses only the first latch and orders loops by body size.
+# Merge all natural-loop latches sharing header h and order loops by body size.
 def lptr_find_loops(succ: list[list[int]], pred: list[list[int]], reach: list[int],
                     dom: list[list[int]], nb: int) -> list[list[int]]:
     loops: list[list[int]] = []
-    seen: list[int] = ir_zero_list(nb)
+    hdr_idx: list[int] = ir_minus_list(nb)
     n: int = 0
     while n < nb:
         if reach[n] == 1:
@@ -68,16 +68,21 @@ def lptr_find_loops(succ: list[list[int]], pred: list[list[int]], reach: list[in
             while k < len(succ[n]):
                 h: int = succ[n][k]
                 if ir_dominates(dom, h, n):
-                    if seen[h] == 0:
-                        seen[h] = 1
-                        body: list[int] = ir_zero_list(nb)
-                        ir_add_latch(pred, h, n, body)
-                        entry: list[int] = [h]
-                        b: int = 0
-                        while b < nb:
-                            entry.append(body[b])
-                            b += 1
-                        loops.append(entry)
+                    hi: int = hdr_idx[h]
+                    if hi < 0:
+                        ent: list[int] = ir_zero_list(nb + 1)
+                        ent[0] = h
+                        hdr_idx[h] = len(loops)
+                        loops.append(ent)
+                    else:
+                        ent = loops[hi]
+                    body: list[int] = ir_zero_list(nb)
+                    ir_add_latch(pred, h, n, body)
+                    b: int = 0
+                    while b < nb:
+                        if body[b] == 1:
+                            ent[1 + b] = 1
+                        b += 1
                 k += 1
         n += 1
     # Sort by ascending body size, then header block index.

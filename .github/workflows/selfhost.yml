@@ -37,7 +37,7 @@ jobs:
             zlib1g-dev
 
       - name: Cache bootstrap seeds
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pyadamas/seeds
           key: linux-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock') }}
@@ -177,7 +177,7 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value ("PATH=$bin;$orig")
 
       - name: Cache bootstrap seeds
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/AppData/Local/PyAdamas/seeds
           key: windows-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock') }}
@@ -239,7 +239,7 @@ jobs:
             binutils-mingw-w64-x86-64
 
       - name: Cache bootstrap seeds
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/pyadamas/seeds
           key: linux-pyadamas-seeds-${{ hashFiles('bootstrap/seed.lock') }}
@@ -250,10 +250,11 @@ jobs:
           CXX: /nonexistent-compiler
         run: |
           bash tools/checkall.sh --dev --jobs "$(nproc)"
-          cmake --build build/native --target pyadamas_rt_win64
+          cmake -S . -B build/win-cross -G Ninja -DPYADAMAS_TARGET=win64
+          cmake --build build/win-cross --target pyadamas_rt_win64
 
       - name: Cross-compile and check Win64 target
         env:
           PYADAMAS_BIN: build/native/pyadamas
-          PYADAMAS_WIN64_RT: build/native/rt_win64_full.a
+          PYADAMAS_WIN64_RT: build/win-cross/rt_win64_full.a
         run: bash tools/check_win64_target.sh

@@ -751,20 +751,15 @@ def gen_bin_u64(st: EmitState, f: Func, ins: Inst, bop: int) -> None:
     elif bop == BIN_SHR:
         emit2(st, "movq", sb, "%rcx")
         emit2(st, "shrq", "%cl", "%rax")
-    elif bop == BIN_DIV:
+    elif bop == BIN_DIV or bop == BIN_FLOORDIV:
         if pow2_const:
             emit_imm_i(st, "shrq", pow2_log2_i(cdiv), "%rax")
-        else:
-            gen_udiv64(st, f, ins)
-    elif bop == BIN_FLOORDIV:
-        if pow2_const:
-            emit_imm_i(st, "shrq", pow2_log2_i(cdiv), "%rax")
-        else:
+        elif not (sv[0] == 1 and cdiv > 1 and emit_udiv64_const(st, bop, cdiv) == 1):
             gen_udiv64(st, f, ins)
     elif bop == BIN_MOD:
         if pow2_const:
             emit_imm_i(st, "andq", cdiv - 1, "%rax")
-        else:
+        elif not (sv[0] == 1 and cdiv > 1 and emit_udiv64_const(st, bop, cdiv) == 1):
             gen_udiv64(st, f, ins)
             emit2(st, "movq", "%rdx", "%rax")
     elif bop == BIN_POW:

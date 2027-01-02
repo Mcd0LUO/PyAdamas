@@ -1074,7 +1074,8 @@ def _write_json_atomic(path, payload):
     os.replace(tmp_path, path)
 
 
-def _shared_module_key_prefix(compiler, run_fn, win64):
+def _shared_module_key_prefix(compiler, run_fn, win64, tool_fn=None):
+    resolve = tool_fn or (lambda n: n)
     h = hashlib.sha256()
     h.update(b"rt-mod-cache-v1\0")
     h.update(f"win64={int(win64)}\0os={os.name}\0".encode())
@@ -1085,7 +1086,7 @@ def _shared_module_key_prefix(compiler, run_fn, win64):
         h.update(b"\0")
         h.update(_sha256_file(cpya).encode())
     try:
-        cc_ver = run_fn("cc", "--version")
+        cc_ver = run_fn(resolve("cc"), "--version")
         h.update(cc_ver.splitlines()[0].encode("utf-8", errors="replace"))
     except (OSError, subprocess.SubprocessError, IndexError):
         pass
@@ -1116,7 +1117,8 @@ def _mod_jobs():
     return max(1, min(8, os.cpu_count() or 1))
 
 
-def compile_module(work, spec, run_fn, symbols_fn, win64=False, cache_prefix=None):
+def compile_module(work, spec, run_fn, symbols_fn, win64=False, cache_prefix=None, tool_fn=None):
+    resolve = tool_fn or (lambda n: n)
     source = spec["source"]
     exports = spec["exports"]
     bss_globals = spec.get("bss_globals", ())
@@ -1148,7 +1150,7 @@ def compile_module(work, spec, run_fn, symbols_fn, win64=False, cache_prefix=Non
         ptr_aliases=spec.get("ptr_aliases", ()),
     )
     staged_obj = work / (source.stem + ".mod.o.tmp")
-    run_fn("cc", "-c", "-x", "assembler", "-", "-o", staged_obj, data=asm_text)
+    run_fn(resolve("cc"), "-c", "-x", "assembler", "-", "-o", staged_obj, data=asm_text)
 
     objcopy_args = []
     for public, mangled in rename_map.items():
@@ -1167,7 +1169,7 @@ def compile_module(work, spec, run_fn, symbols_fn, win64=False, cache_prefix=Non
         if "_setjmp" in pre_undef:
             objcopy_args.extend(["--redefine-sym", "_setjmp=pa_win_setjmp"])
     if objcopy_args:
-        run_fn("objcopy", *objcopy_args, staged_obj)
+        run_fn(resolve("objcopy"), *objcopy_args, staged_obj)
 
     allowed = MODULE_ALLOWED_IMPORTS | WIN64_MODULE_IMPORTS if win64 else MODULE_ALLOWED_IMPORTS
     undef = {row[0] for row in symbols_fn(staged_obj, "-u")}
@@ -1181,17 +1183,17 @@ def compile_module(work, spec, run_fn, symbols_fn, win64=False, cache_prefix=Non
     return mod_obj, False
 
 
-def build_modules(work, compiler, run_fn, symbols_fn, win64=False):
+def build_modules(work, compiler, run_fn, symbols_fn, win64=False, tool_fn=None):
     t0 = time.monotonic()
-    prefix = _shared_module_key_prefix(compiler, run_fn, win64)
+    prefix = _shared_module_key_prefix(compiler, run_fn, win64, tool_fn=tool_fn)
     specs = [{**spec, "_compiler": compiler} for spec in RUNTIME_MODULES]
     jobs = min(_mod_jobs(), max(1, len(specs)))
     if jobs <= 1:
-        results = [compile_module(work, spec, run_fn, symbols_fn, win64=win64, cache_prefix=prefix)
+        results = [compile_module(work, spec, run_fn, symbols_fn, win64=win64, cache_prefix=prefix, tool_fn=tool_fn)
                    for spec in specs]
     else:
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            futures = [pool.submit(compile_module, work, spec, run_fn, symbols_fn, win64, prefix)
+            futures = [pool.submit(compile_module, work, spec, run_fn, symbols_fn, win64, prefix, tool_fn)
                        for spec in specs]
             results = [fut.result() for fut in futures]
     hits = sum(1 for _, hit in results if hit)

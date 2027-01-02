@@ -974,6 +974,42 @@ def emit_nn_mulhi(st: EmitState, mode: int, sa: str, d: int, mg: list[int]) -> i
         emit2(st, "movq", sa, "%rax")
         emit2(st, "subq", "%rdx", "%rax")
     return 1
+
+
+def emit_udiv64_const(st: EmitState, bop: int, d: int) -> int:
+    # Full-range u64 constant div/mod via Hacker's Delight 65-bit magic:
+    # q = mulhu(x, m_lo); res = (((x - q) >> 1) + q) >> (L - 1).
+    mg: list[int] = udiv_magic(d)
+    if mg[0] == 0:
+        return 0
+    mp: int = mg[1]
+    L: int = mg[2]
+    emit2(st, "movq", "%rax", "%r10")
+    if st.abi.gnu_cfi == 1:
+        lab: str = emit_ro_const64(st, mp)
+        emit1(st, "mulq", lab + "(%rip)")
+    else:
+        emit1(st, "movabsq", "$" + hex64_16(mp) + ", %rcx")
+        emit1(st, "mulq", "%rcx")
+    emit2(st, "movq", "%r10", "%rcx")
+    emit2(st, "subq", "%rdx", "%rcx")
+    emit_imm_i(st, "shrq", 1, "%rcx")
+    emit2(st, "addq", "%rdx", "%rcx")
+    if L > 1:
+        emit_imm_i(st, "shrq", L - 1, "%rcx")
+    if bop != BIN_MOD:
+        emit2(st, "movq", "%rcx", "%rax")
+        return 1
+    if d <= 2147483647:
+        emit_imm_i(st, "imulq", d, "%rcx")
+    else:
+        emit1(st, "movabsq", "$" + hex64_16(d) + ", %rax")
+        emit2(st, "imulq", "%rax", "%rcx")
+    emit2(st, "subq", "%rcx", "%r10")
+    emit2(st, "movq", "%r10", "%rax")
+    return 1
+
+
 def gen_vcall_static(st: EmitState, f: Func, ins: Inst) -> None:
     # VCallStatic: self (uses[0]) is used only for vtable lookup; args start at uses[1].
     types: list[str] = []

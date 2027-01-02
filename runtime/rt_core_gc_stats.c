@@ -76,10 +76,11 @@ void gc_stats_report(int major, size_t n_set, int64_t freed, double ms) {
         gc_stat_cons_bytes_total[i] += gc_cons_bytes[i];
     }
     fprintf(stderr,
-            "[gcstats] #%lld %s %.3fms set=%zu freed=%lld live_objs=%zu "
+            "[gcstats] #%lld %s %.3fms set=%llu freed=%lld live_objs=%llu "
             "live_bytes=%lld\n",
-            (long long)gc_stat_runs, major ? "major" : "minor", ms, n_set,
-            (long long)freed, gc_tracked_count, (long long)old_bytes);
+            (long long)gc_stat_runs, major ? "major" : "minor", ms,
+            (unsigned long long)n_set, (long long)freed,
+            (unsigned long long)gc_tracked_count, (long long)old_bytes);
     fprintf(stderr,
             "[gcstats]   roots frames=%lld slots=%lld temp_words=%lld/%lld "
             "reg_words=%lld mask=%s\n",

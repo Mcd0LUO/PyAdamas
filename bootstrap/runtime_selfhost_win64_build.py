@@ -10,12 +10,6 @@ import build as bootstrap_build  # noqa: E402
 import runtime_selfhost as pilot  # noqa: E402
 
 
-def win64_seed(pin):
-    if "win64_seed_file" in pin and "win64_seed_sha256" in pin:
-        return pin["win64_seed_file"], pin["win64_seed_sha256"]
-    return bootstrap_build.host_seed(pin)
-
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build-dir", type=Path, required=True)
@@ -25,7 +19,7 @@ def main():
     pin = bootstrap_build.seed_info()
     source = bootstrap_build.ensure_source_seed(bootstrap_build.CURRENT)
     seed, _, _ = bootstrap_build.ensure_seed(
-        source, args.build_dir / "bootstrap/seed-cache", win64_seed(pin)[1],
+        source, args.build_dir / "bootstrap/seed-cache", bootstrap_build.host_seed(pin)[1],
         "seed.exe" if os.name == "nt" else "seed")
     pilot.NATIVE = args.build_dir
     pilot.COMPILER = seed
