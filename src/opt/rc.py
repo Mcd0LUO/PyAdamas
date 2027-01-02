@@ -157,65 +157,65 @@ def rc_mark_elide_function(f: IRFunc) -> int:
     nv: int = ir_func_vreg_count(f)
     if nv == 0:
         return 0
-    uses: list[int] = []
-    i: int = 0
-    while i < nv:
-        uses.append(0)
-        i += 1
-    bi: int = 0
-    while bi < len(f.blocks):
-        insts: list[IRInst] = f.blocks[bi].insts
-        ii: int = 0
-        while ii < len(insts):
-            k: int = 0
-            while k < len(insts[ii].uses):
-                v: int = insts[ii].uses[k]
+    uses: list[int] = ir_zero_list(nv)
+    for block in f.blocks:
+        for ins in block.insts:
+            for v in ins.uses:
                 if v >= 0 and v < nv:
                     uses[v] += 1
-                k += 1
-            ii += 1
-        bi += 1
     deleted: int = 0
-    bi = 0
-    while bi < len(f.blocks):
-        ins: list[IRInst] = f.blocks[bi].insts
-        if len(ins) < 3:
-            bi += 1
+    for block in f.blocks:
+        insts: list[IRInst] = block.insts
+        if len(insts) < 2:
             continue
-        i = 0
-        while i + 2 < len(ins):
-            a: IRInst = ins[i]
-            if (a.op == "call.rt" and rc_rt_name(a) == RC_RT_MARK and a.dst >= 0 and
-                    a.dst < nv and uses[a.dst] == 1):
-                j: int = i + 1
-                ok: bool = True
-                while j < len(ins):
-                    c: IRInst = ins[j]
-                    if c.dst == a.dst:
-                        ok = False
-                        break
-                    if c.op == "call.rt":
-                        nm: str = rc_rt_name(c)
-                        if nm == RC_RT_CLEANUP:
-                            if rc_arg_count(c) == 1 and rc_single_arg(c) == a.dst:
-                                ins.pop(j)
-                                ins.pop(i)
-                                deleted += 1
-                                if i > 0:
-                                    i -= 1
-                            else:
-                                ok = False
-                            break
-                        if (nm == RC_RT_TEMP or nm == RC_RT_TEMP_UNKNOWN or
-                                nm == RC_RT_TEMP_TAKE):
-                            ok = False
-                            break
-                    j += 1
-                if ok and j < len(ins):
-                    i += 1
-                    continue
-            i += 1
-        bi += 1
+        drop: list[int] = ir_zero_list(len(insts))
+        mark_idx: list[int] = []
+        mark_dst: list[int] = []
+        block_deleted: int = 0
+        idx: int = 0
+        while idx < len(insts):
+            ins: IRInst = insts[idx]
+            d: int = ins.dst
+            if d >= 0 and len(mark_dst) > 0:
+                k: int = len(mark_dst) - 1
+                while k >= 0:
+                    if mark_dst[k] == d:
+                        mark_idx.pop(k)
+                        mark_dst.pop(k)
+                    k -= 1
+            if ins.op == "call.rt":
+                nm: str = rc_rt_name(ins)
+                if nm == RC_RT_MARK:
+                    if d >= 0 and d < nv and uses[d] == 1:
+                        mark_idx.append(idx)
+                        mark_dst.append(d)
+                    else:
+                        mark_idx = []
+                        mark_dst = []
+                elif nm == RC_RT_CLEANUP:
+                    if (len(mark_dst) > 0 and rc_arg_count(ins) == 1 and
+                            rc_single_arg(ins) == mark_dst[len(mark_dst) - 1]):
+                        drop[mark_idx.pop()] = 1
+                        mark_dst.pop()
+                        drop[idx] = 1
+                        block_deleted += 1
+                    else:
+                        mark_idx = []
+                        mark_dst = []
+                elif (nm == RC_RT_TEMP or nm == RC_RT_TEMP_UNKNOWN or
+                      nm == RC_RT_TEMP_TAKE):
+                    mark_idx = []
+                    mark_dst = []
+            idx += 1
+        if block_deleted > 0:
+            keep: list[IRInst] = []
+            idx = 0
+            while idx < len(insts):
+                if drop[idx] == 0:
+                    keep.append(insts[idx])
+                idx += 1
+            block.insts = keep
+            deleted += block_deleted
     return deleted
 
 
