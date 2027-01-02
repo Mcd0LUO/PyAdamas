@@ -428,16 +428,18 @@ def gen_super_vcall(st: EmitState, m: Module, f: Func, ins: Inst) -> None:
     emit2(st, "leaq", ".Lstr" + str(qi) + "(%rip)", st.abi.arg_int[1])
     emit2(st, "movq", "$" + str(slot), st.abi.arg_int[2])
     emit2(st, "leaq", ".Lstr" + str(ni) + "(%rip)", st.abi.arg_int[3])
-    # pa_super_lookup clobbers caller-saved xmm8-15; spill/reload promoted fp args around lookup.
+    # pa_super_lookup clobbers caller-saved xmm8-15 on SysV and xmm4 on Win64; skip callee-saved XMMs.
     k: int = 0
     while k < len(f.fp_slots):
-        emit2(st, "movsd", f.slot_reg[f.fp_slots[k]], fpslot_smem(f, f.fp_slots[k]))
+        if f.slot_reg[f.fp_slots[k]] not in f.saved_xmms:
+            emit2(st, "movsd", f.slot_reg[f.fp_slots[k]], fpslot_smem(f, f.fp_slots[k]))
         k += 1
     emit_machine_call(st, "pa_super_lookup")
     emit2(st, "movq", "%rax", "%r11")
     k = 0
     while k < len(f.fp_slots):
-        emit2(st, "movsd", fpslot_smem(f, f.fp_slots[k]), f.slot_reg[f.fp_slots[k]])
+        if f.slot_reg[f.fp_slots[k]] not in f.saved_xmms:
+            emit2(st, "movsd", fpslot_smem(f, f.fp_slots[k]), f.slot_reg[f.fp_slots[k]])
         k += 1
     # Call args are uses[1:]; types[0] reserves lookup self, so uses[k] (k>=2) matches locs[k-1].
     types: list[str] = []

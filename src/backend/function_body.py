@@ -417,6 +417,14 @@ def emit_func(st: EmitState, m: Module, f: Func) -> None:
             emit2(st, "subq", "$" + str(f.pad), "%rsp")
             cfa = 8 + 8 * f.n_saved + f.pad
             abi_func_alloc(st, f.pad, cfa)
+        if st.abi.win64 == 1 and len(f.saved_xmms) > 0:
+            xi: int = 0
+            while xi < len(f.saved_xmms):
+                xr: str = f.saved_xmms[xi]
+                xoff: int = f.xmm_save_off + 16 * xi
+                emit2(st, "movdqa", xr, str(xoff) + "(%rsp)")
+                emit(st, "\t.seh_savexmm " + xr + ", " + str(xoff))
+                xi += 1
         abi_seh_endprolog(st)
         # Clear tag area (UNK=0) after frame allocation and before slot zeroing.
         w: int = 0

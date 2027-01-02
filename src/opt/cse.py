@@ -733,6 +733,140 @@ def cse_run_function(f: IRFunc) -> int:
     return deleted
 
 
+def cse_slot_load_def(insts: list[IRInst], limit: int, v: int) -> tuple[int, int]:
+    # Returns (def_pos, slot_idx) if v is defined by load.slot in insts[:limit], else (-1, -1).
+    k: int = limit - 1
+    while k >= 0:
+        ins: IRInst = insts[k]
+        if ins.dst == v:
+            if ins.op == "load.slot" and ins.operands.slot >= 0:
+                return (k, ins.operands.slot)
+            return (-1, -1)
+        k -= 1
+    return (-1, -1)
+
+
+def cse_bytes_pair_clean(insts: list[IRInst], start: int, end: int, sb: int, si: int) -> bool:
+    k: int = start
+    while k < end:
+        ins: IRInst = insts[k]
+        op: str = ins.op
+        if op == "store.slot" and (ins.operands.slot == sb or ins.operands.slot == si):
+            return False
+        if op in ("call", "call.direct", "call.extern", "vcall", "vcall.static",
+                  "super.vcall", "setjmp", "gen.yield", "gen.await", "raise"):
+            return False
+        if op == "call.rt" and (ins.rw_slot == sb or ins.rw_slot == si):
+            return False
+        if op == "call.rt" and ins.operands.symbol != "pa_bytes_at":
+            return False
+        k += 1
+    return True
+
+
+def cse_bytes_at_pred_forward(f: IRFunc) -> int:
+    # Forward pa_bytes_at(b_slot, i_slot) from all predecessors into a successor
+    # block (e.g. rotated `while b[i] != K:` header/latch into loop body).
+    nb: int = len(f.blocks)
+    ns: int = len(f.slot_tys)
+    if nb < 2 or ns < 2:
+        return 0
+    if ir_func_has_handlers(f) == 1 or cse_has_eh_markers(f):
+        return 0
+    for blk in f.blocks:
+        for ins in blk.insts:
+            if ins.op == "slot.addr":
+                return 0
+    succ: list[list[int]] = cse_succ(f)
+    pred: list[list[int]] = []
+    bi: int = 0
+    while bi < nb:
+        pred.append([])
+        bi += 1
+    bi = 0
+    while bi < nb:
+        for t in succ[bi]:
+            if bi not in pred[t]:
+                pred[t].append(bi)
+        bi += 1
+    changed: int = 0
+    bi = 1
+    while bi < nb and changed < 16:
+        ps: list[int] = pred[bi]
+        if len(ps) == 0 or len(ps) > 4 or bi in ps:
+            bi += 1
+            continue
+        binsts: list[IRInst] = f.blocks[bi].insts
+        # Locate first pa_bytes_at(load sb, load si) near top of bi with no intervening writes/calls.
+        b_idx: int = -1
+        sb: int = -1
+        si: int = -1
+        k: int = 0
+        while k < len(binsts):
+            ins: IRInst = binsts[k]
+            op: str = ins.op
+            if (op == "call.rt" and ins.operands.symbol == "pa_bytes_at" and
+                    len(ins.uses) == 2 and ins.dst >= 0):
+                pb, sb_cand = cse_slot_load_def(binsts, k, ins.uses[0])
+                pi, si_cand = cse_slot_load_def(binsts, k, ins.uses[1])
+                if (pb >= 0 and pi >= 0 and sb_cand < ns and si_cand < ns and
+                        f.slot_tys[sb_cand] == "bytes" and f.slot_tys[si_cand] == "int" and
+                        cse_bytes_pair_clean(binsts, 0, k, sb_cand, si_cand)):
+                    b_idx = k
+                    sb = sb_cand
+                    si = si_cand
+                    break
+            if op in ("call", "call.direct", "call.rt", "call.extern", "vcall",
+                      "vcall.static", "super.vcall", "setjmp", "store.slot"):
+                break
+            k += 1
+        if b_idx < 0:
+            bi += 1
+            continue
+        # Verify every predecessor computes pa_bytes_at(sb, si) without later modifying sb/si.
+        p_sites: list[tuple[int, int, int]] = []
+        all_ok: bool = True
+        for p in ps:
+            pinsts: list[IRInst] = f.blocks[p].insts
+            found_p: int = -1
+            found_dst: int = -1
+            j: int = len(pinsts) - 1
+            while j >= 0:
+                pj: IRInst = pinsts[j]
+                if (pj.op == "call.rt" and pj.operands.symbol == "pa_bytes_at" and
+                        len(pj.uses) == 2 and pj.dst >= 0):
+                    ppb, psb = cse_slot_load_def(pinsts, j, pj.uses[0])
+                    ppi, psi = cse_slot_load_def(pinsts, j, pj.uses[1])
+                    if (ppb >= 0 and ppi >= 0 and psb == sb and psi == si and
+                            cse_bytes_pair_clean(pinsts, ppb + 1, j, sb, si) and
+                            cse_bytes_pair_clean(pinsts, ppi + 1, j, sb, si) and
+                            cse_bytes_pair_clean(pinsts, j + 1, len(pinsts), sb, si)):
+                        found_p = j
+                        found_dst = pj.dst
+                        break
+                j -= 1
+            if found_p < 0:
+                all_ok = False
+                break
+            p_sites.append((p, found_p, found_dst))
+        if not all_ok:
+            bi += 1
+            continue
+        s_tmp: int = len(f.slot_tys)
+        f.slot_tys.append("int")
+        ns += 1
+        for p, p_idx, p_dst in p_sites:
+            pinsts = f.blocks[p].insts
+            p_line: int = pinsts[p_idx].line
+            st_ins: IRInst = ir_make("store.slot", -1, "", [p_dst], s_tmp, p_line)
+            pinsts.insert(p_idx + 1, st_ins)
+        b_ins: IRInst = binsts[b_idx]
+        binsts[b_idx] = ir_make("load.slot", b_ins.dst, "int", [], s_tmp, b_ins.line)
+        changed += 1
+        bi += 1
+    return changed
+
+
 def opt_pass_cse(m: IRModule) -> list[int]:
     """Eliminate redundant common subexpressions within each function in ``m``.
 
@@ -743,6 +877,7 @@ def opt_pass_cse(m: IRModule) -> list[int]:
     changed: int = 0
     for f in m.funcs:
         removed: int = cse_run_function(f)
+        removed += cse_bytes_at_pred_forward(f)
         if removed > 0:
             deleted += removed
             changed += 1

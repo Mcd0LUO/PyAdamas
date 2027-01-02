@@ -118,8 +118,12 @@ __imp__wrmdir
 __imp__wstat64
 __imp__wsystem
 __imp__wunlink
+__imp_atoi
+__imp_atol
+__imp_atoll
 __imp_isalpha
 __imp_strerror
+__imp_strtol
 __imp_tolower
 __mingw_fprintf
 __mingw_snprintf

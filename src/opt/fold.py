@@ -670,7 +670,7 @@ def opt_prop_const_globals(m: IRModule) -> int:
         ins0: IRInst = b0[ii0]
         op0: str = ins0.op
         if op0 == "const.int" and ins0.dst >= 0 and ins0.dst < env:
-            if endefs[ins0.dst] == 1 and ins0.typ == "int" and ins0.operands.immediate != "":
+            if endefs[ins0.dst] == 1 and (ins0.typ == "int" or ins0.typ == "u64") and ins0.operands.immediate != "":
                 vconst[ins0.dst] = ins0.operands.immediate
         elif op0 == "load.global":
             g0: int = ins0.operands.global_id
@@ -678,7 +678,7 @@ def opt_prop_const_globals(m: IRModule) -> int:
                 read_before[g0] = 1
         elif op0 == "store.global":
             g0 = ins0.operands.global_id
-            if (g0 >= 0 and g0 < ng and m.globals[g0].ty == "int" and
+            if (g0 >= 0 and g0 < ng and (m.globals[g0].ty == "int" or m.globals[g0].ty == "u64") and
                     store_cnt[g0] == 1 and addr_taken[g0] == 0 and
                     read_before[g0] == 0 and len(ins0.uses) == 1):
                 src0: int = ins0.uses[0]
@@ -707,11 +707,13 @@ def opt_prop_const_globals(m: IRModule) -> int:
             ii = 0
             while ii < len(insts2):
                 ins2: IRInst = insts2[ii]
-                if ins2.op == "load.global" and ins2.dst >= 0 and ins2.typ == "int":
+                if ins2.op == "load.global" and ins2.dst >= 0 and (ins2.typ == "int" or ins2.typ == "u64"):
                     g2: int = ins2.operands.global_id
-                    if g2 >= 0 and g2 < ng and gval[g2] != "":
+                    if g2 >= 0 and g2 < ng and gval[g2] != "" and ins2.typ == m.globals[g2].ty:
                         if fi != entry_fi or bi != 0 or ii > gdef_ii[g2]:
+                            orig_ty: str = ins2.typ
                             ir_set_number(ins2, ins2.dst, "const.int", gval[g2])
+                            ins2.typ = orig_ty
                             replaced += 1
                             fn_changed = 1
                 ii += 1

@@ -230,6 +230,8 @@ class Func:
         # -O2 promoted float slot indices and per-instruction live-after masks (bit j = fp_slots[j]).
         self.fp_slots: list[int] = []
         self.fp_masks: list[list[int]] = []
+        self.saved_xmms: list[str] = []
+        self.xmm_save_off: int = 0
         # Raw list data pointer bases extracted by list_data_ptr.
         self.raw_base: list[int] = []
         # Resume function (gen frame ABI: %r15 heap frame base, slots at 8*(10+s)(%r15)).

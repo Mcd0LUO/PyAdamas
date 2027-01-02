@@ -9,9 +9,17 @@ class MachineFrame:
         outgoing: int = f.out_bytes
         if abi.stack_align != 16 or abi.stack_slot != RT_WORD_BYTES or outgoing < 0 or outgoing % RT_WORD_BYTES != 0:
             raise ValueError("MachineFrame: invalid stack geometry")
-        if total < 0 or total > full_total or saved_bytes + outgoing + RT_WORD_BYTES * total > 2147483639:
+        xmm_bytes: int = 16 * len(f.saved_xmms) if abi.win64 == 1 else 0
+        if total < 0 or total > full_total or saved_bytes + outgoing + RT_WORD_BYTES * total + xmm_bytes + 16 > 2147483639:
             raise ValueError("MachineFrame: invalid frame extent")
-        locals_bytes: int = RT_WORD_BYTES * total + ((RT_WORD_BYTES - saved_bytes - outgoing - RT_WORD_BYTES * total) & 15)
+        xmm_off: int = 0
+        min_locals: int = RT_WORD_BYTES * total
+        if xmm_bytes > 0:
+            base_words: int = total - f.rec_words
+            xmm_off = (outgoing + RT_WORD_BYTES * base_words + 15) & (0 - 16)
+            min_locals = (xmm_off + xmm_bytes + RT_WORD_BYTES * f.rec_words) - outgoing
+        locals_bytes: int = min_locals + ((RT_WORD_BYTES - saved_bytes - outgoing - min_locals) & 15)
+        f.xmm_save_off = xmm_off
         pad_bytes: int = outgoing + locals_bytes
         total_bytes: int = saved_bytes + pad_bytes
         self.abi: TargetABI = abi
@@ -103,7 +111,17 @@ class MachineFrame:
             raise ValueError("MachineFrame: Win64 shadow space missing")
         # Recompute the complete layout from the verified inputs.
         saved_bytes: int = RT_WORD_BYTES * f.n_saved
-        p: int = RT_WORD_BYTES * self.total
+        xmm_bytes: int = 16 * len(f.saved_xmms) if abi.win64 == 1 else 0
+        min_p: int = RT_WORD_BYTES * self.total
+        if xmm_bytes > 0:
+            base_words_v: int = self.total - f.rec_words
+            need_off: int = (self.outgoing + RT_WORD_BYTES * base_words_v + 15) & (0 - 16)
+            if f.xmm_save_off != need_off or f.xmm_save_off % 16 != 0:
+                raise ValueError("MachineFrame: misaligned Win64 XMM save area")
+            min_p = (need_off + xmm_bytes + RT_WORD_BYTES * f.rec_words) - self.outgoing
+        elif f.xmm_save_off != 0:
+            raise ValueError("MachineFrame: unexpected Win64 XMM save offset")
+        p: int = min_p
         while ((saved_bytes + self.outgoing + p) % abi.stack_align) != RT_WORD_BYTES:
             p += RT_WORD_BYTES
         if self.locals != p:
@@ -118,7 +136,8 @@ class MachineFrame:
             raise ValueError("MachineFrame: object area mismatch")
         if self.align_pad != self.locals - RT_WORD_BYTES * self.total:
             raise ValueError("MachineFrame: alignment padding mismatch")
-        if self.align_pad < 0 or self.align_pad >= self.align:
+        extra_xmm: int = min_p - RT_WORD_BYTES * self.total
+        if self.align_pad < extra_xmm or self.align_pad >= extra_xmm + self.align:
             raise ValueError("MachineFrame: invalid alignment padding")
         if self.saved_bytes != saved_bytes:
             raise ValueError("MachineFrame: saved area mismatch")

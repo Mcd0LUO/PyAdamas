@@ -104,6 +104,12 @@ def emit_epilogue(st: EmitState, f: Func) -> None:
         else:
             emit1(st, "movq", "%rcx, " + abi_tls(st, "pa_frame_top"))
     cfa: int = f.pad + 8 * f.n_saved + 8
+    if st.abi.win64 == 1 and len(f.saved_xmms) > 0:
+        xi: int = len(f.saved_xmms) - 1
+        while xi >= 0:
+            xoff: int = f.xmm_save_off + 16 * xi
+            emit2(st, "movdqa", str(xoff) + "(%rsp)", f.saved_xmms[xi])
+            xi -= 1
     if f.pad > 0:
         emit2(st, "addq", "$" + str(f.pad), "%rsp")
         cfa -= f.pad

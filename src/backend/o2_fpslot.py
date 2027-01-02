@@ -4,14 +4,12 @@
 # Promoted float slot register pool (SysV).
 FP_SLOT_REGS: list[str] = ["%xmm8", "%xmm9", "%xmm10", "%xmm11",
                            "%xmm12", "%xmm13", "%xmm14", "%xmm15"]
-# On Win64 only xmm0-5 are volatile (xmm0-3 carry args); restrict promoted slots
-# to xmm4/xmm5 to avoid saving non-volatile XMM regs in prologue.
-WIN64_FP_SLOT_REGS: list[str] = ["%xmm4"]
+# On Win64, xmm10-xmm15 are callee-saved and unused by SIMD/fpwin/call scratch helpers.
+WIN64_FP_SLOT_REGS: list[str] = ["%xmm10", "%xmm11", "%xmm12", "%xmm13", "%xmm14", "%xmm15"]
 
 
 def fpslot_win64_pool(f: Func) -> list[str]:
-    # On Win64 promote at most 1 float slot in xmm4 so xmm3/xmm5 stay available as temps.
-    return ["%xmm4"]
+    return WIN64_FP_SLOT_REGS
 
 
 def fpslot_is_xmm(s: str) -> bool:
@@ -29,6 +27,8 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
     # -O2 float named-slot promotion and call-site spill/reload masks (no-op at -O0).
     f.fp_slots = []
     f.fp_masks = []
+    f.saved_xmms = []
+    f.xmm_save_off = 0
     if m.plan.opt2 != 1:
         return
     if f.is_gen == 1:
@@ -196,6 +196,15 @@ def o2_fpslot_analyze(m: Module, f: Func) -> None:
         f.slot_reg[hot_s[j]] = slot_pool[regi]
         fpidx[hot_s[j]] = j
         j += 1
+    if m.plan.abi.win64 == 1:
+        for xr in WIN64_FP_SLOT_REGS:
+            used_xr: bool = False
+            for sj in f.fp_slots:
+                if f.slot_reg[sj] == xr:
+                    used_xr = True
+                    break
+            if used_xr:
+                f.saved_xmms.append(xr)
     # 4. Block-level liveness restricted to promoted slots.
     use_b: list[int] = zero_list(nb)
     def_b: list[int] = zero_list(nb)
@@ -344,6 +353,8 @@ def emit_fp_homes(st: EmitState, f: Func, mask: int, restore: bool) -> None:
         if mask & (1 << i):
             slot: int = f.fp_slots[i]
             reg: str = f.slot_reg[slot]
+            if reg in f.saved_xmms:
+                continue
             home: str = fpslot_smem(f, slot)
             if restore:
                 emit2(st, "movsd", home, reg)

@@ -295,7 +295,7 @@ def machine_verify_register(f: Func, operand: MachineOperand, name: str, ty: str
     if operand.kind == "fp":
         if ty != "float" or (name not in FP_SLOT_REGS and name not in ("%xmm3", "%xmm4", "%xmm5", "%xmm6", "%xmm7")):
             raise ValueError("machine: invalid FP allocation " + name)
-        if f.plan.abi.win64 and name not in ("%xmm3", "%xmm4", "%xmm5"):
+        if f.plan.abi.win64 and name not in ("%xmm3", "%xmm4", "%xmm5") and name not in f.saved_xmms:
             raise ValueError("machine: unsaved Win64 XMM register " + name)
     elif operand.kind == "gpr":
         if name not in f.saved_regs and name not in ("%r8", "%r9") and name not in f.plan.abi.var_caller:
