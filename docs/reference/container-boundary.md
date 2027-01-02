@@ -7,7 +7,7 @@ dynamic containers must not share storage; failures must occur before any write
 and leave the original object unchanged.**
 
 Implementation: `src/lower/base.py` (alias conflicts and dynamic check codes),
-`src/lower/base_a.py` (`check_list_actual` / `coerce_declared`),
+`src/lower/coerce.py` (`check_list_actual` / `coerce_declared`),
 `src/lower/container_inference.py` (bare container annotation recognition),
 `src/lower/op.py` / `op_eq.py` (literals and parameter-entry guards),
 `src/lower/sequence_ops.py` (extend/slice bulk writes, nested descriptor strings,

@@ -20,7 +20,7 @@ class FocusTests(unittest.TestCase):
         self.enterContext(contextlib.chdir(ROOT))
 
     def test_changed_first_and_stable_family_order(self):
-        paths = ["runtime/selfhost/sort_mod.py", "src/lower/call2.py", "./tests/run/call_binding_errors.py",
+        paths = ["runtime/selfhost/sort_mod.py", "src/lower/call_bind.py", "./tests/run/call_binding_errors.py",
                  "tests/run/call_binding_errors.py"]
         expected = ["call_binding_errors", "star_argument_order", "call_keyword_conflicts",
                     "sort_nested_comparator", "sort_path_key", "sort_merge_workspace"]
@@ -80,8 +80,8 @@ class FocusTests(unittest.TestCase):
         def ok(text):
             return subprocess.CompletedProcess([], 0, text, "")
 
-        with patch.object(subprocess, "run", side_effect=[ok("src/lower/call2.py\0"),
-                    ok("tests/run/scalar_ops_strings.py\0"), ok("caller sort_helper src/lower/call2.py\n")]) as run:
+        with patch.object(subprocess, "run", side_effect=[ok("src/lower/call_bind.py\0"),
+                    ok("tests/run/scalar_ops_strings.py\0"), ok("caller sort_helper src/lower/call_bind.py\n")]) as run:
             self.assertEqual(dev.main(["dev", "affected"]), 0)
             self.assertIn("--signals", run.call_args.args[0])
         text = self.output.getvalue()

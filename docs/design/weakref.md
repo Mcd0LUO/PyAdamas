@@ -166,7 +166,7 @@ container takes can adopt it, while `_weakref_count` returns `int`.
    `pa_weak_hook` through `pa_weakref_enable()`.
 3. Expose the builtins `_weakref_new` / `_weakref_get` / `_weakref_count` in
    type checking and lowering (`src/typecheck/main.py`,
-   `src/typecheck/helpers.py`, `src/lower/builtin3.py`,
+   `src/typecheck/helpers.py`, `src/lower/builtin_reflect.py`,
    `src/shared/runtime_abi.py`); `_weakref_new` takes one or two arguments
    (payload, optional shared flag) and returns `unknown`; `_weakref_count`
    returns `int`.

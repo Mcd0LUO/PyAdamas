@@ -32,9 +32,9 @@ first-round static observations.
 
 1. **Win64 and SysV do not run the same O2 vector/fast-path set.**
    `o2_vec_try` returns 0 when `st.abi.win64 == 1`
-   (`src/backend/o2_vec2.py:976-979`), `vec_c_func_gate_ok` also rejects
+   (`src/backend/o2_vec_stream.py:976-979`), `vec_c_func_gate_ok` also rejects
    Win64 (`src/backend/o2_vec.py:207-210`), template G rejects Win64
-   explicitly (`src/backend/o2_vec3.py:358-365`), and `count_batches` does the
+   explicitly (`src/backend/o2_vec_group.py:358-365`), and `count_batches` does the
    same (`src/backend/o2a.py:568-570`). `try_digit_period` and
    `try_ascii_append` are called from this gated path and use the same gate.
    `o2_fpwin` has no Win64 rejection and works on both targets.
