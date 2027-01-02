@@ -436,9 +436,6 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
             sattr0: str = c_struct_attr_name(m, fn0)
             if sattr0 != "" and struct_find(m.semantic.c_imports, sattr0) >= 0:
                 return sattr0
-            sm_ret: str = struct_method_ret_ty(m, env, fn0)
-            if sm_ret != "":
-                return sm_ret
             attr0: str = method_attr_name(fn0)
             pcc0: int = pymodcls_expr_class(m.imports, fn0.kids[0])
             if pcc0 >= 0:
@@ -511,6 +508,9 @@ def expr_type(m: IrMod, env: Env, n: Node) -> str:
                 if attr0 == "perf_counter":
                     return IR_FLOAT
                 unsup("time." + attr0 + "()")
+            sm_ret: str = struct_method_ret_ty(m, env, fn0)
+            if sm_ret != "":
+                return sm_ret
             bty0: str = ty_opt_strip(expr_type(m, env, fn0.kids[0]))
             if bty0 == "dylib":
                 return lazy_result(m, env, n)

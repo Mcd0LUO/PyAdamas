@@ -453,7 +453,7 @@ def struct_hoist_methods(table: CDeclarations, smap: dict[str, str], body: list[
         body.append(fn_n)
 
 def struct_method_resolve(m: IrMod, env: Env, fn0: Node) -> list[str]:
-    if not is_attribute_expr(fn0) or len(fn0.kids) != 1:
+    if len(m.imports.struct_methods) == 0 or not is_attribute_expr(fn0) or len(fn0.kids) != 1:
         return ["", ""]
     attr: str = method_attr_name(fn0)
     recv: Node = fn0.kids[0]
