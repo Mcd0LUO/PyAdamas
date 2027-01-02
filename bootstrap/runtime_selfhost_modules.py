@@ -1154,9 +1154,14 @@ def compile_module(work, spec, run_fn, symbols_fn, win64=False, cache_prefix=Non
 
     objcopy_args = []
     for public, mangled in rename_map.items():
-        # Wrap sys_mod.py's pa_sys_set_args on Win64 so posix_compat.c can feed
-        # UTF-8 GetCommandLineW() arguments on non-UTF-8 ANSI codepages.
-        target = "pa_sys_set_args_raw" if (win64 and public == "pa_sys_set_args") else public
+        # Wrap sys_mod.py's pa_sys_set_args and os_system_mod.py's pa_os_environ
+        # on Win64 so posix_compat.c can feed UTF-8 GetCommandLineW() arguments
+        # and sync UTF-8 environ lazily on first os.environ access.
+        target = public
+        if win64 and public == "pa_sys_set_args":
+            target = "pa_sys_set_args_raw"
+        elif win64 and public == "pa_os_environ":
+            target = "pa_os_environ_raw"
         objcopy_args.extend(["--redefine-sym", f"{mangled}={target}", "--globalize-symbol", target])
     for pub_bss in spec.get("exported_bss", ()):
         objcopy_args.extend(["--globalize-symbol", pub_bss])

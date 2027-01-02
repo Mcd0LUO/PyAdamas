@@ -150,15 +150,28 @@ FILE* stdout;
 FILE* stderr;
 char** environ;
 
+static SRWLOCK pa_win_env_lock = SRWLOCK_INIT;
+static volatile int pa_win_env_ready = 0;
+
 static void pa_win_sync_utf8_environ(void) {
+    AcquireSRWLockExclusive(&pa_win_env_lock);
     LPWCH block = GetEnvironmentStringsW();
-    if (!block) { environ = _environ; return; }
+    if (!block) {
+        environ = _environ;
+        pa_win_env_ready = 1;
+        ReleaseSRWLockExclusive(&pa_win_env_lock);
+        return;
+    }
     size_t count = 0;
     for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
         if (*p != L'=') ++count;
     }
     char** env = (char**)malloc((count + 1) * sizeof(char*));
-    if (!env) { FreeEnvironmentStringsW(block); return; }
+    if (!env) {
+        FreeEnvironmentStringsW(block);
+        ReleaseSRWLockExclusive(&pa_win_env_lock);
+        return;
+    }
     size_t i = 0;
     for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
         if (*p == L'=') continue;
@@ -168,13 +181,26 @@ static void pa_win_sync_utf8_environ(void) {
     env[i] = NULL;
     FreeEnvironmentStringsW(block);
     environ = env;
+    pa_win_env_ready = 1;
+    ReleaseSRWLockExclusive(&pa_win_env_lock);
+}
+
+static void pa_win_ensure_utf8_environ(void) {
+    if (!pa_win_env_ready) {
+        pa_win_sync_utf8_environ();
+    }
+}
+
+extern void* pa_os_environ_raw(void);
+void* pa_os_environ(void) {
+    pa_win_ensure_utf8_environ();
+    return pa_os_environ_raw();
 }
 
 __attribute__((constructor)) static void pa_posix_compat_init(void) {
     stdin = pa_crt_stream(0);
     stdout = pa_crt_stream(1);
     stderr = pa_crt_stream(2);
-    pa_win_sync_utf8_environ();
 }
 
 char* pa_win_getenv(const char* name) __asm__("getenv");
@@ -319,7 +345,7 @@ int setenv(const char* name, const char* value, int overwrite) {
     free(wv);
     free(wn);
     if (rc != 0) { errno = EINVAL; return -1; }
-    pa_win_sync_utf8_environ();
+    if (pa_win_env_ready) pa_win_sync_utf8_environ();
     return 0;
 }
 
@@ -329,7 +355,7 @@ int unsetenv(const char* name) {
     if (!wn) return -1;
     _wputenv_s(wn, L"");
     free(wn);
-    pa_win_sync_utf8_environ();
+    if (pa_win_env_ready) pa_win_sync_utf8_environ();
     return 0;
 }
 

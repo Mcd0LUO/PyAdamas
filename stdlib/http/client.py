@@ -256,29 +256,69 @@ def parse_headers(raw_header_block: str) -> HTTPMessage:
 
 def _read_until_delim(fd: int, timeout_ms: int, buf: bytes, delim: bytes,
                       max_bytes: int) -> tuple[bytes, bytes]:
+    dlen = len(delim)
+    pos = buf.find(delim)
+    if pos >= 0:
+        return (buf[:pos], buf[pos + dlen:])
+    if len(buf) > max_bytes:
+        raise LineTooLong("header line")
+    parts: list[bytes] = []
+    total = len(buf)
+    if total > 0:
+        parts.append(buf)
+    tail = buf[total - (dlen - 1):] if dlen > 1 and total >= dlen - 1 else buf
     while True:
-        pos = buf.find(delim)
-        if pos >= 0:
-            return (buf[:pos], buf[pos + len(delim):])
-        if len(buf) > max_bytes:
-            raise LineTooLong("header line")
         chunk = _recv_some(fd, timeout_ms, _RECV_CHUNK)
         if len(chunk) == 0:
             return (b"", b"")
-        buf = buf + chunk
+        if dlen == 1:
+            cpos = chunk.find(delim)
+            if cpos >= 0:
+                if len(parts) == 0:
+                    return (chunk[:cpos], chunk[cpos + 1:])
+                parts.append(chunk[:cpos])
+                return (b"".join(parts), chunk[cpos + 1:])
+        else:
+            probe = tail + chunk
+            ppos = probe.find(delim)
+            if ppos >= 0:
+                tlen = len(tail)
+                if ppos >= tlen:
+                    cpos = ppos - tlen
+                    if len(parts) == 0:
+                        return (chunk[:cpos], chunk[cpos + dlen:])
+                    parts.append(chunk[:cpos])
+                    return (b"".join(parts), chunk[cpos + dlen:])
+                full = b"".join(parts) + chunk
+                fpos = total - tlen + ppos
+                return (full[:fpos], full[fpos + dlen:])
+            plen = len(probe)
+            tail = probe[plen - (dlen - 1):] if plen >= dlen - 1 else probe
+        parts.append(chunk)
+        total += len(chunk)
+        if total > max_bytes:
+            raise LineTooLong("header line")
 
 
 def _read_exact(fd: int, timeout_ms: int, buf: bytes, n: int) -> tuple[bytes, bytes]:
-    while len(buf) < n:
-        need = n - len(buf)
+    total = len(buf)
+    if total >= n:
+        return (buf[:n], buf[n:])
+    parts: list[bytes] = []
+    if total > 0:
+        parts.append(buf)
+    while total < n:
+        need = n - total
         if need > _RECV_CHUNK:
             need = _RECV_CHUNK
         chunk = _recv_some(fd, timeout_ms, need)
         if len(chunk) == 0:
-            raise IncompleteRead("IncompleteRead(" + str(len(buf)) + " bytes read, " +
-                                 str(n - len(buf)) + " more expected)")
-        buf = buf + chunk
-    return (buf[:n], buf[n:])
+            raise IncompleteRead("IncompleteRead(" + str(total) + " bytes read, " +
+                                 str(n - total) + " more expected)")
+        parts.append(chunk)
+        total += len(chunk)
+    full = parts[0] if len(parts) == 1 else b"".join(parts)
+    return (full[:n], full[n:])
 
 
 def _read_chunked(fd: int, timeout_ms: int, buf: bytes) -> tuple[bytes, bytes]:

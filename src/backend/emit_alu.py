@@ -745,12 +745,13 @@ def gen_bin_u64(st: EmitState, f: Func, ins: Inst, bop: int) -> None:
         emit2(st, "orq", sb, "%rax")
     elif bop == BIN_BITXOR:
         emit2(st, "xorq", sb, "%rax")
-    elif bop == BIN_SHL:
-        emit2(st, "movq", sb, "%rcx")
-        emit2(st, "shlq", "%cl", "%rax")
-    elif bop == BIN_SHR:
-        emit2(st, "movq", sb, "%rcx")
-        emit2(st, "shrq", "%cl", "%rax")
+    elif bop == BIN_SHL or bop == BIN_SHR:
+        smn: str = "shlq" if bop == BIN_SHL else "shrq"
+        if sv[0] == 1 and sv[1] >= 0 and sv[1] < 64:
+            emit_imm_i(st, smn, sv[1], "%rax")
+        else:
+            emit2(st, "movq", sb, "%rcx")
+            emit2(st, smn, "%cl", "%rax")
     elif bop == BIN_DIV or bop == BIN_FLOORDIV:
         if pow2_const:
             emit_imm_i(st, "shrq", pow2_log2_i(cdiv), "%rax")

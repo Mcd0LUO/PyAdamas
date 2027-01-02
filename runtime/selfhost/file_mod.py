@@ -720,18 +720,46 @@ def pa_file_read(f: int, n: int) -> int:
         return rt.pa_fileinst_read(f, n)
     fp = _file_check(f)
     if _rd64(f + 32) != 0:
+        if n == 0:
+            return rt.str_new_c("", 0)
+        direct_n: int = -1
+        if n > 0 and n <= 65536:
+            direct_n = n
+        else:
+            cur: int = rt.ftello(fp)
+            if cur >= 0 and rt.fseeko(fp, 0, 2) == 0:
+                end: int = rt.ftello(fp)
+                rt.fseeko(fp, cur, 0)
+                if end > cur:
+                    rem: int = end - cur
+                    direct_n = n if (n >= 0 and n < rem) else rem
+        if direct_n > 0:
+            s: int = rt.str_alloc_raw(direct_n)
+            sd: int = _rd64(s + 24)
+            got: int = rt.fread(sd, 1, direct_n, fp)
+            if got == 0:
+                rt.pa_rc_dec(s)
+                return rt.str_new_c("", 0)
+            if got * 2 < direct_n:
+                s2: int = rt.str_new_bytes(sd, got)
+                rt.pa_rc_dec(s)
+                return s2
+            _wr64(s + 8, got)
+            _wr64(s + 0, got)
+            _wr8(sd + got, 0)
+            return s
         buf = 0
         ln = 0
         cap = 0
         remain = 9223372036854775807 if n < 0 else n
-        chunk: int = rt.malloc(4096)
+        chunk: int = rt.malloc(65536)
         while remain > 0:
-            want = remain if remain < 4096 else 4096
-            got: int = rt.fread(chunk, 1, want, fp)
+            want = remain if remain < 65536 else 65536
+            got = rt.fread(chunk, 1, want, fp)
             if got == 0:
                 break
             if ln + got > cap:
-                ncap = cap if cap > 0 else 8192
+                ncap = cap if cap > 0 else 65536
                 while ncap < ln + got:
                     ncap *= 2
                 buf = rt.realloc(buf, ncap)
@@ -747,7 +775,7 @@ def pa_file_read(f: int, n: int) -> int:
                 break
         rt.free(chunk)
         if buf != 0:
-            s: int = rt.str_new_bytes(buf, ln)
+            s = rt.str_new_bytes(buf, ln)
             rt.free(buf)
         else:
             s = rt.str_new_c("", 0)

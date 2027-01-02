@@ -145,9 +145,21 @@ def _parse(fmt: str) -> _Layout:
     return lay
 
 
+_LAYOUT_CACHE: dict[str, _Layout] = {}
+
+
+def _parse_cached(fmt: str) -> _Layout:
+    if fmt in _LAYOUT_CACHE:
+        return _LAYOUT_CACHE[fmt]
+    lay = _parse(fmt)
+    if len(_LAYOUT_CACHE) < 256:
+        _LAYOUT_CACHE[fmt] = lay
+    return lay
+
+
 def calcsize(fmt: str) -> int:
     """Return the size in bytes of the format string."""
-    return _parse(fmt).size
+    return _parse_cached(fmt).size
 
 
 def _to_int(x: unknown) -> int:
@@ -357,9 +369,7 @@ def _check_int_range(code: str, v: int, size: int) -> None:
                         "' format requires 0 <= number <= 18446744073709551615")
 
 
-def pack(fmt: str, *args) -> bytes:
-    """Pack the arguments into bytes according to the format string."""
-    lay = _parse(fmt)
+def _pack_with(lay: _Layout, args: tuple[unknown, ...]) -> bytes:
     needed: int = 0
     for k in range(len(lay.codes)):
         code0 = lay.codes[k]
@@ -464,11 +474,15 @@ def pack(fmt: str, *args) -> bytes:
     return bytes(buf)
 
 
+def pack(fmt: str, *args) -> bytes:
+    """Pack the arguments into bytes according to the format string."""
+    return _pack_with(_parse_cached(fmt), args)
+
+
 # -- unpacking ----------------------------------------------------------
 
 
-def _unpack_at(fmt: str, data: bytes, offset: int) -> tuple[unknown, ...]:
-    lay = _parse(fmt)
+def _unpack_with(lay: _Layout, data: bytes, offset: int) -> tuple[unknown, ...]:
     if offset + lay.size > len(data):
         raise error("unpack requires a buffer of " + str(lay.size) + " bytes")
     vals: list[unknown] = []
@@ -526,28 +540,30 @@ def _unpack_at(fmt: str, data: bytes, offset: int) -> tuple[unknown, ...]:
     return tuple(vals)
 
 
+def _unpack_at(fmt: str, data: bytes, offset: int) -> tuple[unknown, ...]:
+    return _unpack_with(_parse_cached(fmt), data, offset)
+
+
 def unpack(fmt: str, data: bytes) -> tuple[unknown, ...]:
     """Unpack bytes according to the format string, returning a tuple."""
-    return _unpack_at(fmt, data, 0)
+    return _unpack_with(_parse_cached(fmt), data, 0)
 
 
-def unpack_from(fmt: str, data: bytes, offset: int = 0) -> tuple[unknown, ...]:
-    """Unpack starting at offset."""
-    lay = _parse(fmt)
+def _unpack_from_with(lay: _Layout, data: bytes, offset: int) -> tuple[unknown, ...]:
     if offset < 0 or offset + lay.size > len(data):
         raise error("unpack_from requires a buffer of at least "
                     + str(offset + lay.size) + " bytes for unpacking "
                     + str(lay.size) + " bytes at offset " + str(offset)
                     + " (actual buffer size is " + str(len(data)) + ")")
-    return _unpack_at(fmt, data, offset)
+    return _unpack_with(lay, data, offset)
 
 
-def iter_unpack(fmt: str, data: bytes) -> list[tuple[unknown, ...]]:
-    """Unpack record by record, returning a list of tuples.
+def unpack_from(fmt: str, data: bytes, offset: int = 0) -> tuple[unknown, ...]:
+    """Unpack starting at offset."""
+    return _unpack_from_with(_parse_cached(fmt), data, offset)
 
-    CPython returns an iterator here instead.
-    """
-    lay = _parse(fmt)
+
+def _iter_unpack_with(lay: _Layout, data: bytes) -> list[tuple[unknown, ...]]:
     if lay.size <= 0:
         raise error("cannot iteratively unpack with a struct of length 0")
     out: list[tuple[unknown, ...]] = []
@@ -556,9 +572,17 @@ def iter_unpack(fmt: str, data: bytes) -> list[tuple[unknown, ...]]:
                     + str(lay.size) + " bytes")
     off = 0
     while off + lay.size <= len(data):
-        out.append(_unpack_at(fmt, data, off))
+        out.append(_unpack_with(lay, data, off))
         off = off + lay.size
     return out
+
+
+def iter_unpack(fmt: str, data: bytes) -> list[tuple[unknown, ...]]:
+    """Unpack record by record, returning a list of tuples.
+
+    CPython returns an iterator here instead.
+    """
+    return _iter_unpack_with(_parse_cached(fmt), data)
 
 
 class Struct:
@@ -566,23 +590,25 @@ class Struct:
 
     format: str
     size: int
+    _layout: _Layout
 
     def __init__(self, format: str) -> None:
         self.format = format
-        self.size = _parse(format).size
+        self._layout = _parse_cached(format)
+        self.size = self._layout.size
 
     def pack(self, *args) -> bytes:
-        return pack(self.format, *args)
+        return _pack_with(self._layout, args)
 
     def unpack(self, buffer: bytes) -> tuple[unknown, ...]:
-        return unpack(self.format, buffer)
+        return _unpack_with(self._layout, buffer, 0)
 
     def unpack_from(self, buffer: bytes,
                     offset: int = 0) -> tuple[unknown, ...]:
-        return unpack_from(self.format, buffer, offset)
+        return _unpack_from_with(self._layout, buffer, offset)
 
     def iter_unpack(self, buffer: bytes) -> list[tuple[unknown, ...]]:
-        return iter_unpack(self.format, buffer)
+        return _iter_unpack_with(self._layout, buffer)
 
     def __repr__(self) -> str:
         return "Struct(" + repr(self.format) + ")"

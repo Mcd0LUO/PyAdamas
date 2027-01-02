@@ -49,13 +49,26 @@ class StringIO:
     """
 
     _buf: str
+    _parts: list[str]
+    _parts_len: int
     _pos: int
     _closed: bool
 
     def __init__(self, initial_value: str = "") -> None:
         self._buf = initial_value
+        self._parts = []
+        self._parts_len = 0
         self._pos = 0
         self._closed = False
+
+    def _flush_parts(self) -> None:
+        if len(self._parts) > 0:
+            if len(self._parts) == 1:
+                self._buf = self._parts[0]
+            else:
+                self._buf = "".join(self._parts)
+            self._parts = []
+            self._parts_len = 0
 
     def _check(self) -> None:
         if self._closed:
@@ -67,6 +80,7 @@ class StringIO:
 
     def read(self, size: int = -1) -> str:
         self._check()
+        self._flush_parts()
         n: int = len(self._buf)
         if self._pos >= n:
             return ""
@@ -96,6 +110,7 @@ class StringIO:
 
     def readline(self, size: int = -1) -> str:
         self._check()
+        self._flush_parts()
         n: int = len(self._buf)
         if self._pos >= n:
             return ""
@@ -128,18 +143,27 @@ class StringIO:
         n: int = len(s)
         if n == 0:
             return 0
-        buf: str = self._buf
-        bl: int = len(buf)
-        if self._pos > bl:
-            buf = buf + "\x00" * (self._pos - bl)
-            bl = self._pos
+        bl: int = self._parts_len if len(self._parts) > 0 else len(self._buf)
         if self._pos >= bl:
-            self._buf = buf + s
-        else:
-            end: int = self._pos + n
-            if end > bl:
-                end = bl
-            self._buf = buf[:self._pos] + s + buf[end:]
+            if len(self._parts) == 0 and len(self._buf) > 0:
+                self._parts.append(self._buf)
+                self._parts_len = len(self._buf)
+                self._buf = ""
+            if self._pos > bl:
+                pad: str = "\x00" * (self._pos - bl)
+                self._parts.append(pad)
+                self._parts_len += len(pad)
+            self._parts.append(s)
+            self._parts_len += n
+            self._pos += n
+            return n
+        self._flush_parts()
+        buf: str = self._buf
+        bl = len(buf)
+        end: int = self._pos + n
+        if end > bl:
+            end = bl
+        self._buf = buf[:self._pos] + s + buf[end:]
         self._pos += n
         return n
 
@@ -160,7 +184,7 @@ class StringIO:
         if whence == 1:
             base = self._pos
         elif whence == 2:
-            base = len(self._buf)
+            base = self._parts_len if len(self._parts) > 0 else len(self._buf)
         p: int = base + offset
         if p < 0:
             raise ValueError("Negative seek position " + str(p))
@@ -173,6 +197,7 @@ class StringIO:
 
     def truncate(self, size: int = -2147483648) -> int:
         self._check()
+        self._flush_parts()
         s: int = size
         if size == -2147483648:
             s = self._pos
@@ -210,6 +235,7 @@ class StringIO:
 
     def getvalue(self) -> str:
         self._check()
+        self._flush_parts()
         return self._buf
 
     def __enter__(self) -> StringIO:
@@ -224,13 +250,26 @@ class BytesIO:
     """In-memory binary stream, StringIO's contract backed by bytes."""
 
     _buf: bytes
+    _parts: list[bytes]
+    _parts_len: int
     _pos: int
     _closed: bool
 
     def __init__(self, initial_value: bytes = b"") -> None:
         self._buf = initial_value
+        self._parts = []
+        self._parts_len = 0
         self._pos = 0
         self._closed = False
+
+    def _flush_parts(self) -> None:
+        if len(self._parts) > 0:
+            if len(self._parts) == 1:
+                self._buf = self._parts[0]
+            else:
+                self._buf = b"".join(self._parts)
+            self._parts = []
+            self._parts_len = 0
 
     def _check(self) -> None:
         if self._closed:
@@ -242,6 +281,7 @@ class BytesIO:
 
     def read(self, size: int = -1) -> bytes:
         self._check()
+        self._flush_parts()
         n: int = len(self._buf)
         if self._pos >= n:
             return b""
@@ -254,6 +294,7 @@ class BytesIO:
 
     def readline(self, size: int = -1) -> bytes:
         self._check()
+        self._flush_parts()
         n: int = len(self._buf)
         if self._pos >= n:
             return b""
@@ -286,18 +327,27 @@ class BytesIO:
         n: int = len(s)
         if n == 0:
             return 0
-        buf: bytes = self._buf
-        bl: int = len(buf)
-        if self._pos > bl:
-            buf = buf + b"\x00" * (self._pos - bl)
-            bl = self._pos
+        bl: int = self._parts_len if len(self._parts) > 0 else len(self._buf)
         if self._pos >= bl:
-            self._buf = buf + s
-        else:
-            end: int = self._pos + n
-            if end > bl:
-                end = bl
-            self._buf = buf[:self._pos] + s + buf[end:]
+            if len(self._parts) == 0 and len(self._buf) > 0:
+                self._parts.append(self._buf)
+                self._parts_len = len(self._buf)
+                self._buf = b""
+            if self._pos > bl:
+                pad: bytes = b"\x00" * (self._pos - bl)
+                self._parts.append(pad)
+                self._parts_len += len(pad)
+            self._parts.append(s)
+            self._parts_len += n
+            self._pos += n
+            return n
+        self._flush_parts()
+        buf: bytes = self._buf
+        bl = len(buf)
+        end: int = self._pos + n
+        if end > bl:
+            end = bl
+        self._buf = buf[:self._pos] + s + buf[end:]
         self._pos += n
         return n
 
@@ -315,7 +365,7 @@ class BytesIO:
         if whence == 1:
             base = self._pos
         elif whence == 2:
-            base = len(self._buf)
+            base = self._parts_len if len(self._parts) > 0 else len(self._buf)
         p: int = base + offset
         if p < 0:
             raise ValueError("Negative seek position " + str(p))
@@ -328,6 +378,7 @@ class BytesIO:
 
     def truncate(self, size: int = -2147483648) -> int:
         self._check()
+        self._flush_parts()
         s: int = size
         if size == -2147483648:
             s = self._pos
@@ -365,6 +416,7 @@ class BytesIO:
 
     def getvalue(self) -> bytes:
         self._check()
+        self._flush_parts()
         return self._buf
 
     def __enter__(self) -> BytesIO:

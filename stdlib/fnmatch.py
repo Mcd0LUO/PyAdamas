@@ -89,6 +89,9 @@ def translate(pat: str) -> str:
     return "(?s:" + "".join(parts) + ")\\Z"
 
 
+_TRANS_CACHE: dict[str, str] = {}
+
+
 def _compile(pat: str):
     """Compile a pattern with '^' prepended as the start anchor.
 
@@ -97,7 +100,12 @@ def _compile(pat: str):
     here rather than in translate(), and _fullmatch closes the end explicitly
     with m.end().
     """
-    return re.compile("^" + translate(pat))
+    if pat in _TRANS_CACHE:
+        return re.compile(_TRANS_CACHE[pat])
+    rx: str = "^" + translate(pat)
+    if len(_TRANS_CACHE) < 256:
+        _TRANS_CACHE[pat] = rx
+    return re.compile(rx)
 
 
 def _fullmatch(p, name: str) -> bool:
