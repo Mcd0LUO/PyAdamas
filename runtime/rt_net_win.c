@@ -280,10 +280,471 @@ static void net_win_leave_nb(SOCKET s, int entered) {
 }
 
 /* Best-effort non-inheritable handle matching POSIX CLOEXEC. */
+#define NET_WIN_RBUF_MIN (8 * 1024)
+#define NET_WIN_RBUF_CAP (64 * 1024)
+#define NET_WIN_SBUF_MIN (8 * 1024)
+#define NET_WIN_SBUF_CAP (64 * 1024)
+
+typedef struct {
+    SRWLOCK lock;
+    _Atomic int refs;
+    int dead;
+    char* data;
+    int cap;
+    int len;
+    int off;
+    int eof;
+    int grow;
+} NetWinRbuf;
+
+/* M=1 per-fd send coalescing buffer (mirrors POSIX NetSbuf in rt_net.c). */
+typedef struct NetWinSbuf {
+    char* data;
+    int cap;
+    int off;
+    int len;
+    int grow;
+    SOCKET sock;
+    int listed;
+    int refs;
+    int dead;
+    struct NetWinSbuf* prev;
+    struct NetWinSbuf* next;
+} NetWinSbuf;
+
+typedef struct {
+    SOCKET sock;
+    uint8_t used;
+    uint8_t sb_hot;
+    NetWinRbuf* rb;
+    NetWinSbuf* sb;
+} NetWinRbEntry;
+
+static SRWLOCK net_win_rb_lock = SRWLOCK_INIT;
+static NetWinRbEntry* net_win_rb_tab = NULL;
+static size_t net_win_rb_len = 0;
+static size_t net_win_rb_cap = 0;
+static int net_win_recvbuf_cached = -1;
+static int net_win_sndbuf_cached = -1;
+static NetWinSbuf* net_win_sbuf_pending = NULL;
+static int net_win_sbuf_pending_n = 0;
+static int net_win_sbuf_flush_depth = 0;
+
+static int net_win_recvbuf_on(void) {
+    if (net_win_recvbuf_cached < 0) {
+        const char* v = getenv("PYADAMAS_NET_WIN_RECVBUF");
+        net_win_recvbuf_cached = (v && v[0] == '0' && v[1] == '\0') ? 0 : 1;
+    }
+    return net_win_recvbuf_cached;
+}
+
+static int net_win_sndbuf_env_on(void) {
+    if (net_win_sndbuf_cached < 0) {
+        const char* v = getenv("PYADAMAS_NET_SNDBUF");
+        net_win_sndbuf_cached = !(v && v[0] == '0' && v[1] == '\0');
+    }
+    return net_win_sndbuf_cached;
+}
+
+static int net_win_sndbuf_on(void) {
+    return net_win_sndbuf_env_on() && !pa_mt_concurrent_flag &&
+           pa_vt_active() && net_win_fastio();
+}
+
+static void net_win_sbuf_unpend(NetWinSbuf* sb) {
+    if (!sb->listed) return;
+    if (sb->prev) sb->prev->next = sb->next;
+    else net_win_sbuf_pending = sb->next;
+    if (sb->next) sb->next->prev = sb->prev;
+    sb->prev = sb->next = NULL;
+    sb->listed = 0;
+    net_win_sbuf_pending_n--;
+}
+
+static void net_win_sbuf_pend(NetWinSbuf* sb) {
+    if (sb->listed) return;
+    sb->prev = NULL;
+    sb->next = net_win_sbuf_pending;
+    if (net_win_sbuf_pending) net_win_sbuf_pending->prev = sb;
+    net_win_sbuf_pending = sb;
+    sb->listed = 1;
+    net_win_sbuf_pending_n++;
+}
+
+static void net_win_sbuf_ref(NetWinSbuf* sb) { if (sb) sb->refs++; }
+static void net_win_sbuf_unref(NetWinSbuf* sb) {
+    if (!sb) return;
+    if (--sb->refs == 0) {
+        free(sb->data);
+        free(sb);
+    }
+}
+
+static void net_win_sbuf_grow(NetWinSbuf* sb) {
+    if (sb->cap >= NET_WIN_SBUF_CAP) return;
+    int nc = sb->cap * 2;
+    if (nc > NET_WIN_SBUF_CAP) nc = NET_WIN_SBUF_CAP;
+    char* nd = (char*)malloc((size_t)nc);
+    if (!nd) return;
+    free(sb->data);
+    sb->data = nd;
+    sb->cap = nc;
+}
+
+static int net_win_sbuf_flush_ex(NetWinSbuf* sb, int complete, int noraise) {
+    SOCKET s = sb->sock;
+    int entered = net_win_enter_nb(s);
+    while (sb->len > 0) {
+        int n;
+        do {
+            n = send(s, sb->data + sb->off, sb->len, 0);
+        } while (n < 0 && WSAGetLastError() == WSAEINTR);
+        if (n > 0) {
+            sb->off += n;
+            sb->len -= n;
+            if (sb->len == 0) sb->off = 0;
+            continue;
+        }
+        if (n == 0) break;
+        int e = WSAGetLastError();
+        if (e != WSAEWOULDBLOCK) {
+            sb->len = 0;
+            sb->off = 0;
+            net_win_sbuf_unpend(sb);
+            net_win_leave_nb(s, entered);
+            return noraise ? 0 : e;
+        }
+        if (!complete || net_win_sbuf_flush_depth) {
+            net_win_leave_nb(s, entered);
+            return 0;
+        }
+        if (!entered) {
+            sb->len = 0;
+            sb->off = 0;
+            net_win_sbuf_unpend(sb);
+            return noraise ? 0 : e;
+        }
+        net_win_sbuf_flush_depth++;
+        pa_vt_wait_fd_nowait((int64_t)(uintptr_t)s, 2);
+        net_win_reassert_nb(s, entered);
+        net_win_sbuf_flush_depth--;
+    }
+    net_win_leave_nb(s, entered);
+    if (sb->len > 0) return 0;
+    sb->off = 0;
+    net_win_sbuf_unpend(sb);
+    if (sb->grow && sb->cap < NET_WIN_SBUF_CAP) {
+        net_win_sbuf_grow(sb);
+        sb->grow = 0;
+    }
+    return 0;
+}
+
+static void net_win_sbuf_flush_all(int complete, int noraise) {
+    if (pa_mt_concurrent_flag || net_win_sbuf_pending_n == 0) return;
+    NetWinSbuf* sb = net_win_sbuf_pending;
+    net_win_sbuf_ref(sb);
+    while (sb) {
+        NetWinSbuf* nx = sb->next;
+        net_win_sbuf_ref(nx);
+        int err = net_win_sbuf_flush_ex(sb, complete, noraise);
+        net_win_sbuf_unref(sb);
+        if (err != 0 && !noraise) {
+            net_win_sbuf_unref(nx);
+            net_raise("send_all", err);
+        }
+        sb = nx;
+    }
+}
+
+static void net_win_sbuf_touch(SOCKET s) {
+    if (pa_mt_concurrent_flag || !net_win_rb_cap) return;
+    size_t mask = net_win_rb_cap - 1;
+    size_t i = net_win_nb_hash(s, mask);
+    while (net_win_rb_tab[i].used) {
+        if (net_win_rb_tab[i].sock == s) {
+            net_win_rb_tab[i].sb_hot = 0;
+            return;
+        }
+        i = (i + 1) & mask;
+    }
+}
+
+static void net_win_sbuf_mark_hot(SOCKET s) {
+    if (pa_mt_concurrent_flag || !net_win_rb_cap) return;
+    size_t mask = net_win_rb_cap - 1;
+    size_t i = net_win_nb_hash(s, mask);
+    while (net_win_rb_tab[i].used) {
+        if (net_win_rb_tab[i].sock == s) {
+            net_win_rb_tab[i].sb_hot = 1;
+            return;
+        }
+        i = (i + 1) & mask;
+    }
+}
+
+static void net_win_sbuf_flush_sock(SOCKET s, int complete, int noraise) {
+    if (pa_mt_concurrent_flag || net_win_sbuf_pending_n == 0 || !net_win_rb_cap) return;
+    size_t mask = net_win_rb_cap - 1;
+    size_t i = net_win_nb_hash(s, mask);
+    while (net_win_rb_tab[i].used) {
+        if (net_win_rb_tab[i].sock == s) {
+            NetWinSbuf* sb = net_win_rb_tab[i].sb;
+            if (sb && sb->len > 0) {
+                net_win_sbuf_ref(sb);
+                int err = net_win_sbuf_flush_ex(sb, complete, noraise);
+                net_win_sbuf_unref(sb);
+                if (err != 0 && !noraise) net_raise("send_all", err);
+            }
+            return;
+        }
+        i = (i + 1) & mask;
+    }
+}
+
+static int net_win_sbuf_try_append(SOCKET s, PyAdamasStr* data) {
+    if (!net_win_rb_cap || data->len <= 0 || data->len > NET_WIN_SBUF_CAP) return 0;
+    if (net_win_nb_get(s) == 2) return 0;
+    size_t mask = net_win_rb_cap - 1;
+    size_t i = net_win_nb_hash(s, mask);
+    while (net_win_rb_tab[i].used) {
+        if (net_win_rb_tab[i].sock == s) {
+            NetWinSbuf* sb = net_win_rb_tab[i].sb;
+            if (!net_win_rb_tab[i].sb_hot && !(sb && sb->len > 0)) return 0;
+            if (!sb) {
+                char* buf = (char*)malloc((size_t)NET_WIN_SBUF_MIN);
+                sb = (NetWinSbuf*)calloc(1, sizeof(NetWinSbuf));
+                if (!buf || !sb) { free(buf); free(sb); return 0; }
+                sb->data = buf;
+                sb->cap = NET_WIN_SBUF_MIN;
+                sb->sock = s;
+                sb->refs = 1;
+                net_win_rb_tab[i].sb = sb;
+            }
+            if (sb->dead) return 0;
+            net_win_sbuf_ref(sb);
+            if ((int64_t)sb->off + sb->len + data->len > sb->cap) {
+                if ((int64_t)sb->len + data->len <= sb->cap) {
+                    memmove(sb->data, sb->data + sb->off, (size_t)sb->len);
+                    sb->off = 0;
+                } else {
+                    int err = net_win_sbuf_flush_ex(sb, 1, 0);
+                    if (err != 0) {
+                        net_win_sbuf_unref(sb);
+                        net_raise("send_all", err);
+                    }
+                    if (sb->dead || sb->len > 0 || data->len > sb->cap) {
+                        net_win_sbuf_unref(sb);
+                        return 0;
+                    }
+                }
+            }
+            memcpy(sb->data + sb->off + sb->len, data->data, (size_t)data->len);
+            sb->len += (int)data->len;
+            net_win_sbuf_pend(sb);
+            if (sb->off + sb->len >= sb->cap) {
+                int err = net_win_sbuf_flush_ex(sb, 1, 0);
+                if (err != 0) {
+                    net_win_sbuf_unref(sb);
+                    net_raise("send_all", err);
+                }
+                if (!sb->dead) sb->grow = 1;
+            }
+            int buffered = sb->dead == 0 ? 1 : 0;
+            net_win_sbuf_unref(sb);
+            if (buffered) net_win_sbuf_mark_hot(s);
+            return buffered;
+        }
+        i = (i + 1) & mask;
+    }
+    return 0;
+}
+
+static void net_win_rb_release(NetWinRbuf* rb) {
+    if (!rb) return;
+    if (__atomic_sub_fetch(&rb->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        free(rb->data);
+        free(rb);
+    }
+}
+
+static void net_win_rb_grow_locked(void) {
+    size_t ncap = net_win_rb_cap ? net_win_rb_cap * 2 : 64;
+    NetWinRbEntry* ntab = (NetWinRbEntry*)calloc(ncap, sizeof(NetWinRbEntry));
+    if (!ntab) return;
+    size_t nmask = ncap - 1;
+    for (size_t i = 0; i < net_win_rb_cap; ++i) {
+        if (!net_win_rb_tab[i].used) continue;
+        size_t j = net_win_nb_hash(net_win_rb_tab[i].sock, nmask);
+        while (ntab[j].used) j = (j + 1) & nmask;
+        ntab[j] = net_win_rb_tab[i];
+    }
+    free(net_win_rb_tab);
+    net_win_rb_tab = ntab;
+    net_win_rb_cap = ncap;
+}
+
+static void net_win_rb_register(SOCKET s) {
+    AcquireSRWLockExclusive(&net_win_rb_lock);
+    if ((net_win_rb_len + 1) * 2 > net_win_rb_cap) {
+        net_win_rb_grow_locked();
+        if ((net_win_rb_len + 1) * 2 > net_win_rb_cap) {
+            ReleaseSRWLockExclusive(&net_win_rb_lock);
+            return;
+        }
+    }
+    size_t mask = net_win_rb_cap - 1;
+    size_t i = net_win_nb_hash(s, mask);
+    while (net_win_rb_tab[i].used) {
+        if (net_win_rb_tab[i].sock == s) {
+            NetWinRbuf* old = net_win_rb_tab[i].rb;
+            NetWinSbuf* old_sb = net_win_rb_tab[i].sb;
+            net_win_rb_tab[i].rb = NULL;
+            net_win_rb_tab[i].sb = NULL;
+            net_win_rb_tab[i].sb_hot = 0;
+            ReleaseSRWLockExclusive(&net_win_rb_lock);
+            if (old) {
+                AcquireSRWLockExclusive(&old->lock);
+                old->dead = 1;
+                ReleaseSRWLockExclusive(&old->lock);
+                net_win_rb_release(old);
+            }
+            if (old_sb) {
+                old_sb->dead = 1;
+                net_win_sbuf_unpend(old_sb);
+                net_win_sbuf_unref(old_sb);
+            }
+            return;
+        }
+        i = (i + 1) & mask;
+    }
+    net_win_rb_tab[i].sock = s;
+    net_win_rb_tab[i].used = 1;
+    net_win_rb_tab[i].sb_hot = 0;
+    net_win_rb_tab[i].rb = NULL;
+    net_win_rb_tab[i].sb = NULL;
+    net_win_rb_len++;
+    ReleaseSRWLockExclusive(&net_win_rb_lock);
+}
+
+static NetWinRbuf* net_win_rb_acquire(SOCKET s) {
+    AcquireSRWLockExclusive(&net_win_rb_lock);
+    if (net_win_rb_cap == 0) {
+        ReleaseSRWLockExclusive(&net_win_rb_lock);
+        return NULL;
+    }
+    size_t mask = net_win_rb_cap - 1;
+    size_t i = net_win_nb_hash(s, mask);
+    while (net_win_rb_tab[i].used) {
+        if (net_win_rb_tab[i].sock == s) {
+            NetWinRbuf* rb = net_win_rb_tab[i].rb;
+            if (!rb) {
+                char* buf = (char*)malloc((size_t)NET_WIN_RBUF_MIN);
+                rb = (NetWinRbuf*)calloc(1, sizeof(NetWinRbuf));
+                if (!buf || !rb) {
+                    free(buf);
+                    free(rb);
+                    ReleaseSRWLockExclusive(&net_win_rb_lock);
+                    return NULL;
+                }
+                InitializeSRWLock(&rb->lock);
+                __atomic_store_n(&rb->refs, 2, __ATOMIC_RELAXED);
+                rb->data = buf;
+                rb->cap = NET_WIN_RBUF_MIN;
+                net_win_rb_tab[i].rb = rb;
+            } else {
+                __atomic_add_fetch(&rb->refs, 1, __ATOMIC_RELAXED);
+            }
+            ReleaseSRWLockExclusive(&net_win_rb_lock);
+            return rb;
+        }
+        i = (i + 1) & mask;
+    }
+    ReleaseSRWLockExclusive(&net_win_rb_lock);
+    return NULL;
+}
+
+static int net_win_rb_readable(int64_t fd) {
+    if (!net_win_recvbuf_on()) return 0;
+    SOCKET s = net_sock(fd);
+    AcquireSRWLockShared(&net_win_rb_lock);
+    if (net_win_rb_cap == 0) {
+        ReleaseSRWLockShared(&net_win_rb_lock);
+        return 0;
+    }
+    size_t mask = net_win_rb_cap - 1;
+    size_t i = net_win_nb_hash(s, mask);
+    NetWinRbuf* rb = NULL;
+    while (net_win_rb_tab[i].used) {
+        if (net_win_rb_tab[i].sock == s) {
+            rb = net_win_rb_tab[i].rb;
+            if (rb) __atomic_add_fetch(&rb->refs, 1, __ATOMIC_RELAXED);
+            break;
+        }
+        i = (i + 1) & mask;
+    }
+    ReleaseSRWLockShared(&net_win_rb_lock);
+    if (!rb) return 0;
+    AcquireSRWLockExclusive(&rb->lock);
+    int rdy = (!rb->dead && (rb->len > rb->off || rb->eof));
+    ReleaseSRWLockExclusive(&rb->lock);
+    net_win_rb_release(rb);
+    return rdy;
+}
+
+static void net_win_rb_drop(SOCKET s) {
+    NetWinRbuf* rb = NULL;
+    NetWinSbuf* sb = NULL;
+    AcquireSRWLockExclusive(&net_win_rb_lock);
+    if (net_win_rb_cap > 0) {
+        size_t mask = net_win_rb_cap - 1;
+        size_t i = net_win_nb_hash(s, mask);
+        while (net_win_rb_tab[i].used) {
+            if (net_win_rb_tab[i].sock == s) {
+                rb = net_win_rb_tab[i].rb;
+                sb = net_win_rb_tab[i].sb;
+                size_t j = i;
+                for (;;) {
+                    j = (j + 1) & mask;
+                    if (!net_win_rb_tab[j].used) {
+                        net_win_rb_tab[i].used = 0;
+                        net_win_rb_tab[i].sb_hot = 0;
+                        net_win_rb_tab[i].rb = NULL;
+                        net_win_rb_tab[i].sb = NULL;
+                        break;
+                    }
+                    size_t k = net_win_nb_hash(net_win_rb_tab[j].sock, mask);
+                    if ((i <= j) ? (k <= i || k > j) : (k <= i && k > j)) {
+                        net_win_rb_tab[i] = net_win_rb_tab[j];
+                        i = j;
+                    }
+                }
+                net_win_rb_len--;
+                break;
+            }
+            i = (i + 1) & mask;
+        }
+    }
+    ReleaseSRWLockExclusive(&net_win_rb_lock);
+    if (sb) {
+        sb->dead = 1;
+        net_win_sbuf_unpend(sb);
+        net_win_sbuf_flush_ex(sb, 1, 1);
+        net_win_sbuf_unref(sb);
+    }
+    if (rb) {
+        AcquireSRWLockExclusive(&rb->lock);
+        rb->dead = 1;
+        ReleaseSRWLockExclusive(&rb->lock);
+        net_win_rb_release(rb);
+    }
+}
+
 static SOCKET net_win_socket_new(int type, int proto) {
     SOCKET s = socket(AF_INET, type, proto);
     if (s == INVALID_SOCKET) net_raise("socket", WSAGetLastError());
     SetHandleInformation((HANDLE)(uintptr_t)s, HANDLE_FLAG_INHERIT, 0);
+    if (type == SOCK_STREAM) net_win_rb_register(s);
     return s;
 }
 
@@ -379,6 +840,8 @@ PyAdamasList* pa_net_socketpair(void) {
     }
     SetHandleInformation((HANDLE)(uintptr_t)a, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation((HANDLE)(uintptr_t)b, HANDLE_FLAG_INHERIT, 0);
+    net_win_rb_register(a);
+    net_win_rb_register(b);
     return pa_tuple_new_filled(2, 0, (int64_t)(uintptr_t)a, (int64_t)(uintptr_t)b, 0, 0);
 fail:
     if (ls != INVALID_SOCKET) closesocket(ls);
@@ -427,6 +890,7 @@ int64_t pa_net_accept(int64_t fd) {
     net_win_leave_nb(s, entered);
     if (c == INVALID_SOCKET) net_raise("accept", err);
     SetHandleInformation((HANDLE)(uintptr_t)c, HANDLE_FLAG_INHERIT, 0);
+    net_win_rb_register(c);
     return (int64_t)(uintptr_t)c;
 }
 
@@ -468,9 +932,11 @@ void pa_net_connect(int64_t fd, PyAdamasStr* host, int64_t port) {
 int64_t pa_net_send(int64_t fd, PyAdamasStr* data) {
     net_win_ready();
     size_t total = data->len > 0 ? (size_t)data->len : 0;
+    SOCKET s = net_sock(fd);
+    net_win_sbuf_touch(s);
+    net_win_sbuf_flush_sock(s, 1, 0);
     if (total == 0) return 0;
     int chunk = total > (size_t)INT_MAX ? INT_MAX : (int)total;
-    SOCKET s = net_sock(fd);
     int entered = net_win_enter_nb(s);
     int n = 0, err = 0;
     for (;;) {
@@ -493,6 +959,10 @@ int64_t pa_net_send(int64_t fd, PyAdamasStr* data) {
 int64_t pa_net_send_all(int64_t fd, PyAdamasStr* data) {
     net_win_ready();
     SOCKET s = net_sock(fd);
+    if (net_win_sndbuf_on() && data->len > 0 && net_win_sbuf_try_append(s, data)) {
+        return data->len;
+    }
+    net_win_sbuf_flush_sock(s, 1, 0);
     int entered = net_win_enter_nb(s);
     int64_t sent = 0;
     int err = 0;
@@ -517,11 +987,11 @@ int64_t pa_net_send_all(int64_t fd, PyAdamasStr* data) {
     }
     net_win_leave_nb(s, entered);
     if (err != 0) net_raise("send_all", err);
+    if (sent > 0 && net_win_sndbuf_on()) net_win_sbuf_mark_hot(s);
     return sent;
 }
 
-PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
-    net_win_ready();
+static PyAdamasStr* net_win_recv_direct(int64_t fd, int64_t n) {
     int64_t want = n > 0 ? n : 1;
     PyAdamasStr* s = str_alloc_raw(want);
     char* buf = (char*)s->data;
@@ -550,6 +1020,97 @@ PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
     s->len = (int64_t)got;
     s->pub = (int64_t)got;   /* bytes invariant: pub == byte length. */
     return s;
+}
+
+PyAdamasStr* pa_net_recv(int64_t fd, int64_t n) {
+    net_win_ready();
+    SOCKET sk = net_sock(fd);
+    net_win_sbuf_touch(sk);
+    if (net_win_sbuf_pending_n) net_win_sbuf_flush_all(0, 1);
+    if (!net_win_recvbuf_on() || n <= 0) return net_win_recv_direct(fd, n);
+    NetWinRbuf* rb = net_win_rb_acquire(sk);
+    if (!rb) return net_win_recv_direct(fd, n);
+    int entered = net_win_enter_nb(sk);
+    for (;;) {
+        AcquireSRWLockExclusive(&rb->lock);
+        if (rb->dead) {
+            ReleaseSRWLockExclusive(&rb->lock);
+            net_win_rb_release(rb);
+            net_win_leave_nb(sk, entered);
+            return net_win_recv_direct(fd, n);
+        }
+        int avail = rb->len - rb->off;
+        if (avail > 0) {
+            int64_t k = avail < n ? avail : n;
+            PyAdamasStr* s = str_alloc_raw(k);
+            memcpy((char*)s->data, rb->data + rb->off, (size_t)k);
+            s->len = k;
+            s->pub = k;
+            rb->off += (int)k;
+            if (rb->off >= rb->len) { rb->off = 0; rb->len = 0; }
+            ReleaseSRWLockExclusive(&rb->lock);
+            net_win_rb_release(rb);
+            net_win_leave_nb(sk, entered);
+            return s;
+        }
+        if (rb->eof) {
+            PyAdamasStr* s = str_alloc_raw(0);
+            s->pub = 0;
+            ReleaseSRWLockExclusive(&rb->lock);
+            net_win_rb_release(rb);
+            net_win_leave_nb(sk, entered);
+            return s;
+        }
+        if (n > NET_WIN_RBUF_CAP) {
+            ReleaseSRWLockExclusive(&rb->lock);
+            net_win_rb_release(rb);
+            net_win_leave_nb(sk, entered);
+            return net_win_recv_direct(fd, n);
+        }
+        if (rb->grow && rb->cap < NET_WIN_RBUF_CAP) {
+            int nc = rb->cap * 2;
+            if (nc > NET_WIN_RBUF_CAP) nc = NET_WIN_RBUF_CAP;
+            char* nd = (char*)malloc((size_t)nc);
+            if (nd) {
+                free(rb->data);
+                rb->data = nd;
+                rb->cap = nc;
+            }
+            rb->grow = 0;
+        }
+        int got = 0;
+        do {
+            got = recv(sk, rb->data, rb->cap, 0);
+        } while (got < 0 && WSAGetLastError() == WSAEINTR);
+        if (got > 0) {
+            rb->len = got;
+            rb->off = 0;
+            rb->grow = (got == rb->cap);
+            ReleaseSRWLockExclusive(&rb->lock);
+            continue;
+        }
+        if (got == 0) {
+            rb->eof = 1;
+            ReleaseSRWLockExclusive(&rb->lock);
+            continue;
+        }
+        int e = WSAGetLastError();
+        ReleaseSRWLockExclusive(&rb->lock);
+        if (e == WSAEWOULDBLOCK && entered) {
+            net_win_rb_release(rb);
+            pa_vt_wait_fd_nowait(fd, 1);
+            net_win_reassert_nb(sk, entered);
+            rb = net_win_rb_acquire(sk);
+            if (!rb) {
+                net_win_leave_nb(sk, entered);
+                return net_win_recv_direct(fd, n);
+            }
+            continue;
+        }
+        net_win_rb_release(rb);
+        net_win_leave_nb(sk, entered);
+        net_raise("recv", e);
+    }
 }
 
 int64_t pa_net_sendto(int64_t fd, PyAdamasStr* data, PyAdamasStr* host, int64_t port) {
@@ -692,6 +1253,7 @@ PyAdamasStr* pa_net_resolve(PyAdamasStr* host) {
 void pa_net_close(int64_t fd) {
     net_win_ready();
     SOCKET s = net_sock(fd);
+    net_win_rb_drop(s);
     net_win_nb_set(s, 0);
     if (closesocket(s) != 0) {
         int e = WSAGetLastError();
@@ -702,6 +1264,9 @@ void pa_net_close(int64_t fd) {
 
 void pa_net_shutdown(int64_t fd, int64_t how) {
     net_win_ready();
+    SOCKET s = net_sock(fd);
+    net_win_sbuf_touch(s);
+    net_win_sbuf_flush_sock(s, 1, 0);
     int h;
     switch (how) {
         case 0: h = SD_RECEIVE; break;
@@ -709,12 +1274,14 @@ void pa_net_shutdown(int64_t fd, int64_t how) {
         case 2: h = SD_BOTH; break;
         default: pa_raise_c("ValueError", "shutdown: how must be 0/1/2");
     }
-    if (shutdown(net_sock(fd), h) != 0) net_raise("shutdown", WSAGetLastError());
+    if (shutdown(s, h) != 0) net_raise("shutdown", WSAGetLastError());
 }
 
 void pa_net_set_nonblocking(int64_t fd, int64_t on) {
     net_win_ready();
     SOCKET s = net_sock(fd);
+    net_win_sbuf_touch(s);
+    net_win_sbuf_flush_sock(s, 1, 0);
     u_long mode = on ? 1u : 0u;
     if (ioctlsocket(s, FIONBIO, &mode) != 0)
         net_raise("set_nonblocking", WSAGetLastError());
@@ -763,6 +1330,9 @@ static int64_t net_vt_poll_slice(int64_t fd, int64_t timeout_ms, short events) {
 
 int64_t pa_net_wait_readable(int64_t fd, int64_t timeout_ms) {
     net_win_ready();
+    net_win_sbuf_touch(net_sock(fd));
+    if (net_win_sbuf_pending_n) net_win_sbuf_flush_all(0, 1);
+    if (net_win_rb_readable(fd)) return 1;
     if (pa_vt_active()) {
         if (timeout_ms < 0) return pa_vt_wait_fd(fd, 1, -1) ? 1 : 0;
         return net_vt_poll_slice(fd, timeout_ms, POLLIN);
@@ -772,6 +1342,8 @@ int64_t pa_net_wait_readable(int64_t fd, int64_t timeout_ms) {
 
 int64_t pa_net_wait_writable(int64_t fd, int64_t timeout_ms) {
     net_win_ready();
+    net_win_sbuf_touch(net_sock(fd));
+    if (net_win_sbuf_pending_n) net_win_sbuf_flush_all(0, 1);
     if (pa_vt_active()) {
         if (timeout_ms < 0) return pa_vt_wait_fd(fd, 2, -1) ? 1 : 0;
         return net_vt_poll_slice(fd, timeout_ms, POLLOUT);
@@ -779,10 +1351,19 @@ int64_t pa_net_wait_writable(int64_t fd, int64_t timeout_ms) {
     return net_poll_wait(fd, timeout_ms, POLLOUT);
 }
 
-/* Win64 stubs: send coalescing and spin prefill are POSIX-only. */
-void pa_net_sbuf_on_vt_block(void) {}
-void pa_net_sbuf_on_vt_exit(void) {}
-void pa_net_sbuf_on_vt_exit_noraise(void) {}
+/* M=1 send coalescing hooks called by rt_vthread.c; spin prefill remains POSIX-only. */
+void pa_net_sbuf_on_vt_block(void) {
+    if (pa_mt_concurrent_flag || net_win_sbuf_pending_n == 0 || net_win_sbuf_flush_depth) return;
+    net_win_sbuf_flush_all(0, 1);
+}
+void pa_net_sbuf_on_vt_exit(void) {
+    if (pa_mt_concurrent_flag || net_win_sbuf_pending_n == 0 || net_win_sbuf_flush_depth) return;
+    net_win_sbuf_flush_all(1, 0);
+}
+void pa_net_sbuf_on_vt_exit_noraise(void) {
+    if (pa_mt_concurrent_flag || net_win_sbuf_pending_n == 0 || net_win_sbuf_flush_depth) return;
+    net_win_sbuf_flush_all(1, 1);
+}
 void pa_net_sbuf_vt_dispose(void** slot) { (void)slot; }
 int pa_net_spin_prefillable(int64_t fd, int64_t token) { (void)fd; (void)token; return 0; }
 int pa_net_spin_prefill(int64_t fd, int64_t token) { (void)fd; (void)token; return 0; }

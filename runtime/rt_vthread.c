@@ -259,6 +259,7 @@ typedef struct PaVtM {
     PaVt* current;
     PaVt* sched;
     PyAdamasList* rq;
+    int64_t rq_head;
     PaVt* timers;
     int id;
     /* Per-M run-queue lock/cond so enqueues signal only the home M. */
@@ -715,17 +716,40 @@ static void vt_block(int reason);
 static inline void rq_entry_inc(PaVt* v) { if (vt_rq_refs) pa_rc_inc(v); }
 static inline void rq_entry_dec(PaVt* v) { if (vt_rq_refs) pa_rc_dec(v); }
 
+static inline int64_t rq_q_len(PaVtM* m, PyAdamasList* q) {
+    if (!q) return 0;
+    int64_t n = q->len - m->rq_head;
+    return n > 0 ? n : 0;
+}
+
 static int64_t rq_len(void) {
-    if (vt_nm <= 1) return vt_rq ? vt_rq->len : 0;
+    if (vt_nm <= 1) return rq_q_len(VTM, vt_rq);
     int64_t n = 0;
     /* Lock one M at a time to avoid nested lock ordering. */
     for (int mi = 0; mi < vt_nm; ++mi) {
         PaVtM* m = vt_m_of(mi);
         vt_mutex_lock(&m->q_lock);
-        if (vt_m_rq[mi]) n += vt_m_rq[mi]->len;
+        n += rq_q_len(m, vt_m_rq[mi]);
         vt_mutex_unlock(&m->q_lock);
     }
     return n;
+}
+static PaVt* rq_pop_locked(PaVtM* m, PyAdamasList* q) {
+    if (!q || m->rq_head >= q->len) return NULL;
+    PaVt* v = (PaVt*)(uintptr_t)q->data[m->rq_head];
+    q->data[m->rq_head] = 0;
+    m->rq_head++;
+    if (m->rq_head >= q->len) {
+        q->len = 0;
+        m->rq_head = 0;
+    } else if (m->rq_head >= 64 && m->rq_head * 2 >= q->len) {
+        int64_t rem = q->len - m->rq_head;
+        memmove(q->data, q->data + m->rq_head, (size_t)rem * sizeof(int64_t));
+        memset(q->data + rem, 0, (size_t)m->rq_head * sizeof(int64_t));
+        q->len = rem;
+        m->rq_head = 0;
+    }
+    return v;
 }
 static void rq_push_at(PaVt* v, int line) {
     if (vt_nm <= 1) { pa_list_append(vt_rq, (int64_t)v, 1); return; }
@@ -733,7 +757,7 @@ static void rq_push_at(PaVt* v, int line) {
     PaVtM* hm = vt_m_of(home);
     vt_mutex_lock(&hm->q_lock);
     PyAdamasList* q = vt_m_rq[home];
-    for (int64_t k = 0; k < q->len; ++k) {
+    for (int64_t k = hm->rq_head; k < q->len; ++k) {
         if (q->data[k] == (int64_t)v) {
             /* Deduplicate rq entries to prevent double-resume across Ms. */
             if (getenv("PYADAMAS_VT_RQCHECK"))
@@ -749,27 +773,32 @@ static void rq_push_at(PaVt* v, int line) {
     vt_mutex_unlock(&hm->q_lock);
 }
 static PaVt* rq_pop(void) {
-    if (vt_nm <= 1) {
-        if (!vt_rq || vt_rq->len == 0) return NULL;
-        return (PaVt*)(uintptr_t)list_take_at(vt_rq, 0);
-    }
+    if (vt_nm <= 1) return rq_pop_locked(VTM, vt_rq);
     /* Pop from this M's queue; under M>1 the caller inherits the rq entry ref. */
-    PyAdamasList* q = vt_m_rq[VTM->id];
-    vt_mutex_lock(&VTM->q_lock);
-    PaVt* v = (q && q->len > 0) ? (PaVt*)(uintptr_t)list_take_at(q, 0) : NULL;
+    PaVtM* m = VTM;
+    PyAdamasList* q = vt_m_rq[m->id];
+    vt_mutex_lock(&m->q_lock);
+    PaVt* v = rq_pop_locked(m, q);
     if (v) atomic_fetch_add_explicit(&vt_inflight, 1, memory_order_seq_cst);
-    vt_mutex_unlock(&VTM->q_lock);
+    vt_mutex_unlock(&m->q_lock);
     return v;
 }
 /* Remove self from rq when returning via vt_woken() to prevent resuming a running VT. */
 static void rq_discard(PaVt* v) {
-    PyAdamasList* q = vt_nm <= 1 ? vt_rq : vt_m_rq[v->home_m < vt_nm ? v->home_m : 0];
+    int home = v->home_m < vt_nm ? v->home_m : 0;
+    PaVtM* hm = vt_m_of(home);
+    PyAdamasList* q = vt_nm <= 1 ? vt_rq : vt_m_rq[home];
     if (!q) return;
-    PaVtM* hm = vt_m_of(v->home_m < vt_nm ? v->home_m : 0);
     if (vt_nm > 1) vt_mutex_lock(&hm->q_lock);
     int found = 0;
-    for (int64_t i = 0; i < q->len; ++i)
-        if (q->data[i] == (int64_t)v) { list_take_at(q, i); found = 1; break; }
+    for (int64_t i = hm->rq_head; i < q->len; ++i) {
+        if (q->data[i] == (int64_t)v) {
+            if (i == hm->rq_head) (void)rq_pop_locked(hm, q);
+            else list_take_at(q, i);
+            found = 1;
+            break;
+        }
+    }
     if (vt_nm > 1) vt_mutex_unlock(&hm->q_lock);
     /* Release the rq entry ref outside the lock in case it destroys the VT. */
     if (found) rq_entry_dec(v);
@@ -922,7 +951,8 @@ int pa_vt_block_recv_ok(void) {
     if (m->wake_short < 8 || m->wake_short <= m->wake_long) return 0;
     int id = m->id;
     if (id >= 0 && id < vt_nm && vt_m_rq[id] &&
-        __atomic_load_n(&vt_m_rq[id]->len, __ATOMIC_RELAXED) > 0) return 0;
+        __atomic_load_n(&vt_m_rq[id]->len, __ATOMIC_RELAXED) >
+            __atomic_load_n(&m->rq_head, __ATOMIC_RELAXED)) return 0;
     return 1;
 }
 
@@ -1148,7 +1178,7 @@ static void vt_sched_loop(void) {
                 if (w > 0) {
                     vt_mutex_lock(&VTM->q_lock);
                     PyAdamasList* own = (VTM->id >= 0 && VTM->id < vt_nm) ? vt_m_rq[VTM->id] : NULL;
-                    if (!vt_stop && (!own || own->len == 0))
+                    if (!vt_stop && rq_q_len(VTM, own) == 0)
                         vt_cond_timedwait_ms(&VTM->q_cond, &VTM->q_lock, w);
                     vt_mutex_unlock(&VTM->q_lock);
                 }
@@ -1159,7 +1189,7 @@ static void vt_sched_loop(void) {
                 /* Wait on q_cond with 2ms timeout so rq_push wakes this M immediately. */
                 vt_mutex_lock(&VTM->q_lock);
                 PyAdamasList* own = (VTM->id >= 0 && VTM->id < vt_nm) ? vt_m_rq[VTM->id] : NULL;
-                if (!vt_stop && (!own || own->len == 0))
+                if (!vt_stop && rq_q_len(VTM, own) == 0)
                     vt_cond_timedwait_ms(&VTM->q_cond, &VTM->q_lock, 2);
                 vt_mutex_unlock(&VTM->q_lock);
             }
